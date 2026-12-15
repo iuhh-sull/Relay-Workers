@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "mode": "demo",
+  "entries": {
+    "codex": {
+      "adapter": "codex",
+      "tools": ["worker_spawn", "worker_status", "worker_wait", "worker_events", "worker_result"],
+      "jobs": []
+    },
+    "codex-cli": {
+      "adapter": "codex-cli",
+      "tools": ["worker_status", "worker_wait", "worker_events"],
+      "jobs": []
+    },
+    "claude-code": {
+      "adapter": "claude-code",
+      "tools": ["worker_status", "worker_wait", "worker_events"],
+      "jobs": []
+    },
+    "deepseek": {
+      "adapter": "deepseek",
+      "tools": ["worker_status", "worker_wait", "worker_events"],
+      "jobs": []
+    },
+    "opencode": {
+      "adapter": "opencode",
+      "tools": ["worker_status", "worker_wait", "worker_events"],
+      "jobs": []
+    },
+    "agy": {
+      "adapter": "agy",
+      "tools": ["worker_status", "worker_wait", "worker_events"],
+      "jobs": []
+    },
+    "api": {
+      "adapter": "api",
+      "tools": ["worker_status", "worker_wait", "worker_events"],
+      "jobs": []
+    }
+  }
+}

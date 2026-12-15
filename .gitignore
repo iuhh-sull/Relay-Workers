@@ -1,0 +1,47 @@
+# Local configuration and authentication
+.env
+.env.*
+!.env.example
+.codex/
+.claude/
+.npmrc
+auth.json
+credentials*.json
+secrets.*
+settings.local.json
+*.dpapi*
+*.pem
+*.p12
+*.pfx
+*.key
+*.kdbx
+
+# Local execution and session data
+node_modules/
+__pycache__/
+*.py[cod]
+*.log
+*.jsonl
+*.db
+*.db-*
+*.sqlite*
+logs/
+sessions/
+artifacts/
+backups/
+coverage/
+.cache/
+.venv/
+*.tmp
+*.bak
+*.zip
+*.tar.gz
+*.7z
+*.gguf
+*.safetensors
+
+# Local editor and OS metadata
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

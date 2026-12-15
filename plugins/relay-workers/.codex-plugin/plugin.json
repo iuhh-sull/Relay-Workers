@@ -1,0 +1,17 @@
+{
+  "name": "relay-workers",
+  "version": "2.0.0",
+  "description": "按任务隔离外部模型，用户确认交互请求，主 Codex 验收成果。",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "requires_local_executor": true,
+  "interface": {
+    "displayName": "Relay Workers 2.0 · 外部助手",
+    "shortDescription": "独立沙箱、真实终端确认、文件和测试结果回收",
+    "longDescription": "将非敏感任务委派给星驰或 KEY RUO 的交互式 Codex，另支持已授权 SDK 服务。",
+    "category": "Developer Tools",
+    "defaultPrompt": [
+      "用外部子代理独立审查一份公开示例，再比较两份结论。"
+    ]
+  }
+}

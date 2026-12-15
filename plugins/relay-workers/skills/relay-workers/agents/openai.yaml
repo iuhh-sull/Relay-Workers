@@ -1,0 +1,6 @@
+interface:
+  display_name: "外部子代理"
+  short_description: "在断网工作副本中分派、跟踪、审查外部模型的任务与产物"
+  default_prompt: "使用 $relay-workers 仅通过星驰准备这段公开示例的独立审查任务，待本人确认。"
+policy:
+  allow_implicit_invocation: true

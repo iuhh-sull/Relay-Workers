@@ -1,0 +1,20 @@
+{
+  "name": "relay-local-v2",
+  "interface": {
+    "displayName": "Relay Workers 2.0"
+  },
+  "plugins": [
+    {
+      "name": "relay-workers",
+      "source": {
+        "source": "local",
+        "path": "./plugins/relay-workers"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}
