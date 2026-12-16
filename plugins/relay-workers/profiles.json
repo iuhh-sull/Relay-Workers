@@ -1,16 +1,5 @@
 {
-  "providers": {
-    "xingchi": {
-      "baseURL": "https://api.xingchiapi.com/v1",
-      "secret": "XINGCHI_API_KEY",
-      "model": "gpt-6.3-astra"
-    },
-    "keyruo": {
-      "baseURL": "https://api.keyruo.com/v1",
-      "secret": "KEYRUO_API_KEY",
-      "model": "gpt-6.3-astra"
-    }
-  },
+  "providers": {},
   "roles": {
     "general": "完成指定任务，列出结论、依据和未完成的部分。",
     "researcher": "研究公开信息，提供每条核心结论的原始链接、来源时间和不确定性。未取得原文时不得虚构引用。",

@@ -86,7 +86,7 @@ function verify(files) {
 }
 function plugin(files) {
   verify(files);
-  for(const file of ['.codex-plugin/plugin.json','.mcp.json','server.mjs','demo.mjs','client.mjs',
+  for(const file of ['.codex-plugin/plugin.json','.mcp.json','server.mjs','client.mjs',
     'panel/index.html','panel/app.js','panel/style.css',meta]){
     requireThat(files.has(file),'缺少 '+file+'，请核对是否需要重装');
   }

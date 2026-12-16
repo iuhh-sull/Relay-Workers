@@ -8,7 +8,7 @@
   "interface": {
     "displayName": "Relay Workers 2.0 · 外部助手",
     "shortDescription": "独立沙箱、真实终端确认、文件和测试结果回收",
-    "longDescription": "将非敏感任务委派给星驰或 KEY RUO 的交互式 Codex，另支持已授权 SDK 服务。",
+    "longDescription": "按任务限定外部助手的副本、隔离命令和公开搜索权限。支持本人确认、原站续作和成果回收。",
     "category": "Developer Tools",
     "defaultPrompt": [
       "用外部子代理独立审查一份公开示例，再比较两份结论。"

@@ -3,14 +3,14 @@
   "core": "2.0.0",
   "nodeMin": 24,
   "protocols": {
-    "panel": 8,
+    "panel": 25,
     "client": 1
   },
   "modules": {
     "panel": {
       "version": "2.0.0",
       "requiresCore": "2.0.0",
-      "protocol": 8
+      "protocol": 25
     },
     "client": {
       "version": "2.0.0",

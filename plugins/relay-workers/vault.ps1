@@ -21,11 +21,19 @@ function Get-WorkerPath([string]$Id){
  if($Id -cnotmatch '^[A-Z][A-Z0-9_.-]{1,63}$'){ throw 'Invalid variable name' }
  Join-Path $VaultDir ($Id+'.dpapi')
 }
-function Set-WorkerValue([string]$Id,[Security.SecureString]$Value){
- Initialize-WorkerVault
+function Get-WorkerToken([Security.SecureString]$Value){
  if(!$Value -or !$Value.Length){throw 'Empty value'}
- $p=Get-WorkerPath $Id
- $enc=ConvertFrom-SecureString -SecureString $Value
+ $text=[Net.NetworkCredential]::new('',$Value).Password.Trim()
+ if(!$text -or $text -match '[^!-~]'){throw 'Invalid value. Check for spaces or control characters.'}
+ return $text
+}
+function Set-WorkerValue([string]$Id,[Security.SecureString]$Value){
+ $clean=ConvertTo-SecureString -AsPlainText -Force -String (Get-WorkerToken $Value)
+ try {
+  Initialize-WorkerVault
+  $p=Get-WorkerPath $Id
+  $enc=ConvertFrom-SecureString -SecureString $clean
+ } finally {$clean.Dispose()}
  $tmp=Join-Path $VaultDir ([guid]::NewGuid().ToString()+'.tmp')
  [IO.File]::WriteAllText($tmp,$enc,[Text.Encoding]::ASCII)
  if([IO.File]::Exists($p)){[IO.File]::Replace($tmp,$p,"$p.bak")}else{[IO.File]::Move($tmp,$p)}
@@ -34,7 +42,7 @@ function Read-WorkerValue([string]$Id){
  $p=Get-WorkerPath $Id
  if(![IO.File]::Exists($p)){throw 'Missing value'}
  $sec=ConvertTo-SecureString ([IO.File]::ReadAllText($p))
- try { [Net.NetworkCredential]::new('',$sec).Password } finally {$sec.Dispose()}
+ try { Get-WorkerToken $sec } finally {$sec.Dispose()}
 }
 if ($Action -eq 'library'){return}
 if($Action -eq 'list'){

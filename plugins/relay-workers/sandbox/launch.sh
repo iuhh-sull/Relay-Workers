@@ -19,7 +19,7 @@ exec systemd-run --user --quiet --pipe --wait --collect --unit="$unit" \
  -p LimitNOFILE=512 -p LimitCORE=0 -p KillMode=control-group -p TimeoutStopSec=3s \
  /usr/bin/bwrap --unshare-user --unshare-all --new-session --die-with-parent --disable-userns --cap-drop ALL \
  --ro-bind "$img" / --proc /proc --dev /dev \
- --size 536870912 --tmpfs /work --size 268435456 --tmpfs /tmp --ro-bind "$agent" /tmp/bridge.py --ro-bind "$(dirname "$agent")/client.py" /tmp/client.py --chdir /work \
+ --size 536870912 --tmpfs /work --size 268435456 --tmpfs /tmp --ro-bind "$agent" /tmp/bridge.py --ro-bind "$(dirname "$agent")/client.py" /tmp/client.py --ro-bind "$(dirname "$agent")/command.py" /tmp/command.py --chdir /work \
  --hostname worker --clearenv --setenv PATH /usr/local/bin:/usr/bin:/bin --setenv HOME /tmp \
  --setenv LC_ALL C --setenv PYTHONUTF8 1 --setenv OPENBLAS_NUM_THREADS 1 --setenv OMP_NUM_THREADS 2 \
  --setenv PYTHONDONTWRITEBYTECODE 1 --setenv GIT_CONFIG_NOSYSTEM 1 \

@@ -68,16 +68,21 @@ def install(image, archive):
 
 def check_image(image):
     """Exercise the production launch path with a fixed local check, never a model call."""
-    check = (
-        "import os,pty,socket,tempfile; "
-        "assert os.getcwd() == '/work'; "
-        "s=socket.socket(); s.bind(('127.0.0.1',0)); s.close(); "
-        "a,b=pty.openpty(); os.close(a); os.close(b); "
-        "d=tempfile.TemporaryDirectory(dir='/tmp'); d.cleanup()"
-    )
+    check = """import os, socket, tempfile
+assert os.getcwd() == '/work'
+assert tempfile.gettempdir() == os.environ['HOME']
+with tempfile.TemporaryDirectory() as d:
+    assert d.startswith(os.environ['HOME'] + '/')
+try:
+    socket.socket()
+except PermissionError:
+    pass
+else:
+    raise RuntimeError('command socket is available')
+"""
     command = ('codex --version && codex-code-mode-host --help >/dev/null && '
                'python3 -I -B -c ' + shlex.quote(check))
-    probes = [{'op': 'info'}, {'op': 'exec', 'command': command, 'seconds': 15}]
+    probes = [{'op': 'info', 'check_pty': True}, {'op': 'exec', 'command': command, 'seconds': 15}]
     args = ['/bin/bash', str(Path(__file__).with_name('launch.sh')),
             str(uuid.uuid4()), '45', 'check', str(image)]
     reply = subprocess.run(args, input=''.join(json.dumps(p)+'\n' for p in probes),
@@ -85,10 +90,12 @@ def check_image(image):
     info, verify_cli = [json.loads(line) for line in reply.stdout.splitlines() if line.startswith('{')]
     needed = {'codex', 'codex-code-mode-host', 'python3'}
     if (info.get('loopback_only') is not True or info.get('clean') is not True or
+            info.get('control_check') is not True or info.get('command_isolation') is not True or
+            verify_cli.get('isolated') is not True or
             not needed.issubset(info.get('available', [])) or
             verify_cli.get('timeout') is not False or verify_cli.get('code') != 0 or
             VERSION not in verify_cli.get('stdout', '').split()):
-        raise RuntimeError('镜像终端或 CLI 自检未通过，当前镜像保持不变')
+        raise RuntimeError('镜像终端、CLI 或命令隔离自检未通过，请检查 Landlock ABI 3 及 libseccomp2。当前镜像保持不变')
 
 
 def candidate(base, image):

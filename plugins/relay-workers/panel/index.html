@@ -19,7 +19,7 @@
     <span>Relay Workers</span>
   </button>
   <select id="project" aria-label="项目筛选"><option value="">所有项目</option></select>
-  <label class="search" data-icon="search"><input type="search" id="query" placeholder="搜索任务、助手、模型…" aria-label="搜索已加载的会话"><kbd>Ctrl K</kbd></label>
+  <label class="search" data-icon="search"><input type="search" id="query" placeholder="搜索任务、助手、模型…" aria-label="搜索已加载的会话" aria-keyshortcuts="Control+k Meta+k" title="搜索任务、助手或模型"><kbd>Ctrl K</kbd></label>
   <button data-do="pending" data-icon="inbox" aria-label="待处理"><span class="wide">待处理</span><b id="count">—</b></button>
   <button data-do="settings" class="icon" aria-label="设置" title="设置" data-icon="settings"></button>
   <button data-do="new" class="primary" data-icon="plus">新建<span class="wide">任务</span></button>
@@ -38,12 +38,12 @@
       <option value="all">所有历史</option><option value="active">活动中</option><option value="pending">待处理</option>
       <option value="done">已完成</option><option value="sleep">已休眠</option><option value="archive">已归档</option>
     </select></div>
-    <div id="jobs"></div>
+    <div id="jobs" role="region" tabindex="0" aria-label="已加载的项目会话"></div>
     <div class="row foot"><small id="loaded"></small><button data-do="more" id="more">加载更多</button></div>
     <div class="grip" id="leftGrip"></div>
   </aside>
   <main>
-    <div id="overview"></div>
+    <div id="overview" role="region" tabindex="0" aria-label="工作台概览"></div>
     <section id="desk" hidden>
       <div class="row head"><div id="identity"></div>
         <button data-do="focus" data-icon="expand" class="icon" title="专注模式" aria-label="专注模式"></button>
@@ -61,9 +61,10 @@
             <button data-do="split" title="对话分屏" data-icon="side" aria-label="对话分屏"></button>
             <button data-do="full" title="终端全屏" data-icon="expand" aria-label="终端全屏"></button>
             <button data-do="take" id="terminalTake">接管</button>
+            <button data-do="pasteTerminal" id="terminalPaste" disabled>粘贴文本</button>
             <button data-do="effort" id="terminalEffort" disabled>改档</button>
           </div>
-          <pre id="snapshot" hidden></pre><div id="xterm"></div>
+          <pre id="snapshot" tabindex="0" aria-label="历史终端画面" hidden></pre><div id="xterm"></div>
         </section>
       </div>
       <section id="composer">
@@ -85,12 +86,12 @@
   </main>
   <aside id="info" aria-label="当前状态"><div class="grip" id="rightGrip"></div>
     <div class="row"><h2>当前状态</h2><button data-do="inspector" data-icon="close" class="icon" aria-label="收起状态"></button></div>
-    <div id="insights"></div>
+    <div id="insights" tabindex="0" role="region" aria-label="任务进度与会话操作"></div>
   </aside>
 </div>
 <dialog id="modal" aria-labelledby="dialogTitle">
   <div class="row"><h2 id="dialogTitle"></h2><button data-do="dismiss" data-icon="close" class="icon" aria-label="关闭"></button></div>
-  <form id="form" autocomplete="off"><div id="fields"></div><p role="alert" id="formError"></p>
+  <form id="form" autocomplete="off"><div id="fields" tabindex="0" role="region" aria-labelledby="dialogTitle"></div><p role="alert" id="formError"></p>
     <footer><button type="button" data-do="dismiss">返回</button><button type="submit" class="primary" id="submit"></button></footer>
   </form>
 </dialog>

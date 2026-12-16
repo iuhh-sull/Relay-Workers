@@ -1,10 +1,10 @@
 # Codex 0.177.4 配置兼容性清单
 
-以同目录 codex-0.177.4.json 为准。原规范与许可来自 OpenAI Codex 的 rust-v0.177.4 标签。共 106 项，机器可读详情见 assistant_capabilities。null 表示规范列出的未设置值。已知的客户端后备值按原规范说明列示。
+以同目录 codex-0.177.4.json 为准。原规范与许可来自 OpenAI Codex 的 rust-v0.177.4 标签。共 106 项，机器可读详情见 `worker_discover` 的 `view=capabilities`（完整模式为 `assistant_capabilities`）。null 表示规范列出的未设置值。已知的客户端后备值按原规范说明列示。
 
-星驰与 KEY RUO 均使用隔离 CLI。表内标注的是适配范围。模型、推理档位需在新任务中依次核对任务快照、CLI 请求、实际发送值与上游报告值。未连接真实渠道。其他配置可按规范预览和保存，沙箱的启动策略始终优先。
+交互式站点使用隔离 CLI。表内标注的是适配范围。模型、推理档位需在新任务中依次核对任务快照、CLI 请求、实际发送值与上游报告值。未连接真实渠道。其他配置可按规范预览和保存，沙箱的启动策略始终优先。
 
-| 序号 | 名称 | 说明 | 类型 | CLI 默认值 | Relay 默认值 | 风险 | 星驰与 KEY RUO 的适配情况 |
+| 序号 | 名称 | 说明 | 类型 | CLI 默认值 | Relay 默认值 | 风险 | 交互式站点的适配情况 |
 |---:|---|---|---|---|---|---|---|
 | 1 | agents | 设置原生多助手的线程、角色与并发限制 | object | 规范未列出，需由客户端判定 | 未覆盖 | 高 | 当前运行适配器不装配此项 |
 | 2 | allow_login_shell | 允许 Shell 工具使用登录环境 | boolean | true | 未覆盖 | 高 | 当前运行适配器不装配此项 |
@@ -65,12 +65,12 @@
 | 57 | mcp_servers | 定义 MCP 服务、启动方式及工具范围 | object | {} | 按任务授权装配 box | 高 | 按沙箱启动策略固定 |
 | 58 | memories | 选择记忆的生成、检索和保留方式 | object | 规范未列出，需由客户端判定 | 关闭 | 高 | 按沙箱启动策略固定 |
 | 59 | model | 指定普通任务使用的模型标识 | string | 规范未列出，需由客户端判定 | 已授权渠道默认模型 | 中 | 依赖该站模型目录，尚无上游报告 |
-| 60 | model_auto_compact_token_limit | 指定触发自动压缩的令牌阈值 | integer | 规范未列出，需由客户端判定 | 未覆盖 | 常规 | 当前运行适配器不装配此项 |
-| 61 | model_auto_compact_token_limit_scope | 选择压缩阈值统计整个上下文或新增部分 | string | 规范未列出，需由客户端判定 | 未覆盖 | 常规 | 当前运行适配器不装配此项 |
+| 60 | model_auto_compact_token_limit | 指定触发自动压缩的令牌阈值 | integer | 规范未列出，需由客户端判定 | 未覆盖 | 中 | 隔离 CLI 启动参数，需核对客户端支持 |
+| 61 | model_auto_compact_token_limit_scope | 选择压缩阈值统计整个上下文或新增部分 | string | 规范未列出，需由客户端判定 | 未覆盖 | 中 | 隔离 CLI 启动参数，需核对客户端支持 |
 | 62 | model_catalog_json | 启动时加载指定的模型目录文件 | string | 规范未列出，需由客户端判定 | 未覆盖 | 常规 | 当前运行适配器不装配此项 |
 | 63 | model_context_window | 覆盖模型上下文窗口的令牌数 | integer | 规范未列出，需由客户端判定 | 未覆盖 | 中 | 隔离 CLI 启动参数，需核对客户端支持 |
 | 64 | model_instructions_file | 用指定文件替换模型内置指令 | string | 规范未列出，需由客户端判定 | 未覆盖 | 高 | 当前运行适配器不装配此项 |
-| 65 | model_post_turn_compact_threshold_percent | 按可用上下文占比在答复后触发压缩 | integer | 规范未列出，需由客户端判定 | 未覆盖 | 常规 | 当前运行适配器不装配此项 |
+| 65 | model_post_turn_compact_threshold_percent | 按可用上下文占比在答复后触发压缩 | integer | 规范未列出，需由客户端判定 | 未覆盖 | 中 | 隔离 CLI 启动参数，需核对客户端支持 |
 | 66 | model_provider | 从提供商目录选择模型渠道 | string | 规范未列出，需由客户端判定 | relay | 高 | 按沙箱启动策略固定 |
 | 67 | model_providers | 登记额外的模型提供商 | object | {} | 仅指定的隔离代理 | 高 | 按沙箱启动策略固定 |
 | 68 | model_reasoning_effort | 选择模型目录声明的推理强度 | string | 规范未列出，需由客户端判定 | 按渠道，缺省由客户端选择 | 中 | 依赖该站模型目录，尚无上游报告 |

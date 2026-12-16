@@ -1,41 +1,92 @@
 {
-  "version": 1,
-  "mode": "demo",
+  "version": 3,
+  "mode": "live",
   "entries": {
     "codex": {
       "adapter": "codex",
-      "tools": ["worker_spawn", "worker_status", "worker_wait", "worker_events", "worker_result"],
-      "jobs": []
+      "tools": [
+        "worker_spawn",
+        "worker_status",
+        "worker_wait",
+        "worker_events",
+        "worker_result"
+      ],
+      "jobs": [],
+      "provider": "my-provider",
+      "model": "your-model-id",
+      "destination": "0000000000000000000000000000000000000000000000000000000000000000"
     },
     "codex-cli": {
       "adapter": "codex-cli",
-      "tools": ["worker_status", "worker_wait", "worker_events"],
-      "jobs": []
+      "tools": [
+        "worker_status",
+        "worker_wait",
+        "worker_events"
+      ],
+      "jobs": [],
+      "provider": "my-provider",
+      "model": "your-model-id",
+      "destination": "0000000000000000000000000000000000000000000000000000000000000000"
     },
     "claude-code": {
       "adapter": "claude-code",
-      "tools": ["worker_status", "worker_wait", "worker_events"],
-      "jobs": []
+      "tools": [
+        "worker_status",
+        "worker_wait",
+        "worker_events"
+      ],
+      "jobs": [],
+      "provider": "my-provider",
+      "model": "your-model-id",
+      "destination": "0000000000000000000000000000000000000000000000000000000000000000"
     },
     "deepseek": {
       "adapter": "deepseek",
-      "tools": ["worker_status", "worker_wait", "worker_events"],
-      "jobs": []
+      "tools": [
+        "worker_status",
+        "worker_wait",
+        "worker_events"
+      ],
+      "jobs": [],
+      "provider": "my-provider",
+      "model": "your-model-id",
+      "destination": "0000000000000000000000000000000000000000000000000000000000000000"
     },
     "opencode": {
       "adapter": "opencode",
-      "tools": ["worker_status", "worker_wait", "worker_events"],
-      "jobs": []
+      "tools": [
+        "worker_status",
+        "worker_wait",
+        "worker_events"
+      ],
+      "jobs": [],
+      "provider": "my-provider",
+      "model": "your-model-id",
+      "destination": "0000000000000000000000000000000000000000000000000000000000000000"
     },
     "agy": {
       "adapter": "agy",
-      "tools": ["worker_status", "worker_wait", "worker_events"],
-      "jobs": []
+      "tools": [
+        "worker_status",
+        "worker_wait",
+        "worker_events"
+      ],
+      "jobs": [],
+      "provider": "my-provider",
+      "model": "your-model-id",
+      "destination": "0000000000000000000000000000000000000000000000000000000000000000"
     },
     "api": {
       "adapter": "api",
-      "tools": ["worker_status", "worker_wait", "worker_events"],
-      "jobs": []
+      "tools": [
+        "worker_status",
+        "worker_wait",
+        "worker_events"
+      ],
+      "jobs": [],
+      "provider": "my-provider",
+      "model": "your-model-id",
+      "destination": "0000000000000000000000000000000000000000000000000000000000000000"
     }
   }
 }

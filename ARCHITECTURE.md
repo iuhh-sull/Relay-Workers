@@ -19,13 +19,31 @@
 | `src/privacy.ts`、`src/permissions`、`src/extensions` | 出站检查、授权范围、组件回执和撤销 | [扩展说明](EXTENSIONS.md) 列出实际支持范围 |
 | `src/artifacts`、`src/compatibility` | 基线、差异、证据与旧版只读导入 | 保存副本和核验记录，见 [迁移指南](MIGRATION.md) |
 
+## 主端 MCP 工具
+
+默认主端 MCP 提供 9 个工具。旧客户端可在启动服务的环境中设置 `RELAY_MCP_PROFILE=full`，重启后使用 35 个独立入口。下文涉及独立工具名称时，默认模式按下表选取相应操作。受限客户端按自己的授权清单工作。
+
+| 默认工具 | 选择方式 |
+|---|---|
+| `worker_discover` | `view` 取 list、health、assistants 或 capabilities |
+| `worker_spawn` | `op` 取 spawn、batch 或 enqueue |
+| `worker_wait` | 传 job_id 或 job_ids，可传 after_event，等待超时保留任务 |
+| `worker_inspect` | `view` 取 status、events、result、usage、diagnostics、review 或 verify |
+| `worker_message` | `op` 取 send、list、jobs、edit、remove、reorder 或 clear |
+| `worker_control` | `op` 取 status、pause、resume、retry、cancel、close、compact、checkpoint、recover 或 handoff |
+| `worker_panel` | 获取本机工作台链接，按需传 job_id |
+| `worker_admin` | `area` 取 create、config、permissions、extensions 或 components，子操作放在 params |
+| `worker_memory` | 按 op 和准确作用域查询、添加或维护记忆 |
+
+新建操作使用唯一 `operation_id` 和 `expected_version=0`，更新时填写对应任务或配置版本。收到冲突回执先核对当前事件，避免重复提交。支持进度通知的客户端可传 `_meta.progressToken`。
+
 ## 消息、状态和故障边界
 
 - 每次新写入使用新的操作编号。网络回执丢失时保留原编号及相同参数，先查事件和队列。版本冲突时先读取最新状态。请求被受理、终端缓冲收到按键、客户端确认用户输入、模型完整答复是四个不同阶段。
 - 任务编号跨内部会话保持稳定。任务的事件序号、配置版本、客户端会话世代和终端控制世代各自独立。调用 `worker_events` 时传入已读的 `after_event`，用返回的 `last_event` 接着读。空闲时用 `worker_wait` 或 `worker_wait_any`。等待到期保留任务。
 - 状态、事件和对应的队列或事实变更使用 SQLite 短事务。输入快照、兼容文件和成果文件有独立的落盘流程。执行已发生但未获可靠回执时，需保留现场并人工核对。操作编号只能解决本地重复提交，无法保证外部服务只计费一次。
 - 交互网关解析响应片段，检查完成事件、工具声明、参数与审批范围。大帧暂存使用单次请求的临时密钥。模型返回的工具编号和本地执行编号分开跟踪，已提交的调用不能靠重放恢复。
-- 对话接近阈值时检查用户指令、回执、审批、预算和交接材料。普通 PTY 可在安全边界准备同站新会话。原生压缩、插话及停止当前轮依赖已授权、同进程绑定并能校验回执的协议适配器。能力未就绪时界面应显示不可用。工作台不能通过模拟终端按键伪造这些回执。
+- 对话接近阈值时检查用户指令、回执、审批、预算和交接材料。普通 PTY 可在安全边界准备同站新会话。插话及停止当前轮依赖已授权的协议适配器。工作台的空闲交互终端可直接请求官方 /compact，固定版本按请求元数据区分压缩和答复。收到完整摘要后只保存摘要指纹。下一轮历史中出现对应摘要才重置窗口并记录压缩成功。App Server 使用独立的轮次、事件和历史回执。
 - `worker_handoff` 仅返回同站交接预览。真实跨站需要本人再次确认发送材料。计费暂时异常、限流或断流不会自动改用另一个渠道。参见 [故障处理](TROUBLESHOOTING.md)。
 
 ## 版本与信任边界

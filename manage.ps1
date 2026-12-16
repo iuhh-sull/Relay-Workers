@@ -11,6 +11,7 @@ $homePath=if($env:CODEX_HOME){$env:CODEX_HOME}else{Join-Path ([Environment]::Get
 $cfg=Join-Path $homePath 'config.toml'
 $catalog=Join-Path $store 'relay-local-v2'
 $plugin=Join-Path $PSScriptRoot 'plugins\relay-workers'
+$cache=Join-Path $homePath 'plugins\cache\relay-local-v2\relay-workers\2.0.0'
 $slot='relay-workers@relay-local-v2'
 function Find-RelayCodex {
  foreach($candidate in @('codex.exe','codex.cmd')){
@@ -38,37 +39,93 @@ function Invoke-RelayPlugin([string[]]$Options){
  $out=& $codex plugin @Options 2>&1
  if($LASTEXITCODE -ne 0){throw ('Codex CLI 操作失败 '+($Options[0..1] -join ' '))}
 }
+function Test-RelayPath([string]$Actual,[string]$Expected) {
+ if(!$Actual -or ![IO.Path]::IsPathFullyQualified($Actual)){return $false}
+ $left=[IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Actual))
+ $right=[IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Expected))
+ if($IsWindows){return [String]::Equals($left,$right,[StringComparison]::OrdinalIgnoreCase)}
+ return [String]::Equals($left,$right,[StringComparison]::Ordinal)
+}
 function Read-RelayStatus {
  $json=(& $codex plugin list --marketplace relay-local-v2 --json 2>$null | Out-String)
  if($LASTEXITCODE -ne 0){throw '未能读取 Codex 插件状态。请确认 CLI 支持 plugin list --marketplace relay-local-v2 --json。'}
  $list=$json | ConvertFrom-Json
  if($list.installed -isnot [array]){throw '无法识别 Codex 插件列表格式，保留已有安装。'}
- ($list.installed | Where-Object {$_.pluginId -eq $slot}) | Select-Object -First 1
+ $matchesFound=@($list.installed | Where-Object {$_.pluginId -eq $slot})
+ if(!$matchesFound.Count){return}
+ $row=$matchesFound[0]
+ if($matchesFound.Count -ne 1 -or $row.version -ne '2.0.0' -or
+    $row.source.source -ne 'local' -or $row.marketplaceSource.sourceType -ne 'local' -or
+    !(Test-RelayPath $row.marketplaceSource.source $catalog) -or
+    !(Test-RelayPath $row.source.path (Join-Path $catalog 'plugins\relay-workers'))){
+   throw '同名插件的版本或市场来源与本机 2.0 安装不符，保留已有安装与注册。'
+ }
+ $row
+}
+function Get-RelayMcp {
+ $json=(& $codex mcp get relay-workers-v2 --json 2>$null | Out-String)
+ if($LASTEXITCODE -ne 0){return}
+ $json | ConvertFrom-Json
 }
 function Test-RelayMcp {
- $json=(& $codex mcp get relay-workers-v2 --json 2>$null | Out-String)
- if($LASTEXITCODE -ne 0){return $false}
- $entry=$json | ConvertFrom-Json
- return $entry.name -eq 'relay-workers-v2' -and $entry.enabled -is [bool] -and $entry.enabled
+ $entry=Get-RelayMcp
+ $launch=$entry.transport
+ return $entry.name -ceq 'relay-workers-v2' -and $entry.enabled -is [bool] -and $entry.enabled -and
+    $launch.type -ceq 'stdio' -and $launch.command -ceq 'node' -and
+    $launch.args -is [array] -and $launch.args.Count -eq 1 -and $launch.args[0] -ceq 'server.mjs' -and
+    (Test-RelayPath $launch.cwd $cache)
+}
+function Get-RelayRegistration([string]$File,[string]$Name){
+ # Compare the registration itself. Display text and the MCP timeout can
+ # change between releases without moving the installation or entry point.
+ $data=Get-Content -LiteralPath $File -Encoding utf8 -Raw | ConvertFrom-Json -AsHashtable
+ if($Name -eq '.mcp.json'){
+   $entry=$data.mcpServers['relay-workers-v2']
+   if(!$entry -or $entry.command -cne 'node' -or $entry.args.Count -ne 1 -or
+      $entry.args[0] -cne 'server.mjs' -or $entry.cwd -cne '.' -or
+      $entry.tool_timeout_sec -notin @(105,150)){throw 'MCP 注册变化，请核对后重新安装'}
+   $null=$entry.Remove('tool_timeout_sec')
+ }else{
+   $null=$data.Remove('description')
+   if($data.interface){
+     foreach($field in @('displayName','shortDescription','longDescription','defaultPrompt')){
+       $null=$data.interface.Remove($field)
+     }
+   }
+ }
+ $data | ConvertTo-Json -Depth 30 -Compress
 }
 function Update-RelayRuntime {
  # Do not uninstall a running stdio server. Windows can keep the directory in use.
  $source=Join-Path $catalog 'plugins\relay-workers'
- $dest=Join-Path $homePath 'plugins\cache\relay-local-v2\relay-workers\2.0.0'
+ $dest=$cache
  Test-RelayOwned
  $files=@(Get-ChildItem -LiteralPath $plugin -Recurse -Force -File | ForEach-Object {[IO.Path]::GetRelativePath($plugin,$_.FullName)})
  $edits=@()
  foreach($root in @($source,$dest)){
    Test-RelayManifest $root
    $installed=@(Get-ChildItem -LiteralPath $root -Recurse -File -Force | ForEach-Object {[IO.Path]::GetRelativePath($root,$_.FullName)})
-   if(Compare-Object -ReferenceObject $files -DifferenceObject $installed){throw '文件清单变化，请关闭使用该插件的进程后重新安装'}
+   $tag=if($root -eq $dest){'cache'}else{'source'}
+   $changes=@(Compare-Object -ReferenceObject $files -DifferenceObject $installed -CaseSensitive)
+   foreach($change in $changes){
+     if($change.InputObject -cne 'demo.mjs' -or ($change.SideIndicator -eq '<=' -and $Action -ne 'RestoreRuntime')){
+       throw '文件清单变化，请关闭使用该插件的进程后重新安装'
+     }
+     if($change.SideIndicator -eq '=>'){
+       $edits+=[pscustomobject]@{file=(Join-Path $root 'demo.mjs');remove=$true;relative="$tag\demo.mjs"}
+     }
+   }
    foreach($name in $files){
      $old=Join-Path $root $name
      $new=Join-Path $plugin $name
-     if((Get-FileHash -LiteralPath $old).Hash -eq (Get-FileHash -LiteralPath $new).Hash){continue}
-     if($name.Replace('\','/') -in @('.mcp.json','.codex-plugin/plugin.json')){throw '注册清单变化，请关闭使用该插件的进程后重新安装'}
-     $tag=if($root -eq $dest){'cache'}else{'source'}
-     $edits+=[pscustomobject]@{file=$old;input=$new;relative="$tag\$name"}
+     $added=$installed -cnotcontains $name
+     if(!$added -and (Get-FileHash -LiteralPath $old).Hash -eq (Get-FileHash -LiteralPath $new).Hash){continue}
+     $relative=$name.Replace('\','/')
+     if($relative -in @('.mcp.json','.codex-plugin/plugin.json') -and
+        (Get-RelayRegistration $old $relative) -cne (Get-RelayRegistration $new $relative)){
+       throw '注册清单变化，请关闭使用该插件的进程后重新安装'
+     }
+     $edits+=[pscustomobject]@{file=$old;input=$new;relative="$tag\$name";added=$added}
    }
  }
  if(!$edits.Count){Write-Host '运行包已经一致';return}
@@ -77,18 +134,41 @@ function Update-RelayRuntime {
  Copy-Item -LiteralPath $source -Destination (Join-Path $backup 'source') -Recurse -Force
  Copy-Item -LiteralPath $dest -Destination (Join-Path $backup 'cache') -Recurse -Force
  foreach($tag in @('source','cache')){Test-RelayManifest (Join-Path $backup $tag)}
+ # A previous installation may have used only its bundled profile. Keep
+ # those bindings locally before replacing the template with the empty one.
+ $localProfile=Join-Path $store 'profiles.json'
+ if($Action -eq 'Update' -and !(Test-Path -LiteralPath $localProfile)){
+   $previous=Join-Path $backup 'cache/profiles.json'
+   $prior=(Get-Content -LiteralPath $previous -Raw -Encoding utf8 | ConvertFrom-Json)
+   $next=(Get-Content -LiteralPath (Join-Path $plugin 'profiles.json') -Raw -Encoding utf8 | ConvertFrom-Json)
+   if($prior.PSObject.Properties['providers'] -and $next.PSObject.Properties['providers'] -and
+      @($prior.providers.PSObject.Properties).Count -gt 0 -and @($next.providers.PSObject.Properties).Count -eq 0){
+     [IO.File]::Copy($previous,$localProfile,$false)
+     Write-Host '已保留旧版站点配置到本机 profiles.json。'
+   }
+ }
+ $applied=@()
  try{
    foreach($edit in $edits){
+     if($edit.remove){
+       [IO.File]::Delete($edit.file)
+       $applied+=$edit
+       continue
+     }
      $temp=$edit.file+'.'+[guid]::NewGuid().ToString()+'.tmp'
      try{
        Copy-Item -LiteralPath $edit.input -Destination $temp
-       [IO.File]::Move($temp,$edit.file,$true)
+       [IO.File]::Move($temp,$edit.file,!$edit.added)
+       $applied+=$edit
      }finally{if([IO.File]::Exists($temp)){[IO.File]::Delete($temp)}}
      if((Get-FileHash -LiteralPath $edit.file).Hash -ne (Get-FileHash -LiteralPath $edit.input).Hash){throw '更新校验失败'}
    }
    foreach($root in @($source,$dest)){Test-RelayManifest $root}
  }catch{
-   foreach($edit in $edits){Copy-Item -LiteralPath (Join-Path $backup $edit.relative) -Destination $edit.file -Force}
+   foreach($edit in $applied){
+     if($edit.added){[IO.File]::Delete($edit.file)}
+     else{Copy-Item -LiteralPath (Join-Path $backup $edit.relative) -Destination $edit.file -Force}
+   }
    throw
  }
  Write-Host '已备份并校验更新项' $edits.Count '备份名' ([IO.Path]::GetFileName($backup))
@@ -126,7 +206,7 @@ function Test-RelayRuntime{
  foreach($f in @('.codex-plugin\plugin.json','.mcp.json','profiles.json')){
   $null=Get-Content -LiteralPath (Join-Path $plugin $f) -Encoding utf8 -Raw | ConvertFrom-Json
  }
- foreach($entry in @('server.mjs','demo.mjs')){
+ foreach($entry in @('server.mjs','client.mjs')){
    & node.exe --check (Join-Path $plugin $entry)
    if($LASTEXITCODE -ne 0){throw "Node 语法检查未通过 $entry"}
  }
@@ -156,10 +236,24 @@ switch($Action){
    Write-Host $d; return
  }
  'SetupSandbox' {
-  $linux=(& wsl.exe --exec wslpath -u $plugin | Out-String).Trim()
-  if($LASTEXITCODE -ne 0 -or !$linux.StartsWith('/')){throw '无法定位 WSL 文件'}
-  & wsl.exe --exec /bin/bash "$linux/sandbox/setup.sh" @Groups
-  if($LASTEXITCODE -ne 0){throw '构建隔离镜像失败'}
+  $distro=([string]$env:RELAY_WSL_DISTRO).Trim()
+  $locationFile=Join-Path $store 'storage.json'
+  if(!$distro -and (Test-Path -LiteralPath $locationFile -PathType Leaf)){
+    $saved=Get-Content -LiteralPath $locationFile -Raw -Encoding utf8 | ConvertFrom-Json
+    if($saved.schema -ne 1 -or $saved.distro -isnot [string]){throw '请在工作台核对保存位置和 WSL 发行版'}
+    $distro=$saved.distro.Trim()
+  }
+  $wslOptions=@()
+  if($distro){
+    if($distro -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._ -]{0,126}$'){throw 'RELAY_WSL_DISTRO 发行版名称无效'}
+    $wslOptions=@('-d',$distro)
+  }
+  $linux=(& wsl.exe @wslOptions --exec wslpath -u $plugin | Out-String).Trim()
+  if($LASTEXITCODE -ne 0 -or !$linux.StartsWith('/') -or $linux -match '[\r\n]'){
+    throw '无法定位 WSL 文件。请用 wsl.exe -l -q 检查发行版，并将 RELAY_WSL_DISTRO 设置为 Ubuntu amd64 发行版名称。'
+  }
+  & wsl.exe @wslOptions --exec /bin/bash "$linux/sandbox/setup.sh" @Groups
+  if($LASTEXITCODE -ne 0){throw '构建隔离镜像失败。请检查 Ubuntu amd64 和 systemd，安装与运行时使用同一 RELAY_WSL_DISTRO。'}
   return
  }
 }
@@ -178,8 +272,13 @@ try{
  if($Action -in @('Update','RestoreRuntime') -and $cur.installed){
   Update-RelayRuntime
  }elseif($Action -in @('Install','Update') -and !$cur){
-  $null=New-Item -ItemType Directory -Path (Join-Path $store 'inbox') -Force
-  $null=New-Item -ItemType Directory -Path (Join-Path $store 'jobs') -Force
+  if(Get-RelayMcp){throw '已有同名 MCP 注册，保留原配置。请先核对 codex mcp get relay-workers-v2 --json。'}
+  # After relocation the data directories already exist on the selected
+  # disk. Do not create misleading empty directories on the system drive.
+  if(!(Test-Path -LiteralPath (Join-Path $store '.relay-storage-moved'))){
+   $null=New-Item -ItemType Directory -Path (Join-Path $store 'inbox') -Force
+   $null=New-Item -ItemType Directory -Path (Join-Path $store 'jobs') -Force
+  }
   if(Test-Path -LiteralPath $catalog){
     Test-RelayOwned
     $backup=$catalog+'-backup-'+(Get-Date -Format 'yyyyMMdd-HHmmss-fff')
@@ -196,14 +295,16 @@ try{
   Invoke-RelayPlugin @('add',$slot,'--json')
   $cur=Read-RelayStatus
  }
- $dest=Join-Path $homePath 'plugins\cache\relay-local-v2\relay-workers\2.0.0\server.mjs'
- $hashOK=(Test-Path -LiteralPath $dest) -and ((Get-FileHash -LiteralPath $dest).Hash -eq (Get-FileHash -LiteralPath "$plugin\server.mjs").Hash)
+ $hashOK=[bool]$cur.installed
  if($hashOK){
-  $root=Split-Path -LiteralPath $dest
-  Test-RelayManifest $root
-  $hashOK=(Get-FileHash -LiteralPath "$root\SHA256SUMS").Hash -eq (Get-FileHash -LiteralPath "$plugin\SHA256SUMS").Hash
+  Test-RelayOwned
+  $expected=(Get-FileHash -LiteralPath "$plugin\SHA256SUMS").Hash
+  foreach($root in @((Join-Path $catalog 'plugins\relay-workers'),$cache)){
+   Test-RelayManifest $root
+   if((Get-FileHash -LiteralPath "$root\SHA256SUMS").Hash -ne $expected){$hashOK=$false}
+  }
  }
  $mcp=Test-RelayMcp
  [pscustomobject]@{Plugin=$slot;Installed=[bool]$cur.installed;Enabled=[bool]$cur.enabled;RuntimeMatch=$hashOK;McpEnabled=[bool]$mcp}
- if(-not($cur.installed -and $cur.enabled -and $hashOK -and $mcp)){throw '尚未通过正式插件检查。已安装版本与当前包不同请用 Update，插件或 MCP 未启用请核对 Codex 配置。'}
+ if(-not($cur.installed -and $cur.enabled -and $hashOK -and $mcp)){throw '尚未通过正式插件检查。请核对安装版本、市场与缓存、插件启用状态和 MCP 实际启动目录及命令。'}
 }finally{Pop-Location}

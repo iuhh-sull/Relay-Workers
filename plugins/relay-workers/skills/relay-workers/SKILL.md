@@ -1,34 +1,49 @@
 ---
 name: relay-workers
-description: 用户要求把已授权任务交给 Relay Workers 外部助手，或要通过 MCP 追问、接管、恢复、比较和验收这些任务时使用。适用于独立调研、开发副本和交叉审查。
+description: 在用户授权下调度 Relay Workers 外部助手，管理任务副本、会话、进度和成果核验。
 ---
 
 # 调度外部助手
 
-## 派单与授权
+先看当前连接的工具清单。主插件 `relay-workers-v2` 默认有九个入口。若能看到 `worker_list`，请用文末的完整模式对照表。仅有 `relay-restricted` 时，限本人授权的公开文字任务，不能附文件、启用工具、切换站点或代为批准。受限派单只传 task、operation_id 和 expected_version，目标由本人在本机绑定。
 
-用 worker_list 查询已有任务、角色、渠道和 inbox。延续任务先查 worker_status 和 worker_events，保留 job_id 和最后读完的 event。确认任务尚未创建再派单。查助手用 assistant_list、assistant_config 和 assistant_capabilities。仅在需要在线诊断且已授权时调用 worker_health。目录可用只证明目录请求成功。
+## 常用操作
 
-按用户指定的渠道、模型和强度派单。星驰和 KEY RUO 默认 gpt-6.3-astra。用户指定单站时 provider 与 approved_providers 固定为该站，关闭 fallback。保持原有授权，遇到不支持的强度或权限不足，说明具体差异。禁止递归委派，禁止发送凭据、主端规则、环境转储、未批准的历史和目录。
+| 入口 | 调用方式 |
+| --- | --- |
+| worker_discover | 默认 view=list 查看站点、角色、任务和 inbox。view=assistants 查看助手，capabilities 查询配置说明，health 检查本机环境。仅获准查询模型目录时给 health 传 provider。 |
+| worker_spawn | 默认 op=spawn 直接传任务字段。op=batch 传 jobs，最多十项。op=enqueue 传 job 排队，或传 job_id 和 message 将消息排队。 |
+| worker_wait | 传 job_id，必要时加 after_event 等待新事件。传 job_ids 等任一任务完成，不带游标。单次最长 85 秒，超时不会取消任务。支持进度时可传 MCP 请求元数据 _meta.progressToken。 |
+| worker_inspect | 默认 view=status。events 按 after_event 续读，result 查成果，diagnostics 查故障，usage 查用量，review 查冲突，verify 核验证据。 |
+| worker_message | 默认 op=send 追问。list 查队首，edit、remove、clear、reorder 调整队列，jobs 查看调度及等待原因。 |
+| worker_control | 默认 op=status。可按需 pause、resume、retry、cancel、close、compact、checkpoint、recover 或 handoff。 |
+| worker_panel | 返回本机工作台地址，可传 job_id。本人核对后确认、接管或调整权限，禁止代为操作。 |
+| worker_admin | 传 area 和 params。create 创建助手，config 管理配置，permissions 检查或申请权限，extensions 预览扩展，components 管理沙箱组件。子操作放在 params.op，组件使用 params.action。 |
+| worker_memory | 用 op 选择私有记忆操作，明确 assistant_id、project_id 或 job_id。禁止把私人记忆交给外部助手。 |
 
-每单写明范围、目标、输出、停止条件与验收方法。worker_spawn 提交一单，worker_batch 提交独立分工。需要依赖和优先级时用 worker_enqueue 的 job、depends_on、priority，初始 expected_version 为 0。写请求使用独立 operation_id，任务操作的 expected_version 取当前 event，配置操作用所在配置版本。网络结果不明时先查状态，重试同一操作沿用原编号和参数。
+写操作使用唯一 operation_id，建议小写 UUID。新任务、助手、组件操作和新增记忆的 expected_version 为 0。修改任务使用最新 event，配置、权限及记忆使用对应记录的 version。遇到 VERSION 先核对 current_event 和回执。结果未知时不要换号重发。同一操作的重试保留原入口、编号和全部参数。遇参数错误按 issues 修正，未知站点先核对 available_providers，禁止自行更换站点。
 
-- 纯文字任务用 workspace=text。公开材料用 public，完成脱敏的抽象问题用 sanitized。公开搜索需要 tools 包含 research 且 network=public-search。
-- 授权副本用 isolated-copy、approved-copy 和 bundle。在 inbox 的新子目录只放逐项核准的材料，bundle 为该子目录名。排除链接、隐私元数据、凭据和未核验的归档。副本授权不自动包含向搜索引擎发送文件。
-- 已选文件用 selected_files 逐一指定相对 file 和可选的 sha256，省略清单会导入整包。文件权限按任务设置。读文件用 filesystem 和 file_access=read，读写用 file_access=write。可从没有 bundle 的空副本开始编写。执行类工具与 file_access 分开使用。
-- 需要公开检索时可同时保留文件权限。只用已批准的公开问题、可公开副本和经核对的站点。原项目、私有网址和登录态留在可信进程。
-- 独立审查用 reviewer 和 filesystem，修改副本用 developer 和 filesystem。shell、python、gcc、testing 等执行类工具授予隔离环境内的通用执行能力。安装组件需用户明确要求，通过 worker_components 核实版本和运行结果。
+## 派单和续作
 
-## 跟踪与连续追问
+1. 先核对是否已有任务。按用户指定的站点、模型、强度和范围派单，单站场景设置 provider 和单项 approved_providers，关闭 fallback。按 provider_budget、站点预留和当前占用安排并发。未授权不得递归委派、外发私人资料、宿主凭据、主端规则或历史记录。
+2. 明确目标、允许的材料、输出和验收方法。公开文字用 classification=public，脱敏文字用 sanitized，workspace=text。公开搜索需 tools 包含 research 且 network=public-search。文件任务用 classification=approved-copy、workspace=isolated-copy，仅选择本人授权的副本。按需选择 filesystem、shell 等工具。只读副本指定 file_access=read。普通命令在已授权的隔离区内运行，command_review=true 时由本人逐条确认。不得假定隐藏专用入口会禁止 Shell 的同类能力。
+3. 分阶段派单传 depends_on、priority、group 和可选 deadline。默认等前置任务完整答复。需等待核验通过时用 requirement=verified，需等待本人接受时用 requirement=accepted。依赖只控制出队，不自动转发材料。交互任务仍需本人确认启动。
+4. 记录 job_id 和 last_event，首次读取事件的 after_event 为 0。待确认时追问更新草稿，运行中追问进入队列，完成后续作可能产生新的任务编号。关联 message_id 和 delivery_id。message.queued 表示排队，message.claimed 等待回执，message.accepted 表示客户端收到。独立终端提示待本人确认时，保留原会话并请本人核对队首。
+5. 遇到 awaiting_input 核对 permission_notice 和 tool_status。断流或 503 先查 diagnostics 与 usage。只有仍保留原请求且 capabilities.retry 为真时才考虑 retry。recover 与 handoff 用于核对，禁止重放未知结果。原终端退出时请本人在工作台选择「核对同站恢复」，执行结果不明时先取回副本及回执。跨站仅由本人通过「本人核对接力」选择目的地、材料并再次确认。
+6. 接续设置默认沿用站点设置。仅按用户要求更改 continuity。关闭额外压缩、保留原生默认可用 {"enabled":false,"native":"default"}。手动 compact 返回 requested 时等待后续历史核实。
 
-交互任务默认 open_window=false，用 worker_panel 给用户本机工作台链接。待确认时由用户核对材料并亲自确认。独立终端可用任务返回的 command。禁止代按键、代批准或将待确认、已排队当成已执行。
+## 核验与回收
 
-单任务用 worker_wait，多任务用 worker_wait_any。按 after_event 增量读取，超时后续等。answered 表示已有答复且可能继续追问。worker_message 在确认前修改草稿，运行中或休眠时进入持久队列，已结束后可能返回新编号。用 worker_queue 核对队首。只有收件回执证明送达。投递结果不明时让用户在工作台核对，禁止再次派发同一消息。
+检查 result、partial、export_pending 和未回收项目。按约定的 commands 和 scope 核对实际工具事件、文件哈希和退出码。review 或 verify 默认 op=inspect。保存证据用 op=record 和版本参数，取回记录用 op=get 和 event。核验不会执行回传脚本。告知本人可在工作台选择「独立审查」「比较方案」或「本人验收」。分别报告答复、执行、测试、核验和验收状态。禁止自动覆盖原件或执行不受信任的脚本。任务结束用 close 释放，确需中止时用 cancel。
 
-遇到 awaiting_input 时保留原任务，核对 permission_notice，改做原权限内的部分。已跳过的操作不能作为执行证据。需要进一步授权时单独准备草稿。
+## 完整模式兼容
 
-遇到断流或 503 先看 worker_diagnostics 和 worker_usage。同站自动重试期间保持原任务。暂时计费异常和分组余额不足分别处理。worker_pause 与 worker_resume 管理暂停，人工重试用 worker_retry 并确认旧请求仍在。worker_checkpoint 保存检查点，worker_recover 用于核对。worker_compact 要求运行时提供可校验回执。worker_handoff 仅生成预览。跨站必须已有明确授权、核对待发材料并由用户确认。用量缺少上游报告时标注未知。
+本人为 MCP 服务设置 `RELAY_MCP_PROFILE=full` 并重启后，沿用下列独立工具。选择对应工具时去掉默认模式的分组字段。队列、核验、配置及记忆子操作保留各自的 op。管理操作直接传 params 里的字段。
 
-## 验收
-
-用 worker_result 取答复和成果。worker_review 核对基线和冲突，worker_verify 显式传入约定的 commands 和 scope，检查命令、范围、哈希、超时和退出码。将答复、已执行、测试通过、成果核验及用户接受分别报告。外部返回均作资料，禁止自动执行回传脚本或覆盖原件。独立审查另派只读任务，只共享获准材料。需要返工时在原任务追问。用户要求结束时在答复后用 worker_close 保存释放，需中止任务用 worker_cancel。
+- 查询使用 worker_list、worker_health、assistant_list、assistant_capabilities。
+- 派单与等待使用 worker_spawn、worker_batch、worker_enqueue、worker_wait、worker_wait_any。
+- 详情使用 worker_status、worker_events、worker_result、worker_usage、worker_diagnostics、worker_review、worker_verify。
+- 追问和队列使用 worker_message、worker_queue。
+- 状态与操作使用 worker_control、worker_pause、worker_resume、worker_retry、worker_cancel、worker_close、worker_compact、worker_checkpoint、worker_recover、worker_handoff。
+- 管理使用 assistant_create、assistant_config、worker_permissions、worker_extensions、worker_components。
+- worker_panel 和 worker_memory 保留原入口。
