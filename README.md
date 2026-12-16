@@ -1,5 +1,7 @@
 # Relay Workers 2.0.1
 
+**中文** | [English](README.en.md)
+
 把筛选过的文本或独立副本交给外部助手，原项目留在你或可信主进程手里。助手只能在隔离工作区里读文件、写代码、跑测试或做公开检索，每一笔启动、扩权和回收都由你本人确认。
 
 **先确认哪些材料可以离开本机。** 只要任务启动，获准内容就会发往所选模型站点，对方可能会留存任务正文、文件内容、命令结果和交互轨迹。哪怕隔离容器本身完全断网，模型请求依然会发出，所以不要放入私有密钥、登录态或未经筛选的目录。
@@ -36,9 +38,11 @@
 
 任务、助手和项目记忆用 AES-256-GCM 密文与本机 HMAC 存在 SQLite 中，不落明文。项目说明扩展（单个 `.md` ≤ 32 KiB，单任务最多 16 项、合计 ≤ 64 KiB）经登记、启用、本人批准后带 HMAC-SHA-256 回执装配。任务库、副本与监测记录可在「设置 → 保存位置与 WSL」迁到新的空目录。
 
-<!-- 截图占位 1：工作台主界面（4+1 视图与右侧「任务设置」抽屉） -->
-<!-- 截图占位 2：「新建任务」副本筛选与范围核对区（忽略规则份数、字节统计与「在这里核对并启动」） -->
-<!-- 截图占位 3：「设置 → 站点与限额」本机回环网关/DPAPI 配置，或「终端」接管与逐条命令审批 -->
+![工作台主界面与任务设置抽屉](docs/images/workbench-main.png)
+
+![新建任务副本忽略规则与核对启动区](docs/images/new-task-scope.png)
+
+![本机回环网关（Magpie）站点登记表单](docs/images/local-gateway-setup.png)
 
 ## 前置条件
 
@@ -68,7 +72,15 @@ node.exe --check .\plugins\relay-workers\client.mjs
 
 ### 2. 启动工作台
 
-双击 [打开子代理工作台.cmd](release/windows/打开子代理工作台.cmd) 或运行 [Open-Workbench.ps1](release/windows/Open-Workbench.ps1)。只看界面、建助手、登记站点和起草任务无需安装主端插件，本机工作台地址不要分享给他人。
+如果用浏览器下载压缩包后直接解压，Windows 会给 `.ps1` 脚本加上互联网下载标记，导致 PowerShell 提示「未对文件进行数字签名」。核对完上面的 `SHA256SUMS` 后，在解压根目录运行一次解除标记即可：
+
+```powershell
+Get-ChildItem -Recurse -File | Unblock-File
+```
+
+若本机 PowerShell 执行策略仍为 `Restricted`，可改用临时绕过参数启动：`pwsh -NoProfile -ExecutionPolicy Bypass -File .\Open-Workbench.ps1`。
+
+解除标记后，双击 [打开子代理工作台.cmd](release/windows/打开子代理工作台.cmd) 或运行 [Open-Workbench.ps1](release/windows/Open-Workbench.ps1)。只看界面、建助手、登记站点和起草任务无需安装主端插件，本机工作台地址不要分享给他人。
 
 如果本机此前安装过 2.0 插件，启动器会优先打开已安装的插件缓存。想直接从这次新解压的目录启动，先在原工作台保存任务并停止后台，再运行带 `-Local` 参数的启动器，核对控制台输出的版本和入口路径：
 
@@ -130,7 +142,7 @@ node.exe --check .\plugins\relay-workers\client.mjs
 
 ## 已验证范围与限制
 
-2.0.1 版在隔离环境中通过 3 项发行包检查和 20 项基础测试，跳过 1 项需要 Windows 与 WSL 实机的测试。离线工作台首页返回 HTTP 200。
+2.0.1 版在隔离环境中通过 3 项发行包检查和 20 项基础测试，跳过 1 项需要 Windows 与 WSL 实机的测试；离线工作台首页返回 HTTP 200。Windows 真机已完成解压部署（Node.js 24）、WSL2 沙箱就绪（Landlock ABI 7）、Antigravity `relay-workers-v2` MCP 接入，以及本机 Magpie 回环网关（`http://127.0.0.1:3425/v1`）端到端会话实测。
 
 以下为 2.0.0 历史联测记录，本次未重跑完整套件。
 
@@ -138,4 +150,10 @@ node.exe --check .\plugins\relay-workers\client.mjs
 - 浏览器工作台与官方 Linux CLI `0.177.4` 联测：`22/22` 通过（配合真实伪终端与本机模拟响应，覆盖读写、Python 回读、运行中撤权、单任务重载与独立终端确认）。
 - 正式包离线安装与回退：`6/6` 通过。
 
-Windows 真机部署、真实 WSL2 镜像构建与执行、Windows DPAPI 实际加解密、真实上游付费站点稳定性，以及真机 Magpie 和第三方客户端的在线会话，仍需在获授权的目标主机上实际核对。当前不包含原生 Linux 或 macOS 后端。
+真实上游付费站点稳定性与第三方受限客户端在线会话仍需按各自目标环境核对。当前不包含原生 Linux 或 macOS 后端。
+
+---
+
+## 社区认可
+
+本项目认可并支持 [LINUX DO 社区](https://linux.do)，欢迎交流与讨论。
