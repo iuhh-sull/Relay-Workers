@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
  [ValidateSet('Install','Update','RestoreRuntime','Remove','Check','SetupSandbox','ListKeys','SetKey','RestoreKey','RemoveKey','Resume','Configure')]
  [string]$Action='Check',
@@ -11,7 +11,7 @@ $homePath=if($env:CODEX_HOME){$env:CODEX_HOME}else{Join-Path ([Environment]::Get
 $cfg=Join-Path $homePath 'config.toml'
 $catalog=Join-Path $store 'relay-local-v2'
 $plugin=Join-Path $PSScriptRoot 'plugins\relay-workers'
-$cache=Join-Path $homePath 'plugins\cache\relay-local-v2\relay-workers\2.0.1'
+$cache=Join-Path $homePath 'plugins\cache\relay-local-v2\relay-workers\2.0.2'
 $slot='relay-workers@relay-local-v2'
 function Find-RelayCodex {
  foreach($candidate in @('codex.exe','codex.cmd')){
@@ -40,9 +40,12 @@ function Invoke-RelayPlugin([string[]]$Options){
  if($LASTEXITCODE -ne 0){throw ('Codex CLI 操作失败 '+($Options[0..1] -join ' '))}
 }
 function Test-RelayPath([string]$Actual,[string]$Expected) {
- if(!$Actual -or ![IO.Path]::IsPathFullyQualified($Actual)){return $false}
- $left=[IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Actual))
- $right=[IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Expected))
+ if(!$Actual){return $false}
+ $normActual=$Actual -replace '^\\\\\?\\',''
+ $normExpected=$Expected -replace '^\\\\\?\\',''
+ if(![IO.Path]::IsPathFullyQualified($normActual)){return $false}
+ $left=[IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($normActual))
+ $right=[IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($normExpected))
  if($IsWindows){return [String]::Equals($left,$right,[StringComparison]::OrdinalIgnoreCase)}
  return [String]::Equals($left,$right,[StringComparison]::Ordinal)
 }
@@ -54,7 +57,7 @@ function Read-RelayStatus {
  $matchesFound=@($list.installed | Where-Object {$_.pluginId -eq $slot})
  if(!$matchesFound.Count){return}
  $row=$matchesFound[0]
- if($matchesFound.Count -ne 1 -or $row.version -ne '2.0.1' -or
+ if($matchesFound.Count -ne 1 -or $row.version -ne '2.0.2' -or
     $row.source.source -ne 'local' -or $row.marketplaceSource.sourceType -ne 'local' -or
     !(Test-RelayPath $row.marketplaceSource.source $catalog) -or
     !(Test-RelayPath $row.source.path (Join-Path $catalog 'plugins\relay-workers'))){

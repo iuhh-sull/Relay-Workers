@@ -75,7 +75,7 @@ class ModuleMaintenance(unittest.TestCase):
             value.write_bytes(value.read_bytes()+b'\n// revised\n')
         info=json.loads((self.incoming/'modules.json').read_text())
         for row in info['modules'].values():
-            row['version']='2.0.1'
+            row['version']='2.0.2'
         save_json(self.incoming/'modules.json',info)
         seal(self.candidate)
         self.env.update(PYTHONDONTWRITEBYTECODE='1')
@@ -116,7 +116,7 @@ class ModuleMaintenance(unittest.TestCase):
 
     def test_ps_checks_staging_composition_and_installed_validation(self):
         initial=self.run_ps(self.package,'-Action','Inspect')
-        self.assertEqual(initial['core'],'2.0.1')
+        self.assertEqual(initial['core'],'2.0.2')
         self.assertEqual(initial['modules']['client']['files'],1)
         self.assertGreater(initial['modules']['panel']['files'],2)
         opts=['-Module','panel','-From',self.candidate]
@@ -125,7 +125,7 @@ class ModuleMaintenance(unittest.TestCase):
         self.assertEqual(list(self.store.glob('module-backup-*')),[])
         self.same_as(self.expected)
         applied=self.run_ps(self.package,'-Action','Update',*opts)
-        self.assertEqual(applied['next']['version'],'2.0.1')
+        self.assertEqual(applied['next']['version'],'2.0.2')
         self.assertEqual(applied['restart'],'workbench')
         effective=Path(applied['effective'])
         self.assertEqual(fingerprint(self.store/applied['backup']/'source'),self.expected)

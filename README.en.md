@@ -1,4 +1,4 @@
-# Relay Workers 2.0.1
+# Relay Workers 2.0.2
 
 [中文](README.md) | **English**
 
@@ -8,7 +8,7 @@ Hand off vetted text or isolated file copies to external coding assistants while
 
 ## What It Does Not Do
 
-Version 2.0.1 enforces a few hard boundaries up front:
+Version 2.0.2 enforces a few hard boundaries up front:
 
 - **No automatic merges.** Downloaded copies and `changes.patch` stay in the review area. Relay never writes back to your original repository or executes returned test scripts on your host.
 - **No billing or balance management.** Relay cannot read your real upstream account balance, nor can it guarantee that 503s, dropped streams, or cancelled requests won't be billed by the provider.
@@ -59,7 +59,7 @@ Frontend assets and runtime dependencies are bundled in the release archive—no
 
 ### 1. Extract and Verify the Release Archive
 
-Extract [Relay-Workers-2.0.1.zip](https://github.com/iuhh-sull/Relay-Workers/releases/download/v2.0.1/Relay-Workers-2.0.1.zip) into a new empty directory, preserving hidden directories such as `.agents` (do not overwrite an older `1.1.0` folder). From the extracted root, open PowerShell 7 to verify [SHA256SUMS](https://github.com/iuhh-sull/Relay-Workers/releases/download/v2.0.1/SHA256SUMS) and script syntax (you can also verify the zip SHA-256 against [RELEASE-NOTES.md](RELEASE-NOTES.md)):
+Extract [Relay-Workers-2.0.2.zip](https://github.com/iuhh-sull/Relay-Workers/releases/download/v2.0.2/Relay-Workers-2.0.2.zip) into a new empty directory, preserving hidden directories such as `.agents` (do not overwrite an older `1.1.0` folder). From the extracted root, open PowerShell 7 to verify [SHA256SUMS](https://github.com/iuhh-sull/Relay-Workers/releases/download/v2.0.2/SHA256SUMS) and script syntax (you can also verify the zip SHA-256 against [RELEASE-NOTES.md](RELEASE-NOTES.md)):
 
 ```powershell
 Get-Content -LiteralPath .\SHA256SUMS | ForEach-Object {
@@ -72,15 +72,15 @@ node.exe --check .\plugins\relay-workers\client.mjs
 
 ### 2. Launch the Workbench
 
-When you download the `.zip` archive via a browser and extract it on Windows, the OS marks `.ps1` scripts with Mark of the Web (`Zone.Identifier`), causing PowerShell to block unsigned scripts. After verifying `SHA256SUMS` above, unblock the extracted folder once:
+Double-click [打开子代理工作台.cmd](release/windows/打开子代理工作台.cmd) to launch the Workbench (`2.0.2` includes `-ExecutionPolicy Bypass` so browser-downloaded archives no longer hit PowerShell unsigned-script errors; if Windows SmartScreen appears on first run, click **More info → Run anyway**).
+
+If you prefer running [Open-Workbench.ps1](release/windows/Open-Workbench.ps1) or `manage.ps1` directly in PowerShell 7, unblock the extracted folder once after verifying `SHA256SUMS`:
 
 ```powershell
 Get-ChildItem -Recurse -File | Unblock-File
 ```
 
-If your machine's PowerShell execution policy is still `Restricted`, launch with a one-time bypass: `pwsh -NoProfile -ExecutionPolicy Bypass -File .\Open-Workbench.ps1`.
-
-Once unblocked, double-click [打开子代理工作台.cmd](release/windows/打开子代理工作台.cmd) or run [Open-Workbench.ps1](release/windows/Open-Workbench.ps1). You do not need to install the host plugin just to browse the UI, create assistants, register providers, or draft tasks. Never share your local Workbench URL.
+You do not need to install the host plugin just to browse the UI, create assistants, register providers, or draft tasks. Never share your local Workbench URL.
 
 If an earlier 2.0 plugin cache is already installed on this machine, the launcher opens the cached runtime by default. To launch directly from the freshly extracted folder, save tasks and stop the background daemon in the old Workbench first, then run:
 
@@ -128,7 +128,7 @@ Click **Create & Review** (or check **Review & Start Here** for non-queued tasks
 |---|---|---|
 | Task database, copies, encrypted memory & monitoring | `%LOCALAPPDATA%\CodexWorkersV2` | Relocatable to an empty folder via **Settings → Storage & WSL**; host settings and client grants stay here |
 | Windows DPAPI credential vault | `%LOCALAPPDATA%\CodexWorkerVaultV2` | Encrypted per-user via Windows DPAPI (`.dpapi` and `.bak`); does not move with task data |
-| Legacy 1.1.0 data | `%LOCALAPPDATA%\CodexWorkers` | Kept completely separate from 2.0.1 |
+| Legacy 1.1.0 data | `%LOCALAPPDATA%\CodexWorkers` | Kept completely separate from 2.0.2 |
 
 ## Documentation (Chinese)
 
@@ -136,11 +136,11 @@ Click **Create & Review** (or check **Review & Start Here** for non-queued tasks
 - Sandbox, Scheduling & Troubleshooting: [Sandbox & Materials](release/SANDBOX.md) · [Scheduling & Usage](release/SCHEDULING.md) · [Troubleshooting](release/TROUBLESHOOTING.md)
 - Local Gateway: [Local Loopback Gateway & Magpie](release/LOCAL-GATEWAY.md) · [Magpie Turn Guard & License](release/MAGPIE.md)
 - Memory, Extensions & Compatibility: [Local Memory](release/MEMORY.md) · [Extensions & Rules](release/EXTENSIONS.md) · [Config Compatibility (106 items)](src/config/COMPATIBILITY.md)
-- Clients & Operations: [Restricted Client Guide](release/clients/README.md) · [Architecture](release/ARCHITECTURE.md) · [Module Maintenance](release/MAINTENANCE.md) · [Upgrade & Rollback](release/MIGRATION.md) · [Third-Party Notices](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.0.1)
+- Clients & Operations: [Restricted Client Guide](release/clients/README.md) · [Architecture](release/ARCHITECTURE.md) · [Module Maintenance](release/MAINTENANCE.md) · [Upgrade & Rollback](release/MIGRATION.md) · [Third-Party Notices](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.0.2)
 
 ## Verified Scope & Current Limits
 
-- Release 2.0.1 passed 3 release-package checks and 20 baseline tests in isolation (1 test skipped pending a Windows + WSL host); offline Workbench returned HTTP 200.
+- Release 2.0.2 passed 3 release-package checks and 20 baseline tests in isolation (1 test skipped pending a Windows + WSL host); offline Workbench returned HTTP 200.
 - Real-machine verification completed on Windows + WSL2 Ubuntu (Landlock ABI 7) with Node.js 24, Antigravity `relay-workers-v2` MCP, and a live local Magpie loopback gateway (`http://127.0.0.1:3425/v1`) end-to-end session.
 - Historical 2.0.0 suite results: `469/472` offline/Linux regression tests passed, `22/22` Workbench + official Linux CLI `0.177.4` integration tests passed, `6/6` offline install/rollback tests passed.
 - Native Linux and macOS host backends are not included in this release.

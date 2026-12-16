@@ -33,7 +33,7 @@ import {providerBudget} from './orchestration/resources.js';
 import {followupCopy} from './artifacts/review.js';
 export {runtimeHostV1} from './runtime/host.js';
 
-const server=new Server({name:'relay-workers',version:'2.0.1'},{capabilities:{tools:{}}});
+const server=new Server({name:'relay-workers',version:'2.0.2'},{capabilities:{tools:{}}});
 const full=process.env.RELAY_MCP_PROFILE==='full';
 const jobId=z.string().regex(UUID);
 function plan(j:Job):{j:Job,id:string,files:ReturnType<typeof inputs>}{
