@@ -1,0 +1,256 @@
+import {testTemp} from '../temp.mjs'
+// Isolate the Linux launcher and in-memory upstream only. The panel, control
+// leases, relay, gateway parser, storage, worker and xterm use the current source.
+import assert from 'node:assert/strict'
+import {randomUUID} from 'node:crypto'
+import {execFileSync} from 'node:child_process'
+import {Server} from 'node:http'
+import fs from 'node:fs'
+import path from 'node:path'
+import {pathToFileURL} from 'node:url'
+import {setTimeout as delay} from 'node:timers/promises'
+import {build} from 'esbuild'
+import {assets} from './browser.mjs'
+
+const executable=path.resolve('development/tools/cli-rehearsal/usr/local/bin/codex')
+const pkg=path.resolve('development/tools/browser/node_modules')
+const model='gpt-6.3-astra',origin='https://fixture.example.invalid/v1'
+const quote=JSON.stringify
+
+function answer(text,call){
+  const item=call??{id:'msg_'+randomUUID(),type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text,annotations:[]}]}
+  const done={id:'resp_'+randomUUID(),model,object:'response',created_at:1,status:'completed',output:[item],
+    usage:{input_tokens:12,output_tokens:5,total_tokens:17}}
+  const events=[
+    {type:'response.created',response:{...done,status:'in_progress',output:[]}},
+    {type:'response.output_item.added',output_index:0,item:call?{...item,status:'in_progress',input:''}:{...item,status:'in_progress',content:[]}},
+    {type:call?'response.custom_tool_call_input.delta':'response.output_text.delta',item_id:item.id,output_index:0,content_index:0,delta:call?item.input:text},
+    {type:'response.output_item.done',output_index:0,item},
+    {type:'response.completed',response:done}
+  ]
+  return new Response(events.map((ev,sequence_number)=>'event: '+ev.type+'\ndata: '+quote({...ev,sequence_number})+'\n\n').join(''),
+    {headers:{'content-type':'text/event-stream'}})
+}
+
+export async function until(check,timeout=8000,reason='本机条件没有就绪'){
+  const start=Date.now()
+  while(Date.now()-start<timeout){
+    const ok=check()
+    if(ok)return ok
+    await delay(50)
+  }
+  throw Error(reason)
+}
+
+function isolatedBridge(root,env,work){
+  const tmp=env.TMPDIR,child=path.join(tmp,'bridge.py'),pids=path.join(tmp,'pty-pids')
+  const version=execFileSync(executable,['--version'],{cwd:work,env:{...env,CODEX_HOME:root},encoding:'utf8'}).trim()
+  assert.match(version,/0\.177\.4\b/)
+  // This adapter emulates the image root. Use a real empty /home in
+  // that root, independently of accounts in the Linux test runner.
+  const homes=path.join(root,'image-home')
+  fs.mkdirSync(homes)
+  for(const file of ['command.py','bridge.py','client.py']){
+    const code=fs.readFileSync(path.join('release/runtime/sandbox',file),'utf8')
+      .replaceAll("'/home'",quote(homes)).replaceAll("'/work'",quote(work)).replaceAll("'/usr/local/bin/codex'",quote(executable))
+      .replaceAll("'/tmp/","'"+tmp+"/").replaceAll("dir='/tmp'","dir='"+tmp+"'")
+      .replace('self.pid, self.fd = pid, fd',
+        'self.pid, self.fd = pid, fd\n        with open('+quote(pids)+', "a") as trace: print(pid, os.isatty(fd), file=trace)')
+    fs.writeFileSync(path.join(tmp,file),code)
+  }
+  fs.writeFileSync(path.join(root,'profiles.json'),quote({providers:{fixture:{baseURL:origin,backend:'codex',model,
+    secret:'WORKER_FIXTURE_KEY'}},roles:{general:'仅统计本机合成的数字'}}))
+  const plugin={name:'offline-linux-adapter',setup(b){
+    b.onLoad({filter:/\/src\/box\.ts$/},args=>{
+      const source=fs.readFileSync(args.path,'utf8')
+      const start=source.indexOf('  if(!process.env.SystemRoot'),end=source.indexOf("  this.child.on('error'",start)
+      assert.ok(start>0&&end>start)
+      const inserted="  this.exe='/usr/bin/python3';this.args=['-I','-B',"+quote(child)+"];\n"+
+        "  this.child=spawn(this.exe,this.args,{cwd:"+quote(work)+",env:"+quote(env)+",stdio:'pipe'});\n"
+      // The local adapter has no WSL stop helper. EOF lets bridge.py run its
+      // finally block and reap its own foreground CLI even on test failure.
+      const contents=(source.slice(0,start)+inserted+source.slice(end))
+        .replace('this.child.kill()','this.child.stdin.end()')
+        .replace(/  const stop=spawn\(this.exe,.*\n/,'\n')
+      assert.ok(!contents.includes('const stop=spawn('))
+      return {contents,loader:'ts'}
+    })
+    b.onLoad({filter:/\/src\/gateway\.ts$/},args=>{
+      const source=fs.readFileSync(args.path,'utf8')
+      const start=source.indexOf('export async function connect(id:string){'),end=source.indexOf('\n}',start)
+      assert.ok(start>0&&end>start)
+      const contents=source.slice(0,start)+
+       "export async function connect(id:string){ checkSite(id); if(id!=='fixture')throw Error('非合成站点');"+
+       "return clientFor(id,'offline-test',globalThis.ptySimulate)"+source.slice(end)
+      return {contents,loader:'ts'}
+    })
+  }}
+  const pid=()=>{
+    const rows=fs.readFileSync(pids,'utf8').trim().split('\n')
+    assert.equal(rows.length,1,'出现第二次启动')
+    assert.match(rows[0],/^[1-9]\d* True$/,'CLI 未连接伪终端')
+    return Number(rows[0].split(' ')[0])
+  }
+  return {plugin,version,pid}
+}
+
+export async function ptyFixture(t,review=false,respond){
+  const root=testTemp('isolated-pty-')
+  const tmp=path.join(root,'tmp'),work=path.join(root,'workspace'),panel=path.join(root,'panel')
+  for(const folder of [tmp,work,panel,path.join(root,'host-profile')])fs.mkdirSync(folder)
+  const env={HOME:tmp,TMPDIR:tmp,CODEX_HOME:tmp,LANG:'C.UTF-8',PATH:path.dirname(executable)+':/usr/bin:/bin',
+    NO_PROXY:'127.0.0.1,localhost',HTTP_PROXY:'http://127.0.0.1:1',HTTPS_PROXY:'http://127.0.0.1:1'}
+  const browserEnv={HOME:root,LOCALAPPDATA:root,APPDATA:root,CODEX_HOME:tmp,USERPROFILE:path.join(root,'host-profile'),
+    TMPDIR:tmp,PATH:process.env.PATH}
+  const old={...process.env}
+  Object.assign(process.env,browserEnv)
+  let api,browser,server,id
+  t.after(async()=>{
+    try{
+      await browser?.close()
+      if(id&&api?.read(id).pid){
+        try{api.requestStop(id,'cancel')}catch{}
+        // record().pid identifies the worker, not the foreground CLI. A
+        // cancelled task can still carry that old identifier after release.
+        await until(()=>!api.store().db.prepare('SELECT 1 FROM leases WHERE job=?').get(id),7000,'运行租约未按期释放')
+      }
+      if(fs.existsSync(path.join(tmp,'pty-pids'))){
+        const childPid=pid()
+        await until(()=>{
+          try{process.kill(childPid,0);return false}catch(e){if(e.code!=='ESRCH')throw e;return true}
+        },5000,'测试的 CLI 未按期退出')
+      }
+    }finally{
+      if(server?.listening){server.close();server.closeAllConnections()}
+      api?.closeStorage()
+      delete globalThis.ptySimulate
+      for(const k of Object.keys(browserEnv)){
+        if(old[k]===undefined)delete process.env[k]
+        else process.env[k]=old[k]
+      }
+      fs.rmSync(root,{recursive:true,force:true})
+    }
+  })
+  const {plugin,pid,version}=isolatedBridge(root,env,work)
+  for(const [file,bytes] of await assets())fs.writeFileSync(path.join(panel,file),bytes)
+  const fixture=path.join(root,'api.mjs')
+  await build({stdin:{resolveDir:process.cwd(),contents:[
+    "export {submitDesk} from './src/application/submissions.ts'",
+    "export {serveDesk} from './src/panel.ts'",
+    "export {requestStop} from './src/orchestration/control.ts'",
+    "export {scheduling} from './src/orchestration/scheduler.ts'",
+    "export {store} from './src/storage/database.ts'",
+    "export {create,read,closeStorage,messages,readTerminalSnapshot,eventsSince,readCheckpoint} from './src/state.ts'",
+    "export {state,jobInput,inputs} from './src/policy.ts'"
+  ].join('\n')},outfile:fixture,bundle:true,format:'esm',platform:'node',packages:'external',plugins:[plugin]})
+  const requests=[],errors=[]
+  t.mock.method(globalThis,'fetch',async()=>{errors.push('非预期 fetch');throw Error('拒绝网络访问')})
+  globalThis.ptySimulate=async(url,init)=>{
+    init.signal?.throwIfAborted()
+    if(String(url)===origin+'/models')return Response.json({data:[{id:model,object:'model',context_window:200000}],object:'list'})
+    if(String(url)!==origin+'/responses'){errors.push('非合成请求');throw Error('拒绝未声明的路径')}
+    const body=JSON.parse(init.body)
+    if(body.text?.format?.schema?.properties?.title)return answer('{"title":"双页面接管演练"}')
+    const item=body.input.findLast(row=>row.role==='user')
+    requests.push(Array.isArray(item?.content)?item.content.map(c=>c.text??'').join(''):item?.content)
+    if(respond)return respond(requests.length,answer)
+    if(review&&requests.length<=2)return answer('',{type:'custom_tool_call',id:'ctc_'+randomUUID(),call_id:'call_'+randomUUID(),
+      status:'completed',namespace:'functions',name:'exec',
+      input:'text(await tools.mcp__box__run('+quote({argv:['touch','file '+requests.length],seconds:8})+'))'})
+    return answer('REPLY_NO_'+requests.length)
+  }
+  api=await import(pathToFileURL(fixture))
+  assert.equal(path.dirname(api.state),root)
+  const job=api.jobInput.parse({task:'统计合成数字 2 和 3',provider:'fixture',approved_providers:['fixture'],
+    role:'general',assistant_id:'default',model,classification:'public',workspace:'text',network:'disabled',timeout:90})
+  id=review?api.submitDesk({provider:'fixture',access:'exec',command_review:true,
+    command_rules:'prefix_rule(pattern=["touch"],decision="prompt") # never-share-rules',task:job.task}).id:
+    api.create(randomUUID(),job,'fixture',api.inputs(job)).id
+  const record=()=>api.read(id)
+  // Capture a handle solely for fixture cleanup. No panel route or control code is replaced.
+  const listen=Server.prototype.listen
+  const capture=t.mock.method(Server.prototype,'listen',function(...args){
+    assert.equal(args[1],'127.0.0.1')
+    server=this
+    return listen.apply(this,args)
+  })
+  try{await api.serveDesk()}finally{capture.mock.restore()}
+  const marker=path.join(api.state,'desk.json')
+  await until(()=>fs.existsSync(marker))
+  const {instance,port}=JSON.parse(fs.readFileSync(marker))
+  assert.equal(server.address().port,port)
+  const base='http://127.0.0.1:'+port+'/w/'+instance+'/'
+  const {default:binary}=await import(path.join(pkg,'@sparticuz/chromium/build/esm/index.js'))
+  const {chromium}=await import(path.join(pkg,'playwright-core/index.mjs'))
+  const args=binary.args.filter(x=>!/(disable-web-security|disable-site-isolation|disable-features|allow-running-insecure-content|single-process)/.test(x))
+  browser=await chromium.launch({executablePath:await binary.executablePath(),headless:true,env:browserEnv,args})
+  t.diagnostic('临时本机 HTTP 工作台 · Chromium '+browser.version()+' · '+version+' · 系统实时时钟')
+  const font=path.join(pkg,'@fontsource/noto-sans-sc')
+  const css=fs.readFileSync(path.join(font,'400.css'),'utf8')+'\n:root {font-family:"Noto Sans SC",sans-serif}'
+  const wires=new Map()
+  server.prependListener('upgrade',(req,wire)=>{
+    const name=req.headers['user-agent']?.split(' ').at(-1)
+    wires.set(name,wire)
+    wire.once('close',()=>{if(wires.get(name)===wire)wires.delete(name)})
+  })
+  async function open(name){
+    const browserName='test-window-'+randomUUID()
+    const context=await browser.newContext({userAgent:'Mozilla/5.0 '+browserName,locale:'zh-CN',serviceWorkers:'block',viewport:{width:1360,height:860}})
+    context.setDefaultTimeout(8000)
+    const page=await context.newPage()
+    const seen={sockets:0,httpScreens:0,keys:0,updates:0,failed:0,screen:0,renewals:0,controlReports:[],finish:[]}
+    await context.route('**/*',route=>{
+      const url=route.request().url()
+      if(!url.startsWith(base)){errors.push('非本机页面请求');return route.abort()}
+      const file=url.slice(base.length)
+      if(/^files\/noto-sans-sc-[\w-]+\.woff2?$/.test(file))
+        return route.fulfill({body:fs.readFileSync(path.join(font,file)),contentType:'font/woff2'})
+      return route.continue()
+    })
+    page.on('pageerror',err=>errors.push(err.message))
+    const key=input=>{
+      seen.keys++
+      if(input==='\x1b[I'||input==='\x1b[O')seen.controlReports.push([requests.length,input.endsWith('I')?'focus':'blur'])
+      else if(input.startsWith('\x1b'))seen.controlReports.push([requests.length,
+        /^\x1b\[\d+;\d+R$/.test(input)?'cursor-position':
+        /^\x1b\[<?[\d;]+[mM]$/.test(input)?'mouse':
+        /^\x1b\[\??[\d;]+c$/.test(input)?'device-attributes':
+        /^\x1b\[[\d;]+t$/.test(input)?'geometry':
+        'other-control-'+input.length+'-'+input.charCodeAt(1)+'-'+input.charCodeAt(input.length-1)])
+    }
+    page.on('websocket',ws=>{
+      assert.equal(ws.url(),base.replace(/^http:/,'ws:')+'terminal/'+id)
+      seen.sockets++
+      ws.on('framesent',({payload})=>{
+        const data=JSON.parse(payload)
+        if(data.op==='keys')key(data.input)
+      })
+      ws.on('framereceived',({payload})=>{if(JSON.parse(payload).op==='screen')seen.screen++})
+      ws.on('close',()=>seen.failed++)
+    })
+    page.on('request',req=>{
+      if(req.url()===base+'keys')key(req.postDataJSON().input)
+    })
+    page.on('requestfailed',req=>{if(req.url()===base+'screen')seen.failed++})
+    page.on('response',res=>{
+      const route=res.url().slice(base.length)
+      if(route==='close')seen.finish.push(res.status())
+      if(route==='screen'&&res.ok()){seen.screen++;seen.httpScreens++}
+      if(route==='updates'&&res.ok())seen.updates++
+      if(route==='control'&&res.ok()&&res.request().postDataJSON().op==='renew')seen.renewals++
+      if(res.status()>=400&&!(route==='control'&&res.status()===400))errors.push([route,res.status()])
+    })
+    const reload=async()=>{
+      await page.goto(base+'#'+id,{waitUntil:'domcontentloaded'})
+      await page.addStyleTag({content:css})
+      await page.locator('#identity').waitFor()
+      await page.locator('#connection').filter({hasText:'实时'}).waitFor()
+    }
+    await reload()
+    return {name,page,context,seen,css,drop:()=>wires.get(browserName).destroy()}
+  }
+  return {api,base,id,record,pid,errors,requests,open,work,track(next){
+    assert.equal(api.read(next).status,'awaiting_confirmation')
+    id=next
+  }}
+}

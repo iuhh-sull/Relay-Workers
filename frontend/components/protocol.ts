@@ -1,0 +1,162 @@
+import type {GatewayFlags} from '../../shared/gateway.js'
+export type Data = Record<string, unknown>
+export type Provider = GatewayFlags & {effective_continuity?:Data;id:string; model:string; efforts?:string[]; host?:string; paused?:boolean; models?:string[]}
+export type Job = {
+  id:string; title:string; status:string; role:string; provider:string; model:string
+  awaiting_input?:boolean; updated:string|number; project?:string; assistant_id?:string; effort?:string; demo?:boolean
+}
+export type Page = {profile_issue?:string; jobs:Job[]; roles:string[]; providers:Provider[]; total?:number; hasMore?:boolean; demo?:boolean}
+export type Message = {id:string; message:string; delivery_state?:'claimed'|'uncertain'; delivery_id?:string}
+export type Exclusions={restricted:number;limits:number;unreadable:number}
+// Older workbenches supplied only the next attempt, time and a reason.
+export type RetryNotice={
+  attempt:number;nextAt:number;reason?:string;window?:string[]
+  since?:number;kind?:string;category?:string
+  cause?:'backoff'|'retry_after'|'cooldown'|'probe'|'window'
+  scope?:'request'|'site'|'model';retry_index?:number;retry_limit?:number
+}
+export type Detail = Omit<Job,'id'|'title'> & GatewayFlags & {
+  auto_destinations?:string[];job_id:string; task:string; revision:number; event:number; live:boolean; reply?:number
+  usage:Record<string,number|string|boolean>; interactions?:number; preview_text?:string
+  history?:string[]; activity?:string[]; preview?:string; answer?:string; showing_previous?:boolean
+  partial_text?:string; queue?:Message[]; draft?:Message; error?:string; export_error?:string
+  inputs?:{file:string,bytes:number,sha256:string,text:boolean}[]
+  command_review?:{rules_digest?:string;rules?:string;pending?:{digest:string;execution_id:string;argv:string[];seconds:number;cwd?:string;matched:boolean}}
+  config_snapshot?:Data
+  task_scope?:{access:string;fallback:boolean;approved_providers:string[];timeout?:number;token_budget?:number;max_turns?:number}
+  backup?:string
+  scope_conflict?:string
+  instruction_files?:string[];instruction_issue?:string;extension_issues?:{id:string;reason:string}[]
+  rebuild?:{at:number;changed:number;blocked?:string}
+  recovery_files?:{at:number;point:string;changed:number;uncertain?:boolean;excluded?:Exclusions}
+  manifest?:string;partial_manifest?:string;excluded?:Exclusions;artifacts_enabled?:boolean
+  decision?:{decision:'accepted'|'changes_requested';event:number;reply:number;at:string;proof:string}
+  recorded_check?:{event:number;at:string;digest:string;verified:boolean;tests_passed:boolean}
+  dependencies?:{requirement:string;changed:boolean;items:{id:string;status:string;reason?:string;reply:number;receipt?:number}[]}
+  previous_stage?:{id:string;reply:number}
+  next_stages?:{id:string;reply:number;assistant_id:string;provider:string;role:string;current:boolean;status:string}[]
+  review_of?:{id:string;reply:number}
+  reviews?:{id:string;reply:number;assistant_id:string;provider:string;current:boolean;status:string}[]
+  permission_notice?:{alternative:string,allowed:string[],replanned:boolean,executed?:boolean|null,message?:string,reason?:string}
+  tool_status?:{version:number,enabled:string[],pending:string[],connected:boolean,terminal:string,adapter?:string,declared:string[],
+    command_running:boolean,reload?:{state:string,message?:string},requested:{list_files:boolean,read_file:boolean,write_file:boolean,run:string,web_search:boolean},
+    effective:{list_files:boolean,read_file:boolean,write_file:boolean,run:string,web_search:boolean},
+    last_denial?:{tool:string,stage:string,message:string,reason:string,alternative:string,executed:boolean|null}}
+  sandbox?:{memory_gib:number,loopback:boolean}
+  site?:string; level?:string; tools?:string[]; scope?:string; network?:string; exit_ok?:boolean
+  retry?:RetryNotice; limit?:{kind:string;retry_after:number;scope?:string}
+  files?:{file:string;bytes:number;status:string;sha256:string}[]; patch?:string;patch_sha256?:string;patch_skipped?:number
+  from?:{id:string}; handoff?:{id:string}; transfer_error?:string; generation?:number
+  saved?:boolean; paused?:boolean; turnId?:string; capabilities?:Data; plan?:string[]
+  window?:number; threshold?:number; reminder?:boolean
+  terminal_snapshot?:{data:string; generation:number; seq:number}
+  approvals?:unknown[]; tests?:unknown[]; backend?:string; legacy?:boolean; restorable?:boolean
+}
+export type Lease = {owner:string; generation:number; expiresAt:number}
+export const isRecord = (v:unknown):v is Data => !!v && typeof v==='object' && !Array.isArray(v)
+export const validId = (id:string) => /^[a-z0-9_-]{1,128}$/i.test(id)
+export const ended = (s:string) => ['cancelled','completed','closed','archived','failed'].includes(s)
+export const pending = (s:string) => ['awaiting_confirmation','awaiting_approval','interrupted','paused','failed','uncertain','waiting_approval'].includes(s)
+export const idle = (s:string) => ['answered','interrupted'].includes(s)
+export const active = (s:string) => !ended(s) && !['sleeping','hibernating','answered'].includes(s)
+export const direct = (d:Detail) => d.live && (d.status==='answered'||d.status==='interrupted'&&d.awaiting_input===true) && !d.paused && !d.retry && !d.legacy && !d.scope_conflict
+export const restorable=(d:Detail)=>!d.live && d.restorable===true && d.status==='answered' && !d.paused && !d.legacy && !d.scope_conflict
+export function queue(d:Detail) {
+  const entries = [...(d.queue ?? [])]
+  if (d.draft && !entries.some(m=>m.id===d.draft!.id)) entries.unshift(d.draft)
+  return entries
+}
+export function credentials(lease?:Lease, now=Date.now()) {
+  if (lease && Number.isSafeInteger(lease.generation) && lease.generation>=0 &&
+      lease.owner && Number.isFinite(lease.expiresAt) && lease.expiresAt>now)
+    return {owner:lease.owner,generation:lease.generation}
+}
+export function draft(d:Detail,text:string,lease?:Lease,messageId?:string) {
+  if (!(direct(d)||messageId&&restorable(d)) || !text.trim() || text.length>8000) throw Error('当前不能直接发送')
+  const auth=credentials(lease)
+  if (lease && !auth) throw Error('控制权已过期，请重新核对')
+  if (queue(d).length && (queue(d)[0].delivery_state || queue(d)[0].id!==messageId) || messageId && !queue(d).some(m=>m.id===messageId && m.message===text))
+    throw Error('队列已变化，请核对消息')
+  return {id:d.job_id,text,expected_version:d.event,...(messageId?{messageId}:{}),...auth}
+}
+
+// Limit HTTP calls to the current panel instance. Never retry a write on transport failure.
+type Route='storage'|'shutdown'|'list'|'detail'|'confirm'|'new'|'screen'|'keys'|'control'|'draft'|'close'|'cancel'|'action'|'effort'|'rebuild'
+export async function post<T=Data>(route:Route, body:Data={}, upload?:Blob):Promise<T> {
+  if(upload&&route!=='new')throw Error('仅可向新任务提交副本')
+  const raw=upload?'':JSON.stringify(body)
+  if (raw.length>(route==='new'?12*1024*1024:route==='action'?262144:65536)) throw Error('输入超过面板长度限制')
+  const response=await fetch('./'+route,{
+    method:'POST', mode:'same-origin', credentials:'same-origin', redirect:'error',
+    headers:{'Content-Type':upload?'application/octet-stream':'application/json'},body:upload??raw, signal:AbortSignal.timeout(
+      upload?120000:
+      route==='storage'?(body.op==='apply'?3600000:body.op==='pick'?190000:60000):
+      route==='action'&&['local_environment','local_site_catalog'].includes(String(body.action))?40000:15000)
+  })
+  const result:unknown=await response.json()
+  if (!response.ok || !isRecord(result) || result.ok===false || result.isError===true ||
+      (typeof result.error==='string' && result.error && !result.job_id))
+    throw Error(isRecord(result) && typeof result.error==='string' ? result.error : `面板请求异常（${response.status}）`)
+  return result as T
+}
+export function validateDetail(d:Detail,id:string) {
+  if (d.job_id!==id || typeof d.status!=='string' || typeof d.task!=='string' || !isRecord(d.usage) ||
+      !d.legacy&&(!Number.isSafeInteger(d.event)||d.event<0||!Number.isSafeInteger(d.revision)||d.revision<1))
+    throw Error('详情与当前任务不匹配')
+  return d
+}
+export async function acknowledge(route:Route,body:Data) {
+  if ((await post(route,body)).ok!==true) throw Error('未收到操作回执，请核对状态')
+}
+export const action=(name:string,params:Data={})=>post('action',{...params,action:name})
+
+export function mergeJobs(old:Job[],page:Job[],first:boolean) {
+  const rows=new Map((first?page:old).map(r=>[r.id,r]))
+  for(const row of first?old:page)if(!first||!rows.has(row.id))rows.set(row.id,row)
+  return [...rows.values()]
+}
+// Keep the pages the user explicitly loaded. A refreshed first page must
+// neither collect every past row nor count a pinned draft as a server offset.
+export class JobPages {
+  private history=new Set<string>()
+  offset=0
+  more=false
+  merge(old:Job[],page:Page,append:boolean,pinned:Set<string>,size:number) {
+    const incoming=page.jobs.map(row=>({...row,demo:page.demo===true}))
+    const prefix=old.slice(0,this.offset)
+    const more=page.hasMore??(page.total!==undefined?
+      (append?this.offset:0)+incoming.length<page.total:incoming.length===size)
+    if(append) {
+      const loaded=mergeJobs(prefix,incoming,false)
+      this.offset=loaded.length
+      this.more=more
+      for(const row of loaded)this.history.add(row.id)
+      return mergeJobs(old,loaded,true)
+    }
+    const prior=new Set(prefix.map(r=>r.id))
+    const joined=incoming.some(r=>prior.has(r.id))
+    const rows=mergeJobs(old,incoming,true)
+    this.offset=incoming.length
+    // Only advance past contiguous history. A burst of new rows can leave
+    // a gap between the fresh head and the pages already on screen.
+    while(joined&&this.offset<rows.length&&prior.has(rows[this.offset].id)&&this.history.has(rows[this.offset].id))
+      this.offset++
+    const complete=joined&&!this.more&&this.offset===prior.size+incoming.filter(r=>!prior.has(r.id)).length
+    this.more=more&&!complete
+    return rows.filter((row,i)=>i<this.offset||this.history.has(row.id)||pinned.has(row.id))
+  }
+}
+export function visibleRange(length:number,top:number,height:number) {
+  const start=Math.max(0,Math.min(length-1,Math.floor(top/74)-4))
+  return {start,end:Math.min(length,start+Math.ceil(height/74)+9)}
+}
+export function countdown(nextAt:number,now=Date.now()) {
+  return nextAt>now ? Math.ceil((nextAt-now)/1000)+' 秒后重试' : '等待服务更新'
+}
+export function onUpdate(raw:string,receive:(id:string,event:number)=>void) {
+  try {
+    const data=JSON.parse(raw)
+    if (typeof data?.id==='string' && validId(data.id) && Number.isSafeInteger(data.event))
+      receive(data.id,data.event)
+  } catch { /* Snapshot reconciliation covers invalid or dropped SSE frames. */ }
+}

@@ -1,7 +1,5 @@
 # Local configuration and authentication
-.env
-.env.*
-!.env.example
+.env*
 .codex/
 .claude/
 .npmrc
@@ -28,6 +26,13 @@ __pycache__/
 logs/
 sessions/
 artifacts/
+!src/sessions/
+!src/artifacts/
+src/sessions/*
+src/artifacts/*
+!src/sessions/*.ts
+!src/artifacts/*.ts
+test/**/fixture-*/
 backups/
 coverage/
 .cache/
@@ -45,3 +50,13 @@ coverage/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Private working copies, local agent configuration and generated packages
+private/
+development/
+.agents/
+dist/
+.relay-test-*/
+state.key
+REVIEW-AND-IMPROVEMENT-PLAN.md
+LOCAL-GATEWAY-AND-MAGPIE-PLAN.md

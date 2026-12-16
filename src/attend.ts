@@ -1,0 +1,877 @@
+import {automaticDestinations,advanceRoute,transientCatalog} from './runtime/direct-route.js';
+import {destinationNotice} from '../shared/gateway.js';
+import {sandboxSettings} from './application/sandbox.js';
+import {CapabilityDenied,deniedOperation} from './permissions/denial.js';
+import {availableFrom,inventory,liveTools,toolInventory,toolPolicy,maximum,intersect} from './permissions/live-tools.js';
+import {activeNames,isBox,level,describeTools,scopedJob} from './permissions/toolset.js';
+import type {Permit} from './providers/box-adapter.js';
+import {deliveryNote} from './runtime/delivery-note.js';
+import {activeIssue,requireActive} from './permissions/active.js';
+import fs from 'node:fs';
+import {rehearsal} from './core/variant.js';
+import {cliEffortNotice} from './providers/effort.js';
+import path from 'node:path';
+import {stripVTControlCharacters} from 'node:util';
+import {Box} from './box.js';
+import {BridgeError} from './runtime/bridge-error.js';
+import {acceptManual,manualHead} from './sessions/queue.js';
+import {checkpointJob} from './sessions/checkpoints.js';
+import {checkpoint,transferPreview,backupSite} from './handoff.js';
+import {ProviderLimit} from './limits.js';
+import {titleRequest} from './privacy.js';
+import {connect,catalog} from './gateway.js';
+import {type RecordJob,read,saveTerminalSnapshot,dir,persist,persistPreview,cancelled,snapshot,note,access,instructions,checkExtensions,lease,sleepJob,messages,claimMessage,settleMessage} from './state.js';
+import {interactiveRelay,StreamInterrupted} from './relay.js';
+import {config,fail,save,validate,reason,jobInput,clean} from './policy.js';
+import {choice,inspectCommand,rememberPrefix,type Review} from './runtime/command-review.js';
+import {CompactInput} from './runtime/cli-compact.js';
+import {nativeRequest,boundary} from './context/native.js';
+import {automaticHandoff,settings,idleDelay} from './context/continuity.js';
+import {recordInteractions,shouldRollover,canRollover,handoffText,completeRollover} from './context/index.js';
+import {bindingFingerprint,verifiedCopy,matchWorkspace,wakePlan} from './runtime/idle.js';
+import {ExecutionGuard,evidenceRow,handoffPrompt,payload,type Request} from './runtime/execution.js';
+import {recordTiming,toolTime} from './transport/timing.js';
+import {prepareSession} from './runtime/rollover.js';
+import {freezeWork,retireWork} from './runtime/progress.js';
+import {confirmEffort,type EffortChoice} from './runtime/effort.js';
+import {Frames} from './runtime/frames.js';
+import {KeyBuffer,TerminalFilter,type ControlLease} from './terminal/index.js';
+const safe=(s:string)=>stripVTControlCharacters(s).replace(/[\x00-\x09\x0b-\x1f\u202a-\u202e\u2066-\u2069]/g,'');
+export function preview(r:RecordJob){
+ const files=snapshot(r);
+ const resources=!rehearsal?sandboxSettings():undefined;
+ const automatic=automaticDestinations(r);
+ if(!rehearsal)r={...r,job:scopedJob(r.job,toolPolicy(r).choice)};
+ return safe(['\n     Codex   /   外部任务确认\n',rehearsal?'本地演练 · 不访问站点，不运行命令':'站点   '+new URL(config.providers[r.provider].baseURL).host+'     '+r.model+'    effort '+(r.job.effort??'default'),
+ rehearsal?'':destinationNotice(r.context?.configSnapshot??config.providers[r.provider],!!files.size)?.text??'',
+ rehearsal?'':cliEffortNotice(r.job.effort),
+ '角色   '+r.job.role+'     任务 '+r.id,'外发   '+r.job.classification+'    搜索 '+r.job.network,
+ '权限   '+(access(r.job)==='exec'?'隔离容器内命令执行，可访问镜像中全部工具':access(r.job)||'纯文本')+'   '+r.job.tools.join(', '),
+ resources?'资源   '+resources.memory_gib+' GiB · '+(resources.loopback?'仅沙箱内 TCP 回环':'命令断网'):'',
+ r.job.command_review?(r.context?.commandRules?'命令   由本单 .rules 检查，未匹配时请在工作台确认':'命令   每条需本人在工作台确认'):'',
+ '等待   按答复事件回收，单独指定的预算才生效    秒 '+(r.job.timeout||'不限')+' / 轮 '+(r.job.max_turns||'不限')+' / tokens '+(r.job.token_budget||'不限'),
+ '\n─────────────────────────────────────────────────────\n',instructions(r,files),automatic?'允许自动切站（含后续对话、工具输出和副本内容） · '+automatic.join('、'):backupSite(r)?'中断时仅在本机保存进度。跨站续作须本人另选站点和材料。':'',transferPreview(r,files),
+ '\n─────────────────────────────────────────────────────\n',
+ rehearsal?'按 Enter 开始文字统计，按 Esc 取消。':'站点能看到任务、工具输出和交互内容。请勿输入个人信息、密码或密钥。\n按 Enter 发送上述任务并进入官方 Codex，按 Esc 取消。收到答复即回收，/quit 释放环境。'].join('\n'))
+}
+async function confirm(r:RecordJob){
+ const input=process.stdin;
+ process.stdout.write(preview(r)+'\n');
+ input.setRawMode(true);input.resume();
+ const marker=path.join(dir(r.id),'waiting.pid');
+ fs.writeFileSync(marker,String(process.pid));
+ return await new Promise<boolean>(resolve=>{
+  function end(b:boolean){fs.rmSync(marker,{force:true});clearInterval(timer);input.off('data',on);input.setRawMode(false);input.pause();resolve(b)}
+  function on(d:Buffer){if(d.length!==1)return;if(d[0]===13||d[0]===10)end(true);if(d[0]===3||d[0]===27)end(false)}
+  const timer=setInterval(()=>{if(cancelled(r.id)||read(r.id).revision!==r.revision)end(false)},500);
+  input.on('data',on)
+ })
+}
+export type View={
+ rows:number,cols:number,revision:number,lease?:ControlLease,keys?:(b:Buffer)=>void,
+ write:(b:Buffer)=>void,controlled?:()=>boolean,received?:(input:any[])=>void,consumeEffort?:()=>EffortChoice|undefined
+};
+type Exchange={
+ req:Request,auxiliary:boolean,compact?:boolean,frames:Frames,network?:AbortController,
+ error?:unknown,committed?:boolean,waiting?:boolean,settled?:boolean,redirected?:boolean,logicalRequest?:object
+};
+
+function approved(r:RecordJob){
+ if(r.backend!=='codex'||r.status!=='awaiting_confirmation'||cancelled(r.id))fail('当前任务不处于待确认状态');
+ validate(jobInput.parse(r.job));
+ if(config.providers[r.provider]?.backend!=='codex'||!r.job.approved_providers.includes(r.provider))fail('站点配置已变化')
+ if(r.from)transferPreview(r,snapshot(r),true);
+}
+
+export async function attend(id:string,view?:View){
+ if(!view&&(!process.stdin.isTTY||!process.stdout.isTTY))fail('必须在真实的交互终端中确认');
+ let r=read(id);
+ for(;;){
+  approved(r);
+  if(view){
+   if(view.revision!==r.revision)fail('任务变更，请重新核对');
+   break
+  }
+  const version=toolPolicy(r).version;
+  const ok=await confirm(r),current=read(id);
+  if(cancelled(id)||current.status!=='awaiting_confirmation')return;
+  if(current.revision!==r.revision||toolPolicy(current).version!==version){r=current;continue}
+  if(!ok){current.status='cancelled';persist(current);return}
+  break
+ }
+ const release=lease(id);
+ try{
+  const current=read(id);
+  approved(current);
+  if(current.revision!==r.revision)fail('任务已变化，请重新确认');
+  await run(current,view)
+ }finally{release()}
+}
+
+type Wake=ReturnType<typeof wakePlan>&{accept:()=>void,uncertain:()=>void,rebuild?:true,evidence?:any[]};
+export function rebuildAttend(r:RecordJob,view:View,plan:Pick<Wake,'files'|'prompt'|'evidence'>){
+ return run(r,view,{...plan,message:'',accept(){},uncertain(){},rebuild:true});
+}
+export async function resumeAttend(id:string,view:View,messageId:string,deliveryId?:string){
+ const release=lease(id);
+ let pending:string|undefined,received=false,requestMayHaveStarted=false;
+ try{
+  const r=read(id),head=messages(id)[0];
+  if(!head||head.id!==messageId||head.delivery_id||view.controlled?.())fail('请核对待恢复的队首消息');
+  const plan=wakePlan(r,view.revision,head.message);
+  const claim=claimMessage(id,r.generation??0,r.event,deliveryId);
+  if(!claim)fail('队列正在投递或需要人工核对');
+  pending=claim.delivery_id;
+  if(claim.id!==head.id||claim.message!==head.message)fail('队首已经变化，保留原消息');
+  await run(r,view,{...plan,uncertain(){requestMayHaveStarted=true},accept(){
+   received=true;settleMessage(id,claim.delivery_id,'accepted');pending=undefined
+  }})
+ }finally{
+  try{if(pending)settleMessage(id,pending,received||requestMayHaveStarted?'uncertain':'rejected')}finally{release()}
+ }
+}
+
+async function run(r:RecordJob,view?:View,wake?:Wake){
+ const id=r.id,folder=dir(id);
+ const marker=(name:string)=>path.join(folder,name);
+ const marked=(name:string)=>fs.existsSync(marker(name));
+ const take=(name:string)=>{
+  try{fs.unlinkSync(marker(name));return true}
+  catch(e:any){if(e.code==='ENOENT')return false;throw e}
+ };
+ const ctrl=new AbortController();
+ const deadline:number|undefined=r.context?.deadline??(r.job.timeout?Date.now()+r.job.timeout*1000:undefined);
+ const timer=deadline?setTimeout(()=>ctrl.abort(),Math.max(0,deadline-Date.now())):undefined;
+ let slept=false,idleSince=Date.now(),saveFailed=false,halted=false,dirtyInput=false,unreported=false;
+ const initialWake=wake?structuredClone(r):undefined;
+ r.context={...r.context,deadline,binding:bindingFingerprint(r),restorable:false};
+ const compactInput=new CompactInput(),options=settings(r);
+ const idleMs=idleDelay(r);
+ const keys=new KeyBuffer(),guard=new ExecutionGuard();
+ const evidence:any[]=[...(wake?.evidence??[])];
+ let switching=false,stage='隔离环境初始化',box:Box|undefined;
+ let review:Review|undefined;
+ let reviewVersion=0,permit:any;
+ let originalHead:ReturnType<typeof manualHead>;
+ let permits:Permit[]=[];
+ let current:Exchange|undefined,network:Promise<void>|undefined;
+ let revoked=false,checkError:unknown,manualInput=false;
+ const paused=()=>marked('pause');
+ const restricted=()=>activeIssue(r);
+ const authorizeScope=()=>requireActive(r);
+ let blocked:string|undefined;
+ const controlled=()=>view?.controlled?.()??false;
+ const check=setInterval(()=>{
+  try{
+   if(cancelled(id))ctrl.abort();
+   else if(read(id).revision!==r.revision){revoked=true;ctrl.abort()}
+   else{
+    const conflict=restricted();
+    if((paused()||conflict)&&!current?.settled&&!current?.committed)current?.network?.abort();
+    if(conflict!==blocked&&!saveFailed){
+     blocked=conflict;
+     note(r,conflict?'已暂停新请求和输入。'+conflict:'本次范围已符合当前授权，请核对后继续');
+    }
+   }
+  }catch(e){if(!saveFailed){checkError=e;ctrl.abort()}}
+ },350);
+ const onKey=(b:Buffer)=>{
+  authorizeScope();
+  if(ctrl.signal.aborted||switching||compactInput.busy||current?.compact||paused()||saveFailed||halted||wake)fail('终端正在切换或已暂停');
+  if(keys.length+b.length>65536)fail('终端输入缓冲已满，请稍后再试');
+  if(!view&&!dirtyInput)originalHead=manualHead(id);
+  keys.push(b);manualInput=true;dirtyInput=true;idleSince=Date.now()
+ };
+ const ttyKey=(b:Buffer)=>{
+  try{onKey(b)}catch{process.stdout.write('\x07')}
+ };
+ const size=()=>({
+  rows:Math.max(1,Math.min(500,Math.trunc(view?.rows||process.stdout.rows||32))),
+  cols:Math.max(1,Math.min(800,Math.trunc(view?.cols||process.stdout.columns||100)))
+ });
+ let filter=new TerminalFilter(),recent='',sequence=0,saved=0,savedAt=0;
+ const output=(b:Buffer)=>{
+  const chunk=filter.push(b);if(!chunk.length)return;
+  if(view)view.write(chunk);else process.stdout.write(chunk);
+  recent=(recent+chunk.toString()).slice(-32768);sequence++
+ };
+ const screen=(force=false)=>{
+  if(saved===sequence||(!force&&Date.now()-savedAt<5000))return;
+  savedAt=Date.now();
+  // Persist only plain, redacted display text. Never feed a recovered screen back as keys.
+  const data=clean(safe(recent));
+  saveTerminalSnapshot(id,{generation:r.generation??0,seq:sequence,data,...size()});
+  saved=sequence
+ };
+ const state=()=>{
+  r.context={...r.context,terminal:{...r.context?.terminal,
+   compactable:!rehearsal&&!!view?.lease&&r.status==='answered'&&!dirtyInput&&!switching&&!current?.compact&&compactInput.available(r),
+   controlled:controlled(),halted,dirty:dirtyInput,switching,uncertain:guard.uncertain,pending:guard.ids,retryable:!!current?.waiting}}
+ };
+ const interrupt=(reason:string)=>{
+  r.status='interrupted';r.error=reason;state();note(r,reason)
+ };
+ try{
+  checkExtensions(r);
+  r.pid=process.pid;r.status='running';note(r,wake?'核对检查点后重建工作副本':rehearsal?'已确认，正在启动本地演练':'用户已确认，正在启动官方终端');
+  const files=snapshot(r);
+  const freeze=async()=>{
+   try{
+    await freezeWork(r,files,()=>box!.collect(),evidence);
+    if(r.context!.workPoint)persist(r);
+   }catch{
+    // A failed additional checkpoint must not destroy a usable live PTY.
+    delete r.context!.workPoint;
+    note(r,'暂未保存本次恢复副本，当前终端继续运行');
+   }
+  };
+  box=new Box(deadline?Math.max(1,Math.ceil((deadline-Date.now())/1000)):0,ctrl.signal);
+  const desired=intersect(toolPolicy(r).choice,maximum(r));
+  const info=await box.info(desired.run!=='off');
+  if(!['codex','codex-code-mode-host'].every(k=>info.available.includes(k)))fail('请先修复官方 CLI 和执行组件');
+  if(desired.run==='confirm'&&(info.command_isolation!==true||info.structured_commands!==1))
+   fail('当前隔离环境缺少逐条命令确认组件，请更新沙箱');
+  stage='站点鉴权与模型目录';
+  authorizeScope();
+  if(r.from&&!wake)transferPreview(r,files,true);
+  const readyClient=async(signal:AbortSignal,check:()=>void,attempted=new Set<string>())=>{
+   for(;;){
+    check();
+    try{
+      const client=await connect(r.provider);
+      check();
+      if(r.from&&!wake)transferPreview(r,files,true);
+      const manual=config.providers[r.provider]?.manual_model;
+      const row=manual?{id:r.model,context:null,efforts:[] as string[]}:(await catalog(client,signal,(notice,attempt)=>{
+       if(notice){r.retry=notice;note(r,'模型目录 · '+notice.reason)}
+       else if(attempt&&!rehearsal){
+        r.retry=undefined;
+        r.meter.attempts=(r.meter.attempts??0)+1;
+        if(attempt>1)r.meter.retries=(r.meter.retries??0)+1;
+        note(r,'目录请求 · 尝试 '+attempt)
+       }
+       else if(r.retry){r.retry=undefined;persist(r)}
+      },rehearsal?undefined:sample=>recordTiming(r,r.context?.autoRoute?
+        {...sample,provider:r.provider,...(attempted.size&&sample.attempt===1?{switched:true}:{})}:sample),
+        check,settings(r))).find(m=>m.id===r.model);
+      check();
+      if(!row)fail('指定模型不在目录中');
+      if(manual)note(r,'按本机登记直接使用已确认的模型，未查询模型目录');
+      if(Number.isSafeInteger(row.context)&&row.context&&row.context>0)
+       r.context!.capacity=Math.min(row.context,r.context!.capacity??Infinity);
+      return {client,row};
+    }catch(e){
+     check();
+     if(wake||signal.aborted||paused()||!transientCatalog(e)||!advanceRoute(r,attempted))throw e;
+    }
+   }
+  };
+  let {client,row}=await readyClient(ctrl.signal,authorizeScope);
+  stage='启动隔离终端';
+  await box.stage(wake?.files??files);
+  if(r.from&&!wake)transferPreview(r,files,true);
+  // A writable copy may predeclare the unstructured run method when
+  // the ceiling and image support it. The relay and the per-call gate
+  // independently check the current policy before allowing any command.
+  const declaredAccess=(choice:typeof desired,report:typeof info)=>
+   !rehearsal&&level(choice)==='write'&&maximum(r).run==='allow'&&report.command_isolation===true?'exec':level(choice);
+  const launch={structured:desired.run==='confirm',tool_gate:!rehearsal,initial:!wake,model:r.model,effort:r.job.effort,cli:r.context?.configSnapshot?.cli,search:desired.web_search,access:declaredAccess(desired,info),confirmedPrompt:wake?.prompt??instructions(rehearsal?r:{...r,job:scopedJob(r.job,desired)},files)};
+  if(!rehearsal){
+   const old=inventory(r);
+   r.context.toolRuntime={...toolInventory(info,launch.structured,!!view),applied:toolPolicy(r).version,
+    reload:old?.reload?.state==='preparing'?{...old.reload,state:'failed',message:'上次重载未确认，沿用当前授权'}:old?.reload};
+  }
+  const declarations=(methods:unknown)=>{
+   const inv=inventory(r);
+   if(!inv||!Array.isArray(methods))return;
+   const names=availableFrom(methods);
+   if(inv.ready&&JSON.stringify(names)===JSON.stringify(inv.declared))return;
+   inv.ready=true;inv.declared=names;
+   note(r,'box 已连接 · '+names.join('、'));
+  };
+  if(wake){
+   const ready=()=>!ctrl.signal.aborted&&!paused()&&!controlled()&&!cancelled(id)&&!restricted()&&read(id).revision===r.revision;
+   wake.uncertain();
+   const next=await prepareSession(box,launch,size(),ready,Date.now,true);
+   if(!ready())fail('重建时任务状态变化');
+   const c=r.context!;
+   declarations(next.methods);
+   if(!wake.rebuild){
+    c.stalls=0;delete c.recoveryId;
+    recordInteractions(r,[{role:'user',content:wake.message}],[]);
+   }
+   c.userHistory=[];
+   completeRollover(r,launch.confirmedPrompt);
+   if(!wake.rebuild)c.stalls=0;
+   c.lastHandoff={...c.lastHandoff,reason:wake.rebuild?'rebuild':'wake'};
+   if(r.result)r.previous={reply:r.reply??0,result:r.result};
+   r.summary=undefined;r.result=undefined;r.error=undefined;
+   current={req:next.request,auxiliary:false,frames:new Frames()};
+   state();note(r,wake.rebuild?'已核对原站恢复副本，待发消息留在队列':'已从检查点重建同站会话，收到队首消息');
+   const accept=wake.accept;wake=undefined;accept();
+   await freeze();
+   output(next.display)
+  }else if(!(await box.ask({op:'open',...launch})).opened)fail('终端启动失败');
+  if(view)view.keys=onKey;
+  else{process.stdin.setRawMode(true);process.stdin.resume();process.stdin.on('data',ttyKey)}
+  let lastPreview=0,keyCapacity=65536,frameCapacity=32;
+  let launchedRequest=!!current,restarted=false;
+  let firstTransfer=!!r.from&&launch.initial;
+  const allowed=()=>!ctrl.signal.aborted&&!paused()&&!controlled()&&!keys.length&&!cancelled(id)&&keyCapacity===65536&&!restricted();
+  const replace=async(confirmedPrompt:string)=>{
+   switching=true;
+   try{
+    const next=await prepareSession(box!,{...launch,initial:false,confirmedPrompt},size(),allowed);
+    if(!allowed()||read(id).revision!==r.revision){
+     await box!.ask({op:'discard'});fail('交接条件变化，已保留原终端')
+    }
+    const unlock=view?.lease?.lockSwitch();
+    try{
+     if(!(await box!.ask({op:'switch'})).switched)fail('新终端切换未确认')
+    }finally{unlock?.()}
+    current={req:next.request,auxiliary:false,frames:new Frames()};
+    declarations(next.methods);
+    launchedRequest=true;
+    completeRollover(r,confirmedPrompt);state();note(r,'已切换同站新会话，保留原工作区和累计用量');
+    filter=new TerminalFilter();recent='';output(next.display)
+   }finally{switching=false}
+  };
+  const dispatch=(x:Exchange)=>{
+   const abort=new AbortController();
+   const signal=AbortSignal.any([ctrl.signal,abort.signal]);
+   x.network=abort;x.waiting=false;x.settled=false;x.error=undefined;
+   state();
+   const live=()=>{
+    // Stop the current attempt only. Keep the PTY, checkpoint, queue and
+    // logical request so an explicit retry can continue after reapproval.
+    if(paused()||restricted())abort.abort();
+    if(signal.aborted||x!==current||cancelled(id)||read(id).revision!==r.revision)fail('请求已失效')
+   };
+   const titles=()=>Number((r.meter as {titles?:number}).titles??0);
+   const priorTitles=titles();
+   const send=()=>interactiveRelay(r,client,signal,{
+    tools:rehearsal?undefined:()=>liveTools(r),
+    inventory(mode){const inv=inventory(r);if(inv)inv.adapter=mode},
+    logicalRequest:x.logicalRequest??={},
+    beforeCommit:live,
+    deadline,authorize(){
+     live();
+     // Validate before each initial network attempt, never discard an
+     // already received answer merely because its preview timed out.
+     if(firstTransfer)transferPreview(r,files,true);
+    },
+    preview(s:string){
+     if(signal.aborted||x!==current||x.auxiliary)return;
+     r.preview_text=s?clean(s).slice(-32000):undefined;
+     if(!s||Date.now()-lastPreview>=250){lastPreview=Date.now();persistPreview(r)}
+    },
+    committed(input:any[],out:any[],checks:Permit[]){
+     live();
+     if(x.auxiliary||x.committed)fail('无效的重复提交');
+     if(x.compact){
+      x.committed=true;
+      persist(r,undefined,[{kind:'recovery',data:r.context?.nativeCompact}]);
+      return
+     }
+     firstTransfer=false;
+     guard.commit(out);x.committed=true;
+     permits=checks;
+     retireWork(r);
+     recordInteractions(r,[],out);r.preview_text=undefined;
+     state();persist(r)
+    }
+   });
+   network=(async()=>{
+    try{
+     const attempted=new Set<string>();
+     for(;;){
+      live();
+      try{
+       const res=await send()(x.req,s=>x.frames.emit(s));
+       if(signal.aborted||x!==current)fail('请求已过期');
+       if(res.code===200&&!x.auxiliary&&!x.committed&&priorTitles===titles())fail('未收到完整响应提交确认');
+       x.frames.finish(res.code,res.data);
+       break;
+      }catch(e){
+       if(!(e instanceof StreamInterrupted)||!e.canFailover||x.committed||x.auxiliary||x.compact||
+          guard.uncertain||signal.aborted||controlled()||!r.context?.autoRoute)throw e;
+       live();
+       if(!advanceRoute(r,attempted))throw e;
+       x.frames.discardAttempt();
+       ({client,row}=await readyClient(signal,live,attempted));
+      }
+     }
+    }catch(e){x.error=e??new Error()}
+    finally{x.settled=true}
+   })()
+  };
+  const reload=async(request:{operation:string,generation:number},version:number)=>{
+   const inv=inventory(r)!;
+   const valid=()=>!current&&!dirtyInput&&!guard.uncertain&&!saveFailed&&!review&&!permit&&!inv.running&&
+    (r.status==='answered'||r.context?.awaitingInput)&&!compactInput.busy&&allowed()&&canRollover(r)&&
+    (r.generation??0)===request.generation&&toolPolicy(r).version===version&&
+    toolPolicy(r).reload?.operation===request.operation&&read(id).revision===r.revision&&!messages(id).some(m=>m.delivery_id);
+   const result=inv.reload={operation:request.operation,state:'preparing'} as NonNullable<typeof inv.reload>;
+   let candidate:Box|undefined;
+   switching=true;
+   try{
+    if(!valid())fail('状态变化，请等待答复或释放控制权后再重载');
+    state();note(r,'正在核对原任务副本和执行回执，尚未切换');
+    screen(true);
+    const copies=await box!.collect();
+    if(copies.excluded)fail('有未回收文件，已保留原终端');
+    if(!valid())fail('任务已变化，保留原终端');
+    await freezeWork(r,files,async()=>copies,evidence,true);
+    if(!r.context?.workPoint)fail('未生成可恢复的工作副本');
+    persist(r);checkpointJob(id,undefined,request.operation);
+    const target=intersect(toolPolicy(r).choice,maximum(r));
+    const confirmedPrompt=handoffText({...r,job:scopedJob(r.job,target)},5000)+'\n'+describeTools(target)+
+     '\n用户已确认重载本任务。保留原进度，不重放任何已完成操作。'+
+     (r.context.awaitingInput?'仅继续尚未执行的步骤。':'只确认接续，等待用户下一条指令。');
+    const fresh={...launch,initial:false,structured:target.run==='confirm',search:target.web_search,access:level(target),confirmedPrompt};
+    candidate=new Box(deadline?Math.max(1,Math.ceil((deadline-Date.now())/1000)):0,ctrl.signal);
+    const report=await candidate.info(target.run!=='off');
+    fresh.access=declaredAccess(target,report);
+    if(!['codex','codex-code-mode-host'].every(n=>report.available.includes(n))||fresh.structured&&report.structured_commands!==1)
+     fail('新镜像缺少必需的执行组件');
+    await candidate.stage(copies);
+    matchWorkspace(copies,await candidate.collect());
+    const ready=await prepareSession(candidate,fresh,size(),valid,Date.now,true);
+    const declared=availableFrom(ready.methods);
+    if(!valid()||activeNames(target).some(k=>isBox(k)&&!declared.includes(k)))fail('新会话工具未就绪或权限已变化');
+    const unlock=view?.lease?.lockSwitch();
+    try{
+     const next=structuredClone(r);
+     completeRollover(next,confirmedPrompt);
+     next.context!.lastHandoff.reason='tools';
+     next.context!.toolRuntime={...toolInventory(report,fresh.structured,!!view),declared,ready:true,
+      applied:version,reload:{operation:request.operation,state:'applied'}};
+     next.context!.terminal={...next.context!.terminal,switching:false};
+     delete next.context!.awaitingInput;delete next.context!.permissionNotice;
+     if(next.result)next.previous={reply:next.reply??0,result:next.result};
+     next.summary=undefined;next.result=undefined;next.error=undefined;next.status='running';
+     next.context!.restorable=false;
+     retireWork(next);
+     if(!valid())fail('任务状态变化，取消重载');
+     const cursor=read(id).event;
+     if(!valid())fail('任务状态变化，取消重载');
+     persist(next,cursor,[{kind:'recovery',data:{action:'tools',version,generation:next.generation}}]);
+     const prior=box!;box=candidate;candidate=undefined;
+     Object.assign(r,next);Object.assign(launch,fresh);
+     current={req:ready.request,auxiliary:false,frames:new Frames()};
+     permits=[];keyCapacity=65536;frameCapacity=32;launchedRequest=true;
+     filter=new TerminalFilter();recent='';output(ready.display);
+     await prior.close();
+    }finally{unlock?.()}
+   }catch(e){
+    if(inventory(r)!==inv)throw e;
+    result.state='failed';result.message=reason(e);
+   }finally{
+    switching=false;
+    await candidate?.close();
+    state();note(r,result.state==='failed'?'重载未完成，保留原终端和现有授权 · '+result.message:'原任务已重载，继续使用已核对的副本');
+   }
+  };
+  let lastReviewCheck=0;
+  let waitingPause=false,stagedResult:RecordJob['result'];
+  const exportTurn=async(partial:boolean)=>{
+   const n=(r.reply||0)+1;
+   const prior=r.context?.localPoint;
+   try{
+    const out=stagedResult??(access(r.job)?save(id,files,await box!.collect(),r.job,evidence,n):{});
+    stagedResult=out;
+    r.result={...out,answer:r.summary||'任务中断，工作副本待核对',partial,
+     evidence:evidence.slice(-15),verified_exit_zero:!partial&&evidence.some(x=>x.tool==='run'&&x.state==='finished'&&x.code===0&&x.timeout===false&&!!x.result_sha256)};
+    if(!partial){
+     r.reply=n;r.status='answered';r.error=undefined;idleSince=Date.now();
+     r.context={...r.context,restorable:!out.excluded}
+     delete r.context.localPoint;
+     await deliveryNote(r);
+    }
+    state();
+    note(r,out.excluded?'已回收可用文件，另有文件未回收。请核对后再结束。':partial?'已保存中断副本，尚未验收':'已收到答复，文件和执行证据待验收');
+    evidence.length=0;saveFailed=false;stagedResult=undefined
+   }catch(e){
+    if(prior)r.context!.localPoint=prior;
+    if(!partial&&r.reply===n)r.reply=n-1;
+    r.context={...r.context,restorable:false};
+    saveFailed=true;
+    r.result={answer:r.summary,partial:true,export_error:reason(e),verified_exit_zero:false};
+    try{interrupt('成果保存失败，保留工作区待核对')}catch{unreported=true}
+   }
+  };
+  // The PTY may have already stopped. Keep the isolated workspace until the user
+  // confirms closure and export succeeds. A failed status write is retried separately.
+  const stopUncertain=async()=>{
+   stage='暂停不明执行';
+   current?.network?.abort();
+   await network;
+   await box!.ask({op:'halt'});
+   halted=true;current=undefined;
+   r.status='interrupted';r.error='执行结果不明，CLI 已停止，工作区等待人工核对';
+   if(!saveFailed)await exportTurn(true)
+  };
+  while(!ctrl.signal.aborted){
+   stage='终端通信';
+   if(unreported){
+    try{persist(r);unreported=false}catch{
+     await new Promise(resolve=>setTimeout(resolve,1000));continue
+    }
+   }
+   if(halted){
+    if(take('finish')){
+     if(saveFailed)await exportTurn(guard.uncertain||!r.summary);
+     if(!saveFailed)break
+    }
+    await new Promise(resolve=>setTimeout(resolve,350));continue
+   }
+   if(controlled()!==!!r.context?.terminal?.controlled){
+    state();idleSince=Date.now();persist(r)
+   }
+   const hold=paused();
+   if(hold&&!current?.settled)current?.network?.abort();
+   if(!rehearsal&&inventory(r)){
+    const policy=toolPolicy(r),inv=inventory(r)!;
+    if(inv.applied!==policy.version){
+     inv.applied=policy.version;
+     if(!view)process.stdout.write('\r\n[Relay] 工具授权 v'+policy.version+' · '+(activeNames(liveTools(r,policy).available).join('、')||'仅文字')+'\r\n');
+     note(r,'已核对工具授权 v'+policy.version+'，新调用按当前权限执行');
+    }
+    if(policy.reload&&policy.reload.operation!==inv.reload?.operation){
+     if(current?.settled&&!current.waiting&&!current.error){/* flush the local notice first */}
+     else {await reload(policy.reload,policy.version);continue}
+    }
+   }
+   if(hold!==waitingPause){waitingPause=hold;note(r,hold?'已暂停新请求与输入':'已解除暂停')}
+   if(marked('retry')&&take('retry')){
+    if(current?.waiting&&!hold&&!controlled()&&!guard.uncertain&&!restricted()){
+     current.waiting=false;r.status='running';r.error=undefined;
+     state();note(r,'按要求在原会话重试网络请求');dispatch(current)
+    }else note(r,'没有可安全重试的请求或终端已接管')
+   }
+   if(current?.settled&&current.error&&!current.waiting){
+    const x=current,e=x.error;x.error=undefined;x.frames.discardAttempt();
+    if(!x.auxiliary&&!x.compact&&!(e instanceof StreamInterrupted||x.network?.signal.aborted)){
+     // This point may no longer be used to send a request. The user can
+     // still recover previously completed local changes after shutdown.
+     retireWork(r);
+    }
+    if(x.compact){
+     r.context!.nativeCompact={boundary:boundary(r),state:'failed'};
+     note(r,'原生压缩未完成，保留原答复与现场 · '+reason(e));
+    }else if(!x.auxiliary&&e instanceof CapabilityDenied&&!guard.uncertain&&!x.committed){
+     const tools=liveTools(r);
+     const decision=deniedOperation(r.job,e,tools.available,tools.version);
+     const again=['format','undeclared','identity'].includes(e.reason)&&!x.redirected&&!hold&&!ctrl.signal.aborted&&!cancelled(id)&&!restricted()&&
+       (!r.job.max_turns||r.meter.turns<r.job.max_turns)&&(!r.job.token_budget||r.meter.used<r.job.token_budget);
+     r.preview_text=undefined;
+     r.context={...r.context,permissionNotice:{...decision,replanned:again},lastToolDenial:decision,awaitingInput:!again};
+     r.activity=[...r.activity.slice(-11),again?'已跳过未获准的操作，正在按原权限继续':'已跳过未获准的操作，可以继续输入'];
+     if(!again){r.status='interrupted';r.error=undefined}
+     state();
+     persist(r,undefined,[{kind:'approval',data:r.context.permissionNotice}]);
+     if(again){
+      // One new, metered turn at the same endpoint. Only the original,
+      // reviewed request and a local decision are sent. No rejected call.
+      const body=payload(x.req);
+      body.input.push({role:'developer',content:[{type:'input_text',text:'本机权限反馈 '+JSON.stringify(decision)}]});
+      x.req={...x.req,body:Buffer.from(JSON.stringify(body)).toString('base64')};
+      x.redirected=true;x.logicalRequest=undefined;
+      dispatch(x);continue
+     }
+     // The original request never reached the CLI. Keep its PTY, workspace
+     // and FIFO alive without emitting a transport error or a fake answer.
+     x.frames.notice(r.model,decision.message+'。'+decision.alternative+' 可以继续输入。');
+     continue
+    }else if(x.auxiliary)note(r,'会话标题未生成，主任务结果不受影响');
+    else if(e instanceof ProviderLimit&&e.kind==='quota'){
+     await checkpoint(r,e,box,files,evidence);saveFailed=!!access(r.job)&&!r.result?.partial;interrupt(reason(e))
+    }else{
+     if(e instanceof StreamInterrupted&&e.partial)r.partial_text=e.partial;
+     x.waiting=!x.committed&&!guard.uncertain&&(e instanceof StreamInterrupted||e instanceof ProviderLimit||x.network?.signal.aborted);
+     interrupt(guard.uncertain?'工具执行状态不明，需人工核对':restricted()?'已暂停请求。'+restricted():x.network?.signal.aborted?'请求已中止，解除暂停后可手动重试':reason(e))
+    }
+    if(guard.uncertain){await stopUncertain();continue}
+    if(!x.waiting)x.frames.finish(400,'')
+   }
+   if(current?.waiting&&(keys.length||controlled())&&!restricted()){
+    current.waiting=false;current.frames.finish(400,'');state();note(r,'原会话已交还人工控制')
+   }
+   if(!hold&&current&&!current.network&&!current.settled)dispatch(current);
+   if(!compactInput.busy&&marked('finish')&&['answered','interrupted'].includes(r.status)&&(!current||current.waiting)&&!keys.length&&keyCapacity===65536){
+    take('finish');
+    if(guard.uncertain||dirtyInput||messages(id).length)note(r,'有未核实执行、输入或队列消息，已保留终端');
+    else{
+     if(saveFailed||evidence.length&&!r.result?.partial)await exportTurn(!r.summary);
+     if(!saveFailed)break
+    }
+   }
+   let command='';
+   if(compactInput.busy){
+    command=compactInput.tick(!hold&&!restricted()&&!ctrl.signal.aborted);
+    if(!compactInput.busy)note(r,'未收到原生压缩请求，保留原历史');
+   }else if(!current&&r.status==='answered'&&view?.lease&&!rehearsal){
+    const requested=marked('compact')&&take('compact');
+    if((requested||Date.now()-idleSince>=1500&&compactInput.available(r)&&shouldRollover(r))&&
+       !dirtyInput&&!saveFailed&&!guard.uncertain&&!marked('finish')&&allowed()&&canRollover(r)&&
+       compactInput.available(r)&&!messages(id).length){
+     command=compactInput.start(r,view.lease);
+     state();note(r,(requested?'手动':'自动')+'请求 Codex /compact，保留当前答复');
+    }else if(requested)note(r,'终端已变化或有待处理消息，本次未发送压缩请求')
+   }
+   const decisions:{execution_id:string,allow:boolean}[]=[];
+   let approvalExpired=false;
+   if(review){
+    const scope=liveTools(r);
+    approvalExpired=!!review.expires&&Date.now()>=review.expires;
+    const denied=approvalExpired||hold||!!restricted()||ctrl.signal.aborted||cancelled(id)||scope.available.run!=='confirm'||scope.version!==reviewVersion;
+    let answer:boolean|undefined;
+    if(denied)answer=false;
+    else if(review.decision!=='prompt')answer=review.decision==='allow';
+    else if(Date.now()-lastReviewCheck>=250){
+     lastReviewCheck=Date.now();
+     const approved=choice(id,review);
+     answer=approved?.allow;
+     if(approved?.allow&&approved.prefix_length){
+      r.context!.commandRules=rememberPrefix(r.context?.commandRules,review,approved.prefix_length);
+      r.activity=[...r.activity.slice(-11),'已在本单 .rules 中保存本人核对的命令前缀'];
+     }
+    }
+    if(answer!==undefined){
+     const {execution_id,digest,decision,matched,failed}=review;
+     delete r.context!.approval;
+     r.activity=[...r.activity.slice(-11),answer?'本条命令通过检查，等待执行回执':
+      approvalExpired?'等待人工审批超时，未执行本条命令':denied?'权限变化，未运行待确认命令':failed?'规则检查失败，本条命令未运行':'本条命令未获准，继续其他步骤'];
+     persist(r,undefined,[{kind:'approval',data:{action:'command',execution_id,digest,decision,matched,failed,allow:answer}}]);
+     decisions.push({execution_id,allow:answer&&!cancelled(id)&&!paused()&&!restricted()&&!ctrl.signal.aborted&&toolPolicy(r).version===reviewVersion});
+     review=undefined;
+    }
+   }
+   const batch=hold?[]:current?.frames.take(frameCapacity)??[];
+   const ended=batch.at(-1)?.end;
+   let event;
+   const extra:Record<string,unknown>=approvalExpired?{approval_timeout:true}:{};
+   if(permit){
+    const {method,execution_id,arguments_sha256}=permit;
+    const latest=liveTools(r);
+    const index=permits.findIndex(a=>a.name===method&&a.digest===arguments_sha256);
+    const expected=index<0?undefined:permits.splice(index,1)[0];
+    const allow=!!expected&&expected.version===latest.version&&isBox(method)&&activeNames(latest.available,latest.declared).includes(method)&&
+     !paused()&&!cancelled(id)&&!ctrl.signal.aborted&&!restricted()&&read(id).revision===r.revision;
+    extra.permit={execution_id,allow};
+    if(!allow){
+     const e=new CapabilityDenied(isBox(method)?method:'unavailable',expected?'changed':'format','executor',method,'tools/call');
+     r.context!.lastToolDenial=deniedOperation(r.job,e,latest.available,latest.version);
+     note(r,e.message);
+    }
+    permit=undefined;
+   }
+   const running=inventory(r)?.running;
+   if(running&&toolPolicy(r).stop===running)extra.interrupt=running;
+   try{event=await box.ask({op:'poll',...extra,...(decisions.length?{decisions}:{}),...size(),keys:command||(hold||keys.length&&restricted()?'':keys.take(keyCapacity)),frames:batch})}
+   catch(e){
+    if(!saveFailed){
+     if(!(e instanceof BridgeError)||e.code==='offline'||e.code==='sandbox_oom')throw e;
+     // No new poll ID may replay keys or decisions whose receipt was lost.
+     if(guard.uncertain){await stopUncertain();continue}
+     current?.network?.abort();await network;
+     interrupt('终端通信未确认，已停止发送新输入，保留副本待核对 · '+reason(e));
+     await exportTurn(true);
+    }
+    halted=true;continue
+   }
+   if(ended)current=undefined;
+   keyCapacity=event.keyCapacity??65536;frameCapacity=event.frameCapacity??32;
+   if(event.terminal)output(Buffer.from(event.terminal,'base64'));
+   declarations(event.box_methods);
+   for(const e of event.events??[]){
+    if(e.tool==='journal'){
+     if(e.uncertain)guard.unknown();
+     note(r,e.uncertain?'部分工具日志不可读，请先核对执行状态':'已有工具等待审批，未执行并发请求');
+     continue
+    }
+    if(e.tool==='tool_permit'&&e.state==='requested'){
+     if(permit){note(r,'已有操作申请在等待，未批准并发调用');continue}
+     permit=e;continue
+    }
+    if(e.tool==='command_policy'&&e.state==='requested'){
+     if(review){note(r,'已有命令等待核对，未批准并发操作');continue}
+     const policy=toolPolicy(r);
+     reviewVersion=policy.version;
+     review=await inspectCommand(r,box,e,reviewVersion);
+     if(review.decision==='prompt'){
+      review.expires=Date.now()+(policy.review_seconds??300)*1000;
+      r.context!.approval=review;
+      state();note(r,'有一条隔离命令等待你在工作台核对');
+     }
+     continue
+    }
+    if(!guard.event(e))continue;
+    const inv=inventory(r);
+    if(inv&&e.tool==='run')inv.running=e.state==='started'?e.execution_id:undefined;
+    const row=evidenceRow(e);
+    if(!guard.conflicted&&row.state==='finished')toolTime(r,row.duration_ms);
+    evidence.push(row);if(evidence.length>2048)evidence.shift();
+    state();
+    r.activity=[...r.activity.slice(-11),[row.tool,row.state,row.code==null?'':'exit='+row.code].join(' ')];
+    persist(r,undefined,[{kind:'execution',data:row}])
+   }
+   if(ctrl.signal.aborted)break;
+   if(event.disconnected&&saveFailed){halted=true;continue}
+   if(event.disconnected||event.finished){
+    if(guard.uncertain){await stopUncertain();continue}
+    if(event.disconnected)fail('CLI 响应连接已断开，请核对执行状态')
+   }
+   try{screen()}catch{
+    // A transient screen write failure must not tear down a live terminal.
+    savedAt=Date.now()
+   }
+   if(!current&&r.summary&&r.status==='running'&&!guard.uncertain){
+    stage='成果回收';
+    await exportTurn(false)
+   }
+   if(guard.conflicted){await stopUncertain();continue}
+   if(event.finished){
+    // Only an unstarted CLI can safely reuse the original confirmed prompt.
+    if(event.code!==0&&!launchedRequest&&!restarted&&!manualInput&&!current&&!guard.uncertain&&
+      !evidence.length&&allowed()&&canRollover(r)){
+     restarted=true;
+     note(r,'CLI 首次请求前异常退出，仅尝试一次同副本重启');
+     await replace(launch.confirmedPrompt);
+     continue
+    }
+    if(!guard.uncertain&&!saveFailed&&evidence.length&&!r.result?.partial)await exportTurn(true);
+    if(saveFailed){halted=true;continue}
+    if(event.code!==0||current||guard.uncertain)fail('官方终端退出，执行或保存未确认');
+    break
+   }
+   if(!event.request){
+    const idle=()=>!compactInput.busy&&!current&&r.status==='answered'&&!hold&&!r.retry&&!r.context?.approval&&
+     !r.context?.terminal?.approval&&!guard.uncertain&&!evidence.length&&!saveFailed&&!dirtyInput&&
+     !marked('finish')&&!marked('retry')&&allowed();
+    if(!idle())idleSince=Date.now();
+    else if(Date.now()-idleSince>=idleMs){
+     idleSince=Date.now();
+     const saved=read(id);
+     if(Date.now()-Date.parse(saved.updated)<idleMs||messages(id).length)continue;
+     try{
+      const verified=verifiedCopy(saved);
+      if(access(r.job))matchWorkspace(verified,await box.collect());
+      if(!idle())continue;
+      screen(true);
+      sleepJob(id,saved.event!);slept=true;return
+     }catch(e){
+      const detail=reason(e),message='休眠检查未通过，保留原环境 · '+detail;
+      if(!cancelled(id)&&!['尚未满足安全休眠条件','任务版本冲突，请刷新'].includes(detail)&&
+         r.activity.at(-1)!==clean(message).slice(0,220))note(r,message)
+     }
+    }
+    continue
+   }
+   if(current)fail('并发终端请求未完成');
+   launchedRequest=true;
+   const body=payload(event.request);
+   const compact=!!nativeRequest(body),auxiliary=!compact&&titleRequest(body);
+   if(!auxiliary)compactInput.finish();
+   current={req:event.request,auxiliary,compact,frames:new Frames()};
+   if(auxiliary)continue;
+   stage='检查执行回执与交接条件';
+   try{
+    if(!Array.isArray(body.input))fail('无效请求');
+    const results=guard.reconcile(body.input);
+    if(saveFailed)fail('请先核对未保存的成果');
+    if(compact){
+     if(r.context?.nativeCompact?.boundary===boundary(r)&&!results.length){
+      current.settled=true;current.frames.finish(409,'');
+      note(r,'本窗口已经请求压缩，等待新的交互项');
+      continue
+     }
+     if(results.length){
+      recordInteractions(r,results,[]);
+      state();persist(r,undefined,results.map(x=>({kind:'execution' as const,data:{call_id:x.call_id,output:x.output}})));
+     }
+     dirtyInput=false;
+     continue
+    }
+    r.context={...r.context,restorable:false};
+    retireWork(r);
+    dirtyInput=false;
+    state();
+    // Save receipts and new user items before acknowledging the queue or preparing a replacement.
+    const before=r.interactions,history=r.context?.historyVersion;
+    recordInteractions(r,body.input,[]);
+    const confirmed=history!==r.context?.historyVersion;
+    if(confirmed)persist(r,undefined,[{kind:'recovery',data:r.context?.nativeCompact}]);
+    const userCount=(r.context?.batch??[]).filter((item:any)=>item.kind==='user').length;
+    const choice=userCount&&r.status==='answered'?view?.consumeEffort?.():undefined;
+    if(choice){
+     const proof=confirmEffort(r,choice,body.reasoning?.effort,row.efforts,body);
+     launch.effort=r.job.effort;
+     r.context!.binding=bindingFingerprint(r);
+     r.activity.push('本人确认切换档位 · '+choice.effort);
+     persist(r,undefined,[{kind:'approval',data:proof}]);
+    }
+    if(userCount&&(r.status==='answered'||r.context?.awaitingInput)){
+     r.status='running';r.error=undefined;
+     delete r.context!.awaitingInput;
+     delete r.context!.permissionNotice;
+    }
+    if(before!==r.interactions||results.length){
+     persist(r,undefined,results.map(x=>({kind:'execution' as const,data:{call_id:x.call_id,output:x.output}})))
+    }
+    view?.received?.(body.input);
+    if(!view&&userCount&&originalHead){
+     if(acceptManual(id,r.generation??0,originalHead))note(r,'已核对原终端输入，队首消息已送达');
+     originalHead=undefined;
+    }
+    if(!confirmed&&shouldRollover(r)&&automaticHandoff(r)&&allowed()&&(r.meter.turns>0||!!before)){
+     if(r.job.max_turns&&r.meter.turns>=r.job.max_turns||r.job.token_budget&&r.meter.used>=r.job.token_budget)
+      fail('预算已耗尽，保留原会话');
+     if(!canRollover(r)){
+      if(!r.context?.handoffBlocked)fail('连续交接无进展，已停止自动切换');
+      note(r,'交接材料超出安全预算，保留原终端继续当前任务');
+     }else{
+     const latest=userCount?body.input.filter((item:any)=>item?.role==='user').slice(-userCount):[];
+     const confirmedPrompt=handoffPrompt(n=>handoffText(r,n),latest,results);
+     note(r,'已核对工具回执，正在原副本准备同站新会话');
+     await replace(confirmedPrompt)
+     }
+    }
+    await freeze()
+   }catch(e){
+    if(guard.uncertain){await stopUncertain();continue}
+    current.settled=true;current.frames.finish(400,'');interrupt(reason(e))
+   }
+  }
+  if(ctrl.signal.aborted)throw checkError??new Error();
+  screen(true);
+  if(!guard.uncertain)r.status=r.status==='answered'&&r.result?.answer&&!r.result.partial?'completed':'closed';
+  if(!r.result)r.result={answer:'未取得最终答复',evidence:evidence.slice(-15)}
+ }catch(e){
+  if(wake&&initialWake){
+   // Roll back the session, but keep the catalog attempts already on the wire.
+   const {event,meter,timing}=r;
+   Object.assign(r,initialWake,{event,meter,timing,retry:undefined});
+  }
+  r.status=cancelled(id)?'cancelled':wake&&!wake.rebuild?'answered':guard.uncertain||saveFailed||
+   !!r.context?.workPoint&&!ctrl.signal.aborted?'interrupted':'failed';
+  r.error=revoked?'授权版本已变化':guard.uncertain?'执行结果不明，禁止自动重放':ctrl.signal.aborted?'任务已取消或超时':stage+' · '+reason(e)
+ }finally{
+  if(review&&r.context?.approval?.kind==='command')delete r.context.approval;
+  compactInput.finish();take('compact');
+  clearInterval(check);clearTimeout(timer);
+  current?.network?.abort();
+  if(view)view.keys=undefined;
+  else{process.stdin.off('data',ttyKey);process.stdin.setRawMode(false);process.stdin.pause();process.stdout.write('\x1b[?1049l\x1b[?25h\n')}
+  try{await network;await box?.close()}finally{
+   ctrl.abort();current=undefined;state();r.pid=undefined;
+   const inv=inventory(r);if(inv){inv.connected=false;delete inv.running}
+   if(!slept&&r.status!=='answered')r.context!.restorable=false;
+   if(!revoked&&!slept){
+    const live=read(id);
+    if(live.status!=='cancelled'&&live.revision===r.revision&&(live.generation??0)<=(r.generation??0))persist(r)
+   }
+  }
+  if(!view)console.log(r.status,r.error??'',id)
+ }
+}

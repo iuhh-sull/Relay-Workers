@@ -1,0 +1,305 @@
+import {responsePolicy} from './config/response-policy.js';
+import type OpenAI from 'openai';
+import {createHash} from 'node:crypto';
+import {rehearsal} from './core/variant.js';
+import {type RecordJob,note} from './state.js';
+import {clean,fail,WorkerError} from './policy.js';
+import {outboundPayload,publicAnswer,titleOnly,titleRequest} from './privacy.js';
+import {type Relay} from './box.js';
+import {Failure} from './limits.js';
+import {connections,counters,observeHeaders,recordUsage} from './providers/client.js';
+import {checkEffort,modelLevels,nativePersistent,nativeUltra,validEffort} from './providers/effort.js';
+import {nativeRequest,receivedSummary} from './context/native.js';
+import {requestTools,clientTool,reserveCalls} from './providers/output.js';
+import {codeMode,declared,type Permit} from './providers/box-adapter.js';
+import {activeNames,describeTools,scopedJob,type LiveTools} from './permissions/toolset.js';
+import {CapabilityDenied} from './permissions/denial.js';
+import {attemptFor} from './transport/accounting.js';
+import {recover,openResponse,runtime,type RetryNotice,type Runtime} from './transport/retry.js';
+import {observeTurnFeedback} from './providers/turn-limits.js';
+import {readEvents} from './transport/sse.js';
+import {recordTiming} from './transport/timing.js';
+
+export class StreamInterrupted extends WorkerError {
+ constructor(message:string,readonly partial:string,readonly canFailover=false){super(message)}
+}
+export type RelayHooks={
+ authorize?:()=>void,preview?:(s:string)=>void,
+ beforeCommit?:()=>void,
+ committed?:(input:any[],output:any[],permits:Permit[])=>void,
+ tools?:()=>LiveTools,inventory?:(mode:'code'|'direct'|'none')=>void,
+ clock?:Runtime,request?:typeof fetch,deadline?:number,logicalRequest?:object
+};
+type Meter=RecordJob['meter']&{
+ attempts?:number,retries?:number,input?:number,output?:number,cached?:number,titles?:number,
+ cli_effort?:string,sent_effort?:string,effort_conflict?:boolean,native_persistent?:boolean,native_ultra?:boolean
+};
+const delivered=new WeakMap<RecordJob,Set<string>>();
+// Only the live PTY owns this identity. It is never accepted from the wire,
+// persisted, or reused after a changed prompt, successful response or handoff.
+const ongoing=new WeakMap<object,{fingerprint:string,turn:number,closed:boolean,provider:string}>();
+// The preview is a replaceable snapshot. Only complete, committed events reach the CLI.
+export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSignal,hooks:RelayHooks={}):Relay{
+ const r=record as RecordJob&{preview_text?:string,retry?:RetryNotice,generation?:number};
+ return async (req,emit)=>{
+  signal.throwIfAborted();
+  const original=structuredClone(r.job),m:Meter=r.meter;
+  const live=hooks.tools?.(),j=live?scopedJob(original,live.available):original;
+  const {provider,model,revision,generation}=r;
+  const conn=connections.get(client),key=client.apiKey,baseURL=client.baseURL;
+  if(conn&&(conn.id!==provider||conn.baseURL!==baseURL))fail('渠道配置不一致');
+  const clock=hooks.clock??conn?.clock??runtime;
+  const request=hooks.request??conn?.request??globalThis.fetch;
+  const snapshot=JSON.stringify(original);
+  function current(){
+   if(r.provider!==provider||r.model!==model||r.revision!==revision||r.generation!==generation||JSON.stringify(r.job)!==snapshot)
+    fail('任务配置或会话已变化，丢弃迟到响应')
+  }
+  function check(){
+   hooks.authorize?.();
+   current();
+   if(live&&hooks.tools?.().version!==live.version)throw new CapabilityDenied('unavailable','changed','policy');
+   if(j.token_budget&&m.used>=j.token_budget)fail('达到任务预算')
+  }
+  check();
+  const policy=responsePolicy(provider);
+  if(req.body.length>policy.encodedMax)policy.tooLarge();
+  const body=Buffer.from(req.body,'base64');
+  policy.check(body.length);
+  const v=JSON.parse(body.toString());
+  if(v?.model!==model||v.stream!==true||!Array.isArray(v.input)||v.store!=null&&v.store!==false||v.background)fail('模型或请求不符合确认范围');
+  const compact=nativeRequest(v),auxiliary=!compact&&titleRequest(v);
+  if(live&&(!live.available.web_search||auxiliary||compact)){
+   // The CLI may retain a search declaration from before local revocation.
+   for(const part of [v,...v.input.filter((t:any)=>t?.type==='additional_tools'&&t.role==='developer')])
+    if(Array.isArray(part.tools))part.tools=part.tools.filter((t:any)=>!['web_search','web_search_preview'].includes(t?.type));
+  }
+  const tools=requestTools(v,j,auxiliary||!!compact);
+  if(live&&!auxiliary&&!compact){
+   const code=codeMode(tools);
+   const direct=!code&&tools.some(t=>t.type==='function'||t.type==='namespace'&&['box','mcp__box'].includes(t.name));
+   hooks.inventory?.(code?'code':direct?'direct':'none');
+   if(code&&live.declared.length){
+    const text=describeTools(live.available,live.declared);
+    v.input.push({role:'developer',content:[{type:'input_text',text}]});
+   }else if(direct&&live.version>0){
+    // A long-lived client may retain an older declaration after revocation.
+    // Name only functions that are both live and present in this request.
+    const available=activeNames(live.available,live.declared).filter(name=>name==='web_search'||live.declared.includes(name)&&
+     [{name},{name:'mcp__box__'+name},{name,namespace:'mcp__box'},{name,namespace:'box'}]
+      .some(fn=>declared({type:'function_call',...fn},tools)));
+    const text='当前授权 v'+live.version+'。'+(available.length?'只可按客户端声明调用 '+available.join('、')+'。':'仅可文字回答。');
+    v.input.push({role:'developer',content:[{type:'input_text',text}]});
+   }
+  }
+  const effort=v.reasoning?.effort;
+  const native=nativePersistent(j.effort,effort);
+  const ultra=nativeUltra(j.effort,v);
+  const previousEffort={cli_effort:m.cli_effort,effort_conflict:m.effort_conflict,sent_effort:m.sent_effort,effort:m.effort,native_persistent:m.native_persistent,native_ultra:m.native_ultra};
+  if(!auxiliary){
+   m.cli_effort=validEffort(effort)?effort:undefined;
+   m.native_persistent=native;
+   m.native_ultra=ultra;
+   m.effort_conflict=!!j.effort&&j.effort!==effort&&!native&&!ultra;
+   m.sent_effort=undefined;m.effort=undefined
+  }
+  checkEffort(auxiliary?undefined:j.effort,effort,modelLevels.get(client)?.get(model),auxiliary,v);
+  if(!key)fail('缺少站点凭据，未发送');
+  const publicText=j.classification==='public'&&j.workspace==='text'&&!j.bundle&&j.tools.every(t=>t==='research');
+  const publicOnly=publicText&&j.network==='public-search';
+  const sensitiveKey=conn?.placeholder?'':key;
+  const guard=outboundPayload(v,publicOnly,sensitiveKey,process.env.USERPROFILE);
+  for(const hit of guard.findings)note(r,'本机检查 · '+hit.source+' · '+hit.kind+('line' in hit&&hit.line?' · 第 '+hit.line+' 行第 '+hit.column+' 列':'')+' · '+hit.action);
+  if(guard.blocked){
+   const hit=guard.findings.find(x=>x.action==='阻断')!;
+   fail('未发送 · '+hit.source+' · '+hit.kind)
+  }
+  // outboundPayload can replace sensitive text. Freeze its checked form, never the raw input.
+  v.store=false;
+  const wire=JSON.stringify(v);
+  policy.check(Buffer.byteLength(wire),msg=>note(r,msg));
+  const logical=hooks.logicalRequest;
+  // An approved direct route is frozen at human confirmation. Failover
+  // may change only that destination, never the request bytes or model.
+  const route=r.context?.autoRoute;
+  const identity=route?[route,{...original,provider:undefined}]:[provider,snapshot,baseURL];
+  const fingerprint=logical?createHash('sha256').update(JSON.stringify([r.id,model,revision,generation,identity,auxiliary]))
+   .update(wire).digest('hex'):'';
+  const resumed=logical&&ongoing.get(logical);
+  const switched=!!resumed&&resumed.provider!==provider;
+  if(resumed&&(resumed.closed||resumed.fingerprint!==fingerprint||resumed.turn!==m.turns))
+   fail('原网络请求已经完成或任务内容已变化，请核对现场');
+  if(!auxiliary&&!resumed&&j.max_turns&&m.turns>=j.max_turns)fail('达到任务预算');
+  const prior={status:r.status,summary:r.summary,result:r.result,previous:r.previous,error:r.error,preview_text:r.preview_text};
+  for(const item of v.input.slice(-12)){
+   if(!publicOnly&&['custom_tool_call_output','function_call_output'].includes(item?.type)){
+    const text=clean(typeof item.output==='string'?item.output:JSON.stringify(item.output??''));
+    const error=text.split('\n').find((s:string)=>/failed to spawn|not found|permission denied|exception|traceback|error:|调用失败|未启动/i.test(s));
+    if(error){
+     const kind=/failed to spawn|未启动|not found/i.test(error)?'工具未能启动或缺少依赖':/permission denied/i.test(error)?'工具权限不足':'工具反馈异常';
+     if(!r.activity.includes(kind))note(r,kind)
+    }
+   }
+  }
+  const headers=new Headers({'content-type':'application/json',accept:'text/event-stream',authorization:'Bearer '+key});
+  for(const k of ['user-agent','originator','openai-beta','version','session_id','x-codex-turn-metadata','x-codex-beta-features','x-codex-window-id','x-codex-turn-state','x-responsesapi-include-timing-metrics']){
+   if(route&&!['user-agent','originator','openai-beta','version'].includes(k))continue;
+   const val=req.headers?.[k];if(typeof val==='string'&&val.length<=1024&&/^[\x20-\x7e]+$/.test(val))headers.set(k,val)
+  }
+  if(!auxiliary&&!compact){
+   if(r.result?.answer&&!r.result.partial)r.previous={reply:r.reply??0,result:r.result};
+   r.status='running';r.error=undefined;r.summary=undefined;r.result=undefined
+  }
+  const stats=counters(provider),started=clock.now();
+  const previousTiming=r.timing?.latest;
+  let lastPreview=-Infinity,partial='',saved=resumed?r.partial_text??'':'',attempts=0;
+  const publish=(s:string)=>{
+   if(auxiliary||compact)return;
+   const text=publicAnswer(s,sensitiveKey).slice(-32000);
+   r.preview_text=text||undefined;
+   hooks.preview?.(text)
+  };
+  const savePartial=()=>{
+   if(partial&&!auxiliary&&!compact){publish(partial);saved=r.preview_text??''}
+  };
+  const local=new AbortController();
+  const active=AbortSignal.any([signal,local.signal]);
+  emit?.(': connected\n\n');
+  const ping=emit?setInterval(()=>{
+   try{emit(': keepalive\n\n')}catch{local.abort(new WorkerError('本地客户端已断开'))}
+  },10000):undefined;
+  try{
+   const traffic=attemptFor(auxiliary?'title':'responses',v);
+   const result=await recover({id:provider,model,signal:active,clock,check,deadline:hooks.deadline,traffic,
+    retry:r.context?.configSnapshot?.continuity??j.continuity,
+    timing:rehearsal?undefined:sample=>recordTiming(r,{...sample,...(route?{provider}:{}),
+     ...(resumed?{resumed:true}:{}),...(switched&&sample.attempt===1?{switched:true}:{})}),
+    onAttempt(n){
+     attempts=n;r.retry=undefined;
+     if(n===1&&!resumed){
+      if(auxiliary)m.titles=(m.titles??0)+1;
+      else m.turns++
+      if(logical)ongoing.set(logical,{fingerprint,turn:m.turns,closed:false,provider});
+     }
+     else{
+      if(resumed)resumed.provider=provider;
+      m.retries=(m.retries??0)+1;stats.retries++
+     }
+     if(r.preview_text)publish('');
+     partial='';lastPreview=-Infinity;
+     m.attempts=(m.attempts??0)+1;stats.attempts++;
+     if(!auxiliary)m.sent_effort=effort;
+     note(r,(rehearsal?'本地文字统计':auxiliary?'客户端生成标题':compact?'Codex 原生压缩':'请求 '+model)+(resumed?' · 原轮重试':'')+' · 第 '+n+' 次尝试')
+    },
+    onWait(notice){
+     r.retry=notice;note(r,notice.reason+' · 等待第 '+notice.attempt+' 次尝试')
+    },
+    onFailure(f,until){
+     stats.errors++;stats.cooldown=until;stats.lastFailure=f.category;
+     if(f.category==='quota'&&!conn?.upstream_gateway)stats.remaining=0;
+     savePartial()
+    }
+   },async (report,observer)=>{
+    const usage=(u:any)=>{report(u);recordUsage(m,u)};
+    const feedback=(body:unknown)=>{if(!auxiliary)observeTurnFeedback(r,body)};
+    const res=await openResponse(()=>request(baseURL+'/responses',{method:'POST',headers:new Headers(headers),
+     body:Buffer.from(wire),redirect:'error',credentials:'omit',referrerPolicy:'no-referrer',signal:active}),active,clock,body=>{
+      const value=body as any;
+      usage(value?.response?.usage??value?.usage);feedback(body)
+     },observer);
+    observeHeaders(provider,res);
+    return readEvents(res,{feedback,signal:active,now:clock.now,job:j,tools,live:auxiliary||compact?undefined:live,first:observer.first,diagnostic:message=>note(r,message),
+     preview:s=>{
+      partial=s;
+      if(clock.now()-lastPreview>=100){lastPreview=clock.now();publish(s)}
+     },
+     usage
+    })
+   });
+   active.throwIfAborted();
+   current();
+   // A complete stream has been charged, but its tools have not reached the
+   // terminal. Revocation here must leave the uncommitted logical turn open
+   // for explicit retry after reapproval. Never retry the commit itself.
+   if(!auxiliary)hooks.beforeCommit?.();
+   if(live&&result.response.output.some(clientTool)&&hooks.tools?.().version!==live.version)
+    throw new CapabilityDenied('unavailable','changed','policy');
+   if(result.response.output.some(clientTool))clock.accounting?.requirePolicy(provider,traffic,model);
+   if(logical)ongoing.get(logical)!.closed=true;
+   const {response,frames}=result;
+   const reported=response.reasoning?.effort;
+   const conflict=!auxiliary&&reported!=null&&effort!=null&&reported!==effort&&!(native&&reported==='persistent')&&!(ultra&&reported==='ultra');
+   if(!auxiliary){
+    m.effort=validEffort(reported)?reported:undefined;
+    m.effort_conflict=conflict
+   }
+   if(conflict){
+    note(r,'上游报告的推理强度与发送值不一致'+(policy.strict?'，严格模式停止交付':'，已保留完整答复，请核对用量'));
+    if(policy.strict)fail('上游推理强度冲突，未交给客户端')
+   }
+   const output:any[]=response.output;
+   const text=output.filter(it=>it.type==='message').flatMap(it=>it.content).map(p=>p.text??p.refusal??'').join('\n');
+   const title=auxiliary||titleOnly(text,v,j.task);
+   if(r.preview_text)publish('');
+   if(compact){
+    receivedSummary(r,compact,output);
+    await hooks.committed?.(v.input,output,[]);
+    note(r,'已收到 Codex 压缩摘要，等待下一轮历史核对')
+   }else if(title){
+    if(output.some(clientTool))fail('标题请求不允许工具调用');
+    if(!auxiliary){
+     // Some CLIs only identify the title through the terminal JSON shape.
+     m.turns--;m.titles=(m.titles??0)+1;
+     if(r.timing?.latest&&r.timing.latest!==previousTiming){
+      r.timing.latest.kind='title';r.timing.latest=previousTiming;
+     }
+     Object.assign(m,previousEffort);Object.assign(r,prior)
+    }
+    note(r,'客户端标题已忽略，不计入任务答复')
+   }else{
+    const calls=output.filter(clientTool);
+    const summary=text&&!calls.length&&output.some(it=>it.type==='message'&&it.phase!=='commentary')
+     ?(publicText?publicAnswer(text,sensitiveKey,publicOnly):clean(publicAnswer(text,sensitiveKey))).slice(0,32000):undefined;
+    // No network retry is possible beyond this point, including on hook/storage errors.
+    const seen=delivered.get(record)??new Set<string>();
+    delivered.set(record,seen);
+    for(const item of v.input)if(typeof item?.call_id==='string')seen.add(item.call_id);
+    current();
+    reserveCalls(seen,output);
+    const usage=response.usage;
+    const size=usage?.total_tokens??(usage?.input_tokens+usage?.output_tokens);
+    if(Number.isSafeInteger(size)&&size>0)(r.context??={}).tokens=size;
+    await hooks.committed?.(v.input,output,result.permits??[]);
+    active.throwIfAborted();current();
+    m.tools+=calls.length+output.filter(it=>it.type==='web_search_call').length;
+    r.summary=summary;r.partial_text=undefined;
+    note(r,'已校验第 '+m.turns+' 轮响应 · 工具请求 '+calls.length)
+   }
+   active.throwIfAborted();
+   current();
+   stats.success++;stats.ms=clock.now()-started;
+   if(stats.cooldown<=clock.now())stats.cooldown=0;
+   if(emit)emit(frames);
+   return {code:200,data:emit?'':Buffer.from(frames).toString('base64')}
+  }catch(e){
+   if(e instanceof Failure){
+    const limit=e.limit();
+    if(e.forbidden&&saved)r.partial_text=saved;
+    note(r,e.message+' · 已尝试 '+attempts+' 次');
+    if(e.category==='config'&&(e.status===404||e.status===405))
+     fail(e.message+'。请核对 API 基础地址，交互任务需要 /v1/responses 流式接口');
+    // The terminal can replay a StreamInterrupted on a manual retry marker.
+    // Preserve the quota checkpoint path, but never offer replay when prohibited.
+    if(e.forbidden&&limit?.kind!=='quota')throw e;
+    if(e.transient)throw new StreamInterrupted(e.message+' · 已暂停',saved,
+     !auxiliary&&!compact&&!saved&&!v.previous_response_id&&!v.conversation&&
+     (e.category==='network'||[408,429,500,502,503,504].includes(e.status)));
+    throw limit??e
+   }
+   throw e
+  }finally{
+   clearInterval(ping);
+   if(r.retry){r.retry=undefined;note(r,'已停止等待')}
+  }
+ }
+}

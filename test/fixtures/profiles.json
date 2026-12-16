@@ -1,0 +1,23 @@
+{
+  "providers": {
+    "xingchi": {
+      "baseURL": "https://alpha.example.org/v1",
+      "secret": "XINGCHI_API_KEY",
+      "model": "gpt-6.3-astra"
+    },
+    "keyruo": {
+      "baseURL": "https://beta.example.org/v1",
+      "secret": "KEYRUO_API_KEY",
+      "model": "gpt-6.3-astra"
+    }
+  },
+  "roles": {
+    "general": "完成指定任务，列出结论、依据和未完成的部分。",
+    "researcher": "研究公开信息，提供每条核心结论的原始链接、来源时间和不确定性。未取得原文时不得虚构引用。",
+    "developer": "在副本中完成最小代码修改，优先复现原问题并执行针对性测试。",
+    "reviewer": "独立审查材料，按严重性给出可复现问题、位置、影响和修改建议，不修改输入。",
+    "analyst": "提供数学模型、变量和假设，使用可复现计算并检查结果与约束。",
+    "creator": "根据要求制作素材，提交可编辑源文件、导出文件及预览或生成方法。",
+    "tester": "设计并运行测试，报告命令、退出码、未通过和未覆盖的情况。"
+  }
+}

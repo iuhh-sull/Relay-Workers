@@ -1,0 +1,175 @@
+import {testTemp} from '../temp.mjs'
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {build} from 'esbuild'
+import {mkdtempSync,rmSync,readFileSync,copyFileSync} from 'node:fs'
+import path from 'node:path'
+import {pathToFileURL} from 'node:url'
+import {randomUUID} from 'node:crypto'
+
+const folder=testTemp('box-contract-')
+test.after(()=>rmSync(folder,{recursive:true,force:true}))
+const out=path.join(folder,'adapter.mjs')
+copyFileSync('test/fixtures/profiles.json',path.join(folder,'profiles.json'))
+const script=`import json,sys
+first=None
+for line in sys.stdin:
+ q=json.loads(line)
+ key=q['rpc_id']
+ if q['op']=='list':
+  print('unrelated banner',flush=True)
+  print(json.dumps(dict(rpc_id='old-message',files=[])),flush=True)
+  print(json.dumps(dict(rpc_id=key,ok=True)),flush=True)
+ elif q['op']=='put':
+  print(json.dumps(dict(rpc_id=key,error='missing_write_permission')),flush=True)
+ elif q['op']=='get':
+  continue
+ elif q['op']=='oom':
+  print('Finished with res',end='',file=sys.stderr,flush=True)
+  print('ult: oom-kill.',file=sys.stderr,flush=True)
+  break
+ elif q['op']=='poll':
+  if first is None:
+   first=q
+   continue
+  print(json.dumps(dict(rpc_id=key,identical=q==first)),flush=True)
+`
+await build({platform:'node',format:'esm',bundle:true,packages:'external',outfile:out,
+ stdin:{resolveDir:process.cwd(),contents:['providers/box-adapter','permissions/denial','box','config/windows','config/location','application/environment']
+   .map(p=>"export * from './src/"+p+".ts'").join('\n')},plugins:[{name:'local-stdio',setup(b){
+  b.onLoad({filter:/\/src\/box\.ts$/},({path:file})=>{
+   const code=readFileSync(file,'utf8')
+   const a=code.indexOf('  if(!process.env.SystemRoot'),z=code.indexOf("  this.child.on('error'",a)
+   assert.ok(a>0&&z>a)
+   const local="this.child=spawn('/usr/bin/python3',['-I','-B','-c',"+JSON.stringify(script)+"],{stdio:'pipe'});\n"
+   return {contents:(code.slice(0,a)+local+code.slice(z)).replace("120000:q.op==='poll'?5000","175:q.op==='poll'?175")
+      .replace(/  const stop=spawn\(this.exe,.*\n/,'\n'),loader:'ts'}
+  })
+ }}]})
+const {adaptCall,deniedOperation,Box,powerShell,wslArgs,wslPath,localPath,parseWslCheck,environmentReport}=await import(pathToFileURL(out))
+const choice={read_file:true,list_files:true,write_file:true,run:'allow',web_search:false}
+const live={version:7,available:choice,choice,declared:['list_files','read_file','write_file','run'],
+ connected:true,installed:true,ready:true,structured:false}
+const tools=[{name:'functions',type:'namespace',tools:[{name:'exec',type:'custom'}]}]
+const item={id:'fc_'+randomUUID(),call_id:'call_'+randomUUID(),type:'function_call',name:'read_file',namespace:'box',
+ status:'completed',arguments:JSON.stringify({path:'sample.md'})}
+
+test('适配仅接受精确别名，直接声明、扁平、命名空间、原生 MCP、静态调用复用同一授权摘要',()=>{
+ const read=[item,{...item,namespace:'mcp__box'},{...item,namespace:undefined,name:'mcp__box__read_file'},
+  {...item,type:'mcp_call',server_label:'box',namespace:undefined},
+  {...item,type:'custom_tool_call',name:'exec',namespace:'functions',input:"text(await tools.mcp__box__read_file({path:'./sample.md'}))"}]
+ const expected=adaptCall(item,tools,live)
+ for(const v of read){
+  const hit=adaptCall(v,tools,live)
+  assert.deepEqual(hit,expected)
+  assert.equal(hit.item.call_id,v.call_id)
+  assert.equal(hit.permits[0].version,7)
+ }
+ const direct=adaptCall(item,[{type:'function',name:'mcp__box__read_file'}],live)
+ assert.equal(direct.item.name,'mcp__box__read_file')
+ assert.deepEqual(direct.permits,expected.permits)
+})
+test('拒绝时只留阶段、原因和已知名称或短编号，不回显未知输入和正文',()=>{
+ const bad='sensitive_marker'
+ const cases=[
+  [{...item,name:bad,namespace:'elsewhere'},'identity'],
+  [{...item,namespace:undefined},'undeclared'],
+  [item,'undeclared',{},[]],[item,'undeclared',{declared:[]}],
+  [{...item,type:'mcp_call',server_label:'box',namespace:undefined,output:'already returned'},'uncertain'],
+  [{...item,arguments:JSON.stringify({path:'../'+bad})},'path'],
+  [{...item,type:'custom_tool_call',namespace:'functions',name:'exec',input:'text(await tools.mcp__box__read_file({path:'+bad+'()}))'},'format'],
+  [item,'offline',{connected:false}],[item,'not_installed',{installed:false}],
+  [item,'mode',{available:{...choice,read_file:false}}],[item,'disabled',{choice:{...choice,read_file:false}}]
+ ]
+ for(const [v,reason,overrides,declared=tools] of cases){
+  assert.throws(()=>adaptCall(v,declared,{...live,...overrides}),e=>{
+   const info=deniedOperation({},e,choice,live.version)
+   assert.equal(info.reason,reason)
+   assert.equal(info.executed,reason==='uncertain'?null:false)
+   assert.equal(info.policy_version,7)
+   assert.ok(info.stage)
+   assert.doesNotMatch(JSON.stringify(info),/sensitive_marker|already returned|sample\.md/)
+   return true
+  })
+ }
+})
+test('独立桥接进程忽略杂音、旧回执和单项超时，按原编号重试轮询',async t=>{
+ const box=new Box()
+ t.after(()=>box.close())
+ assert.equal((await box.ask({op:'list'})).ok,true)
+ await assert.rejects(box.ask({op:'put'}),{code:'missing_write_permission'})
+ await assert.rejects(box.ask({op:'get'}),{code:'rpc_timeout'})
+ assert.equal((await box.ask({op:'poll',keys:'YQ==',decisions:[{execution_id:'a',allow:false}]})).identical,true)
+ assert.equal((await box.ask({op:'list'})).ok,true)
+})
+test('PowerShell 搜索路径、回退以及 WSL 发行版选项',()=>{
+ assert.equal(powerShell({PATH:';.;D:\\Tools;C:\\Other'},()=>true),'D:\\Tools\\pwsh.exe')
+ assert.match(powerShell({PATH:'.'},p=>p.endsWith('powershell.exe')),/WindowsPowerShell/)
+ assert.deepEqual(wslArgs({RELAY_WSL_DISTRO:' Ubuntu Dev '}),['-d','Ubuntu Dev'])
+ assert.deepEqual(wslArgs({}),[])
+ assert.throws(()=>wslArgs({RELAY_WSL_DISTRO:'-invalid'}))
+})
+
+test('本机自检分别说明发行版、组件、镜像和隔离启动失败，不回传原文',()=>{
+ assert.equal(parseWslCheck('unavailable').distro_error,'distro_unavailable')
+ const partial=parseWslCheck('relay-check\r\nbwrap\r\nuser_service\r\nother-output')
+ assert.deepEqual(partial,{stage:'wsl_components',distro_error:'user_service',missing_tools:['bwrap']})
+ assert.equal(parseWslCheck('relay-check\nimage_missing').stage,'image')
+ assert.deepEqual(parseWslCheck('relay-check\nrestricted_userns\nimage_missing'),{stage:'bwrap',distro_error:'restricted_userns',missing_tools:[]})
+ assert.equal(parseWslCheck('relay-check\nbwrap_probe').stage,'bwrap')
+ assert.equal(parseWslCheck('relay-check\n').distro_error,undefined)
+ const report=environmentReport({ok:false,clean:true,loopback_only:true,available:['codex','codex-code-mode-host','python3'],
+  control_check:true,command_isolation:false,stage:'isolation',landlock_abi:2},'win32',false)
+ assert.ok(report.sandbox&&report.cli&&report.terminal)
+ assert.equal(report.execution,false)
+ assert.equal(report.reason,'execution')
+ assert.equal(report.landlock_abi,2)
+})
+
+test('WSL 采用所选发行版实际返回的挂载路径，保存路径拒绝相对、网络、保留设备与额外数据流',()=>{
+ const host='D:\\安装 目录\\sandbox\\launch.sh'
+ const env={SystemRoot:'C:\\Windows',RELAY_WSL_DISTRO:'Ubuntu Dev'}
+ const linux='/drives/custom/安装 目录/sandbox/launch.sh'
+ assert.equal(wslPath(host,env,(program,args)=>{
+  assert.deepEqual(args,['-d','Ubuntu Dev','--exec','wslpath','-u',host])
+  assert.equal(program,'C:\\Windows\\System32\\wsl.exe')
+  return linux+'\r\n'
+ }),linux)
+ for(const result of ['','garbage\n','/first\n/second','/path\x00end'])
+  assert.throws(()=>wslPath(host,env,()=>result),/无法定位/)
+ assert.ok(localPath('D:\\任务 数据','win32'))
+ for(const value of ['.','D:task','\\\\host\\share','C:\\foo\\..\\a','C:\\nul.txt','D:\\dir:a','C:\\foo.'])
+  assert.equal(localPath(value,'win32'),false,value)
+})
+
+test('代码模式可展开本地常量、模板路径、数组遍历与成组只读请求，逐条核验实参',()=>{
+ const convert=input=>adaptCall({...item,type:'custom_tool_call',name:'exec',namespace:'functions',input},tools,live)
+ const read=path=>adaptCall({...item,arguments:JSON.stringify({path})},tools,live)
+ const result=convert("const dir='src/', files=['a.py','b.py']; for (const name of files) {const path=dir+name; text(await tools.mcp__box__read_file({path}));}")
+ assert.deepEqual(result.permits,[...read('src/a.py').permits,...read('src/b.py').permits])
+ assert.equal(result.item.input,['src/a.py','src/b.py'].map(p=>read(p).item.input).join(';\n'))
+ assert.deepEqual(convert("const stem='sample'; const args={path:`\${stem}.md`}; const a=await tools.mcp__box__read_file(args); text(a)").permits,read('sample.md').permits)
+ const group=convert("const rows=await Promise.all([tools.mcp__box__read_file({path:'src/a.py'}),tools.mcp__box__read_file({path:'src/b.py'})]);text(rows)")
+ assert.deepEqual(group.permits,result.permits)
+ for(const input of [
+   "for(const path of ['ok','../private'])text(await tools.mcp__box__read_file({path}))",
+   "const x=await tools.mcp__box__read_file({path:'a'}); await tools.mcp__box__write_file({path:'b',text:x})",
+   "const paths=unknown();for(const path of paths)await tools.mcp__box__read_file({path})",
+   "text(await Promise.all([tools.mcp__box__run({command:'true'})]))",
+   "const key='a'; text(await tools.mcp__box__read_file({path:key.toUpperCase()}))",
+   "const tools={}; await tools.mcp__box__list_files({})",
+   "for (let n=0;n<2;n++)await tools.mcp__box__list_files({})",
+   "const path='a'; text(await tools.mcp__box__read_file({path:input.path}))",
+   "for(const path of ['x'])for(const file of ['y'])text(await tools.mcp__box__read_file({path}))",
+   "const a='test';"+Array.from({length:23},(_,i)=>'const v'+i+'='+(i?'v'+(i-1)+'+v'+(i-1):'a+a')+';').join('')+
+      "text(await tools.mcp__box__write_file({path:'x',text:v22}))"
+ ])assert.throws(()=>convert(input),error=>['format','path'].includes(error.reason))
+})
+
+test('systemd 的内存终止结果明确显示 OOM，后续访问保留原原因',async t=>{
+ const box=new Box()
+ t.after(()=>box.close())
+ for(const op of ['oom','list']){
+  await assert.rejects(box.ask({op}),e=>e.code==='sandbox_oom'&&e.message.includes('内存不足'))
+ }
+})

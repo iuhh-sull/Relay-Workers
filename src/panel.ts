@@ -1,0 +1,245 @@
+import {migrationActive,storageAction} from './application/storage.js';
+import {refreshLocation} from './config/paths.js';
+import {requirePrerequisites} from './orchestration/dependencies.js';
+import {requireActive} from './permissions/active.js';
+import {readUpload} from './application/upload.js';
+import {submitDesk} from './application/submissions.js';
+import {syncRegisteredSites} from './config/registered.js';
+import {requestStop} from './orchestration/control.js';
+import {terminalSocket,terminalSize,terminalInput} from './terminal/socket.js';
+import {createServer} from 'node:http';
+import {randomBytes,randomUUID} from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {spawn} from 'node:child_process';
+import {attend,resumeAttend,rebuildAttend} from './attend.js';
+import {approveRebuild} from './application/rebuild.js';
+import {recoveryArchive,recoveryFile} from './application/recovery-files.js';
+import {root,state,fail,reason} from './policy.js';
+import {read,persist,UUID,messages,cancelled,recoverOrphans,flushOutbox,previewChanges} from './state.js';
+import {safeEnv} from './gateway.js';
+import {listJobs,describe,deskAction,changedJobs} from './application/workbench.js';
+import {startMonitoring} from './diagnostics/monitor.js';
+import {DeskSession} from './application/delivery.js';
+import {messageReceipt,prepareDraft} from './sessions/queue.js';
+import {confirmEffort} from './runtime/effort.js';
+import {serverFile} from './core/variant.js';
+import {exportedArchive,exportedArtifact,exportedPatch} from './artifacts/review.js';
+const address=path.join(state,'desk.json');
+const sessions=new Map<string,DeskSession>();
+const delay=(ms:number)=>new Promise(r=>setTimeout(r,ms));
+const protocol=27;
+const archive=(pid:number)=>path.join(state,'desk-'+pid+'.json');
+function discover(file=address){
+ try{
+  const v=JSON.parse(fs.readFileSync(file,'utf8'));
+  if(!Number.isInteger(v.port)||!Number.isInteger(v.pid)||v.port<1024||v.port>65535||!UUID.test(v.instance))return;
+  process.kill(v.pid,0);return v
+ }catch{return}
+}
+function owner(r:ReturnType<typeof read>){
+ if(!r.pid||!Number.isSafeInteger(r.pid)||!['running','answered','interrupted'].includes(r.status))return;
+ const d=discover();
+ if(d?.pid===r.pid)return d;
+ const saved=discover(archive(r.pid));
+ return saved?.pid===r.pid?saved:undefined
+}
+const urlFor=(d:{port:number,instance:string},id?:string)=>'http://127.0.0.1:'+d.port+'/w/'+d.instance+'/'+(id?'#'+id:'');
+const current=()=>{const d=discover();return d?.protocol===protocol?d:undefined};
+let launching:Promise<void>|undefined;
+export async function panel(id?:string){
+ fs.mkdirSync(state,{recursive:true,mode:0o700});
+ if(id){const d=owner(read(id));if(d)return urlFor(d,id)}
+ if(!current()){
+  if(!launching)launching=(async()=>{
+   const c=spawn(process.execPath,[path.join(root,serverFile),'desk'],{cwd:state,
+    env:{...safeEnv(),LOCALAPPDATA:path.dirname(state)},stdio:'ignore',windowsHide:true,detached:true});
+   c.on('error',()=>{});c.unref();
+   for(let n=0;n<60&&!current();n++)await delay(100)
+  })().finally(()=>{launching=undefined});
+  await launching;
+ }
+ const d=current();if(!d)fail('工作台启动失败，可用 manage.ps1 Resume 打开本机终端');
+ return urlFor(d,id)
+}
+export function stopPanel(){/* Independent panel lifetime. */}
+export async function serveDesk(){
+ if(current())return;
+ fs.mkdirSync(state,{recursive:true});
+ const lock=path.join(state,'desk-start.lock');
+ try{fs.writeFileSync(lock,String(process.pid),{flag:'wx'})}catch{
+  if(Date.now()-fs.statSync(lock).mtimeMs<20000)return;
+  fs.unlinkSync(lock);fs.writeFileSync(lock,String(process.pid),{flag:'wx'})
+ }
+ const instance=randomUUID(),base='/w/'+instance+'/',cookie=randomBytes(24).toString('hex');
+ let origin='',last=Date.now();
+ const staticFiles:Record<string,string>={'index.html':'text/html','style.css':'text/css','terminal.css':'text/css','terminal.js':'text/javascript','fit.js':'text/javascript','app.js':'text/javascript'};
+ syncRegisteredSites();
+ recoverOrphans();
+ try{flushOutbox()}catch{process.emitWarning('兼容文件待重试')}
+ const server=createServer(async(req,res)=>{
+  res.setHeader('Cache-Control','no-store');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Content-Type-Options','nosniff');
+  res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; connect-src 'self' "+origin.replace('http://','ws://')+"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");
+  const reply=(data:unknown,code=200)=>{res.writeHead(code,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(data))};
+  try{
+   const url=req.url||'';
+   if('http://'+req.headers.host===origin.replace('127.0.0.1','localhost')&&url.startsWith(base))
+    return reply({error:'请用启动器返回的 127.0.0.1 地址打开工作台'},404);
+   if('http://'+req.headers.host!==origin||!url.startsWith(base))return reply({},404);
+   const endpoint=url.slice(base.length)||'index.html';
+   if(req.method==='GET'&&Object.hasOwn(staticFiles,endpoint)){
+    if(endpoint==='index.html')res.setHeader('Set-Cookie','rw='+cookie+'; Path='+base+'; SameSite=Strict; HttpOnly');
+    res.writeHead(200,{'Content-Type':staticFiles[endpoint]+'; charset=utf-8'});
+    return res.end(fs.readFileSync(path.join(root,'panel',endpoint)))
+   }
+   if(req.method==='GET'&&endpoint==='updates'&&req.headers.cookie?.split('; ').includes('rw='+cookie)&&(!req.headers.origin||req.headers.origin===origin)){
+    if(migrationActive())return reply({error:'正在迁移，请稍候'},503);
+    refreshLocation();
+    let cursor=changedJobs().cursor;
+    const previews=new Map<string,string>();
+    res.writeHead(200,{'Content-Type':'text/event-stream','X-Accel-Buffering':'no'});
+    res.write('retry: 1500\n\n');
+    let tick=0;
+    const pulse=setInterval(()=>{
+     if(res.writableNeedDrain||migrationActive())return;
+     try{
+      const page=changedJobs(cursor);
+      for(const job of [...page.jobs,...previewChanges(previews)])res.write('data: '+JSON.stringify(job)+'\n\n');
+      cursor=page.cursor;
+      if(++tick%60===0){res.write(': live\n\n');last=Date.now()}
+     }catch{res.end()}
+    },250);
+    res.once('close',()=>clearInterval(pulse));
+    return;
+   }
+   if(req.method!=='POST'||req.headers.origin!==origin||!req.headers.cookie?.split('; ').includes('rw='+cookie))return reply({},403);
+   const binary=endpoint==='new'&&req.headers['content-type']==='application/octet-stream';
+   if(!binary&&req.headers['content-type']!=='application/json')return reply({},403);
+   const upload=binary?await readUpload(req):undefined;
+   let q;
+   if(upload)q=upload.input;
+   else{
+    const chunks:Buffer[]=[];let length=0;
+    for await(const b of req){if((length+=b.length)>(endpoint==='new'?12*1024*1024:262144))fail('输入过长');chunks.push(b)}
+    q=JSON.parse(Buffer.concat(chunks).toString());
+   }
+   last=Date.now();
+   if(migrationActive())fail('正在迁移，请等待完成');
+   if(endpoint==='storage')return reply(await storageAction(q,!!sessions.size));
+   refreshLocation();
+   const id=q.id;
+   if(['list','action','new','confirm','detail','rebuild'].includes(endpoint))syncRegisteredSites();
+   if(endpoint==='list')return reply(listJobs(q.offset,q.limit));
+   if(endpoint==='action')return reply(await deskAction(q));
+   if(endpoint==='shutdown'){
+    if(sessions.size)fail('仍有工作台托管的终端，请先正常结束并回收成果');
+    res.once('finish',()=>{server.close();server.closeAllConnections()});return reply({ok:true})
+   }
+   if(endpoint==='new')return reply(submitDesk(q,upload?.content));
+   if(endpoint==='rebuild'){
+    const {receipt,launch}=approveRebuild(q);
+    if(launch){
+     const view=new DeskSession(receipt.id,launch.r.revision);
+     sessions.set(receipt.id,view);
+     void rebuildAttend(launch.r,view,launch).finally(()=>{
+      sessions.delete(receipt.id);closeView(view);
+      try{view.finish('uncertain')}finally{launch.release()}
+     }).catch(()=>process.emitWarning('同站恢复异常，请核对任务和检查点'));
+    }
+    return reply(receipt);
+   }
+   const r=read(id);const s=sessions.get(id);
+   if(endpoint==='detail')return reply(describe(id,!!s));
+   if(['artifact','changes-patch','recovery-file','changes-zip','recovery-zip'].includes(endpoint)){
+    const file=endpoint==='changes-patch'?exportedPatch(r,q):endpoint==='artifact'?exportedArtifact(r,q):endpoint==='recovery-file'?recoveryFile(q):
+     endpoint==='changes-zip'?exportedArchive(r,q):recoveryArchive(q);
+    const {name,data}=file;
+    if('hash' in file){
+     res.setHeader('X-Relay-SHA256',file.hash);
+     res.setHeader('X-Relay-Source',file.source);
+    }
+    res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':data.length,
+     'Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(name).replaceAll("'","%27")});
+    return res.end(data);
+   }
+   if(endpoint==='effort'){
+    if(s)return reply(s.chooseEffort(q));
+    if(!UUID.test(q.operation_id)||r.status!=='awaiting_confirmation'||q.expected_version!==r.event)
+     fail('请核对待确认任务的最新版本');
+    const proof=confirmEffort(r,{effort:q.effort,revision:q.revision,generation:r.generation??0,operation:q.operation_id},undefined);
+    persist(r,q.expected_version,[{kind:'approval',data:proof}]);
+    return reply({ok:true,effort:r.job.effort,revision:r.revision});
+   }
+   if(endpoint==='confirm'){
+    if(s||r.status!=='awaiting_confirmation'||(q.expected_version!==undefined&&q.expected_version!==r.event)||!q.revision||q.revision!==r.revision||cancelled(id))fail('请重新核对任务');
+    requireActive(r);
+    requirePrerequisites(r);
+    const view=new DeskSession(id,r.revision);
+    sessions.set(id,view);
+    void attend(id,view).catch(e=>{
+     const a=read(id);
+     if(a.status==='awaiting_confirmation'&&a.revision===view.revision){a.error=reason(e);persist(a,a.event)}
+    }).finally(()=>{sessions.delete(id);closeView(view);view.finish('uncertain')}).catch(()=>process.emitWarning('终端状态需要核对'));
+    return reply({ok:true})
+   }
+   if(endpoint==='control'){
+    if(!s)fail('终端未连接');
+    try{return reply(s.lease.control(q))}catch{fail('控制权已过期或终端已由其他页面接管')}
+   }
+   if(endpoint==='screen'){
+    if(!s)return reply({live:false});
+    if(q.rows!==undefined||q.cols!==undefined){
+     terminalSize(s,q);
+    }
+    return reply({live:true,...s.screen.since(q.after??0)})
+   }
+   if(endpoint==='keys'){
+    terminalInput(s,q);return reply({ok:true})
+   }
+   if(endpoint==='draft'){
+    if(!s){
+     q.operation_id??=randomUUID();
+     const receipt=()=>({ok:true,...messageReceipt(id,q.operation_id,q)});
+     const previous=receipt();
+     if(previous.state!=='unknown')return reply(previous);
+     if(r.pid)fail('待本人在原终端确认，请复制队首消息到该终端发送。未代发按键。');
+     const head=messages(id)[0];
+     if(r.pid||!r.context?.restorable||r.status!=='answered'||!head||head.id!==q.messageId||head.message!==q.text||head.delivery_id)
+      fail('请先核对休眠任务和队首消息');
+     requireActive(r);
+     const attempt=prepareDraft(id,{...q,expected_version:q.expected_version??r.event});
+     if(!attempt.fresh)return reply(receipt());
+     const view=new DeskSession(id,r.revision);
+     sessions.set(id,view);
+     void resumeAttend(id,view,head.id,attempt.delivery_id).catch(e=>{
+      const a=read(id);
+      if(!a.pid&&a.status==='answered'&&a.revision===view.revision){a.error=reason(e);persist(a,a.event)}
+     }).finally(()=>{sessions.delete(id);closeView(view);view.finish('uncertain')}).catch(()=>process.emitWarning('恢复状态待核对'));
+     return reply(receipt());
+    }
+    return reply(s.deliver(q));
+   }
+   if(q.revision!==undefined&&q.revision!==r.revision)fail('任务版本已变化');
+   if(endpoint==='close'||endpoint==='cancel'){
+    const result=requestStop(id,endpoint==='cancel'?'cancel':'finish',q.expected_version??r.event);
+    return reply({ok:true,...result})
+   }
+   return reply({},400)
+  }catch(e){reply({error:reason(e)},400)}
+ });
+ const closeView=terminalSocket(server,base,cookie,()=>origin,sessions,()=>!migrationActive(),()=>{last=Date.now()});
+ server.on('close',()=>{if(discover()?.instance===instance)fs.unlinkSync(address)});
+ server.listen(0,'127.0.0.1',()=>{
+  const a=server.address();if(!a||typeof a==='string')fail('本机工作台启动失败');
+  origin='http://127.0.0.1:'+a.port;
+  // Upgrade without terminating interactive sessions still owned by the old process.
+  const older=discover();
+  if(older?.protocol===protocol){fs.unlinkSync(lock);server.close();return}
+  if(older)fs.writeFileSync(archive(older.pid),JSON.stringify(older));
+  server.once('close',startMonitoring());
+  const tmp=address+'.'+instance+'.tmp';
+  fs.writeFileSync(tmp,JSON.stringify({instance,pid:process.pid,port:a.port,protocol,entry:path.join(root,serverFile)}));
+  fs.renameSync(tmp,address);fs.unlinkSync(lock);
+ });
+ const idle=setInterval(()=>{if(!sessions.size&&Date.now()-last>3600000)server.close()},60000);idle.unref();
+}

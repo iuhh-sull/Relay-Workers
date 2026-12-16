@@ -1,0 +1,186 @@
+import {createHash} from 'node:crypto';
+import {CapabilityDenied,type Reason} from '../permissions/denial.js';
+import {codeModeCalls} from '../permissions/code-mode.js';
+import {activeNames,isBox,type BoxName,type LiveTools} from '../permissions/toolset.js';
+import {safeName} from '../permissions/material.js';
+import {publicSearchArguments} from '../privacy.js';
+import {fail} from '../core/errors.js';
+
+export type Permit={name:BoxName,digest:string,version:number};
+export type Adapted={item:any,permits:Permit[]};
+const functions={type:'custom',namespace:'functions',name:'exec'};
+const own=(o:unknown,k:string)=>o!=null&&Object.hasOwn(o,k);
+export function declared(item:any,tools?:any[]){
+ const matches=(tool:any)=>tool?.name===item.name&&tool.type===(item.type==='function_call'?'function':'custom');
+ return Array.isArray(tools)&&tools.some(t=>matches(t)&&(t.namespace??null)===(item.namespace??null)||
+  item.namespace!=null&&t?.type==='namespace'&&t.name===item.namespace&&Array.isArray(t.tools)&&t.tools.some(matches))
+}
+export const codeMode=(tools:any[])=>declared(functions,tools);
+const prefixed=(name:string)=>/^mcp__box__(list_files|read_file|write_file|edit_file|run)$/.exec(name)?.[1];
+function identity(it:any,tools:any[]):BoxName|undefined{
+ if(it.type==='mcp_call')return it.server_label==='box'&&it.namespace==null&&isBox(it.name)?it.name:undefined;
+ if(it.type!=='function_call')return;
+ if(it.namespace==='box'||it.namespace==='mcp__box')return isBox(it.name)?it.name:undefined;
+ if(it.namespace!=null)return;
+ const key=prefixed(it.name);
+ if(isBox(key))return key;
+ // Bare names belong to the root tool domain only if explicitly declared there.
+ if(isBox(it.name)&&declared(it,tools))return it.name;
+}
+function canonical(name:BoxName,args:any,live:LiveTools,kind:string){
+ const reject=(r:Reason):never=>{throw new CapabilityDenied(name,r,r==='path'||r==='format'?'arguments':
+  r==='undeclared'?'declaration':r==='offline'||r==='not_installed'?'executor':'policy',name,kind)};
+ if(!activeNames(live.choice).includes(name))reject('disabled');
+ if(!live.installed)reject('not_installed');
+ if(!live.connected)reject('offline');
+ if(!live.ready||!live.declared.includes(name))reject('undeclared');
+ if(!activeNames(live.available).includes(name))reject('mode');
+ if(!args||typeof args!=='object'||Array.isArray(args))reject('format');
+ const exact=(...keys:string[])=>Object.keys(args).length===keys.length&&keys.every(k=>own(args,k));
+ const only=(...keys:string[])=>Object.keys(args).every(k=>keys.includes(k));
+ const local=(value:unknown,dir=false):string=>{
+  if(typeof value!=='string')return reject('format');
+  if(dir&&['.','/work','./','/work/'].includes(value))return '';
+  const relative=value.replace(/^\/work\//,'').replace(/^(?:\.\/)+/,'');
+  try{return safeName(dir?relative.replace(/\/$/,''):relative)}catch{return reject('path')}
+ };
+ if(name==='list_files'){
+  if(!only('path'))reject('format');
+  const path=own(args,'path')?local(args.path,true):'';
+  return path?{path}:{};
+ }
+ if(name==='run'){
+  const key=live.structured?'argv':'command';
+  const seconds=own(args,'seconds')?args.seconds:own(args,'timeout')?args.timeout:0;
+  if(!only(key,'seconds','timeout','cwd')||own(args,'seconds')&&own(args,'timeout')||
+     !Number.isInteger(seconds)||seconds<0||seconds>604800)reject('format');
+  const cwd=own(args,'cwd')?local(args.cwd,true):'';
+  const options=cwd?{seconds,cwd}:{seconds};
+  if(live.structured){
+   const a=args.argv;
+   if(!Array.isArray(a)||!a.length||a.length>256||!a.every(x=>typeof x==='string'&&!x.includes('\0'))||
+      !a[0].trim()||a.reduce((n,s)=>n+Buffer.byteLength(s)+1,0)>32768)reject('format');
+   return {argv:a,...options};
+  }
+  if(typeof args.command!=='string'||!args.command.trim()||args.command.includes('\0'))reject('format');
+  return {command:args.command,...options};
+ }
+ const path=local(args.path);
+ if(name==='read_file'){
+  if(!only('path','start_line','end_line','start_column'))reject('format');
+  for(const key of ['start_line','end_line','start_column'])if(own(args,key)&&
+    (!Number.isSafeInteger(args[key])||args[key]<1||args[key]>33554433))reject('format');
+  if(args.start_line>args.end_line)reject('format');
+  return {...args,path};
+ }
+ if(name==='edit_file'){
+  if(!exact('path','old_text','new_text')||typeof args.old_text!=='string'||!args.old_text||
+     typeof args.new_text!=='string')reject('format');
+  return {path,old_text:args.old_text,new_text:args.new_text};
+ }
+ if(exact('path','text')&&typeof args.text==='string')return {path,text:args.text};
+ if(exact('path','content')&&typeof args.content==='string')return {path,text:args.content};
+ return reject('format');
+}
+function parseArgs(item:any){
+ if(typeof item.arguments==='object'&&item.arguments!==null)return item.arguments;
+ try{return JSON.parse(item.arguments)}catch{throw new CapabilityDenied('format','format','arguments',item.name,item.type)}
+}
+function permit(name:BoxName,args:object,version:number):Permit{
+ // All accepted values are flat JSON objects containing scalar values or an argv array.
+ const wire=JSON.stringify(args,Object.keys(args).sort());
+ return {name,digest:createHash('sha256').update(wire).digest('hex'),version};
+}
+function localCall(item:any,input:string){
+ return {id:item.id,type:'custom_tool_call',status:item.status,namespace:'functions',name:'exec',call_id:item.call_id,input};
+}
+function generated(name:string,args:object){
+ return 'text(await tools.'+name+'('+JSON.stringify(args)+'))';
+}
+export function adaptCall(item:any,tools:any[],live:LiveTools):Adapted{
+ const kind=item.type;
+ const reject=(reason:Reason):never=>{throw new CapabilityDenied('unavailable',reason,
+    reason==='undeclared'?'declaration':'mapping',item.namespace?item.namespace+'.'+item.name:item.name,kind)};
+ const canExec=codeMode(tools);
+ if(kind==='custom_tool_call'&&((item.name==='exec'&&item.namespace==='functions')||
+    (item.namespace==null&&item.name==='functions.exec'))){
+  if(!canExec)reject('undeclared');
+  const permits:Permit[]=[];
+  try{
+   const input=codeModeCalls(item.input).map(({name,args})=>{
+    if(name==='web__run'){
+     if(!live.available.web_search)throw new CapabilityDenied('web_search','disabled','policy','web_search',kind);
+     if(!publicSearchArguments(args))throw new CapabilityDenied('private_search','private_search','arguments','web_search',kind);
+     return generated('web__run',args);
+    }
+    const key=prefixed(name);
+    if(!isBox(key))throw new CapabilityDenied('unavailable','identity','mapping',name,kind);
+    const a=canonical(key,args,live,kind);
+    permits.push(permit(key,a,live.version));
+    return generated('mcp__box__'+key,a);
+   }).join(';\n');
+   return {item:localCall(item,input),permits};
+  }catch(e){
+   if(e instanceof CapabilityDenied){
+    if(e.missing==='format')e.tool='functions.exec';
+    e.kind(kind);
+   }
+   throw e;
+  }
+ }
+ if(kind==='mcp_call'&&(item.output!=null||item.error!=null||item.approval_request_id!=null))reject('uncertain');
+ // Native MCP requests may carry only the item ID. Preserve it unchanged
+ // as the CLI correlation ID. Never invent one for an unidentifiable call.
+ if(kind==='mcp_call'&&item.call_id==null){
+  if(typeof item.id!=='string'||!item.id)reject('format');
+  item={...item,call_id:item.id};
+ }
+ const name=identity(item,tools);
+ if(!name){
+  if(kind==='function_call'&&declared(item,tools)&&
+     (item.namespace==='web'&&item.name==='run'||item.namespace==null&&['web__run','web_search','web_search_preview'].includes(item.name)))
+   return {item,permits:[]};
+  return reject(item.namespace!=null||kind==='mcp_call'||declared(item,tools)?'identity':'undeclared');
+ }
+ const fn={type:'function_call',name,namespace:'mcp__box'};
+ const target=[fn,{...fn,namespace:'box'},{type:'function_call',name:'mcp__box__'+name},
+  ...(item.namespace==null&&item.name===name?[{type:'function_call',name}]:[])].find(c=>declared(c,tools));
+ if(!target&&!canExec)reject('undeclared');
+ const args=canonical(name,parseArgs(item),live,kind);
+ const mapped=target?{id:item.id,status:item.status,call_id:item.call_id,...target,arguments:JSON.stringify(args)}:
+  localCall(item,generated('mcp__box__'+name,args));
+ return {item:mapped,permits:[permit(name,args,live.version)]};
+}
+
+// Work from the fully validated stream. Never forward original code, argument
+// fragments or server-specific aliases alongside a translated completion.
+export function adaptedFrames(wire:string,response:any,changes:Map<any,any>){
+ if(!changes.size)return wire;
+ const indices=new Map<number,any>(),byId=new Map<string,any>(),byCall=new Map<string,any>();
+ for(const [index,it] of response.output.entries()){
+  if(!changes.has(it))continue;
+  const mapped=changes.get(it);
+  indices.set(index,mapped);
+  if(it.id)byId.set(it.id,mapped);
+  if(it.call_id!=null)byCall.set(it.call_id,mapped);
+ }
+ response.output=response.output.map((it:any)=>changes.get(it)??it);
+ const events:string[]=[];
+ for(const part of wire.split('\n\n')){
+  if(!part)continue;
+  const ev=JSON.parse(part.slice(part.indexOf('\ndata: ')+7));
+  const to=indices.get(ev.output_index)??byId.get(ev.item_id??ev.item?.id)??byCall.get(ev.item?.call_id);
+  if(ev.type==='response.completed')ev.response=response;
+  else if(to){
+   if(ev.type==='response.output_item.added'){
+    ev.item={...to,status:'in_progress',[to.type==='function_call'?'arguments':'input']:''};
+   }else if(ev.type==='response.output_item.done')ev.item=to;
+   else if(/^response\.(?:function_call_arguments|custom_tool_call_input|mcp_call)\./.test(ev.type))continue;
+  }
+  if(Number.isInteger(ev.sequence_number))ev.sequence_number=events.length;
+  events.push('event: '+ev.type+'\ndata: '+JSON.stringify(ev)+'\n\n');
+ }
+ const text=events.join('');
+ if(Buffer.byteLength(text)>16*1024*1024)fail('终端响应超过缓冲限制');
+ return text;
+}

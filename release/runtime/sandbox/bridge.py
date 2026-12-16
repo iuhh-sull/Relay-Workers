@@ -1,0 +1,695 @@
+"""Only runs in the private Linux mount and network namespaces."""
+import hashlib, uuid, base64, json, os, pathlib, signal, subprocess, sys, tempfile, shutil
+import contextlib, fcntl, select, shlex, socket, stat, time
+root = pathlib.Path('/work')
+CODEX = '/usr/local/bin/codex'
+PRIVATE_LOOPBACK = os.environ.get('RELAY_PRIVATE_LOOPBACK') == '1'
+
+def error_code(exc):
+    if isinstance(exc, BlockingIOError):
+        return 'approval_pending'
+    if isinstance(exc, UnicodeDecodeError):
+        return 'not_utf8_text'
+    if isinstance(exc, FileNotFoundError):
+        return 'not_found'
+    if isinstance(exc, PermissionError):
+        return 'permission_denied'
+    if isinstance(exc, OSError):
+        return {28:'storage_full',40:'outside_work_dir',20:'outside_work_dir',
+                104:'offline',111:'offline',32:'offline'}.get(exc.errno, 'bridge_error')
+    if isinstance(exc, ValueError):
+        return {'invalid relative path':'outside_work_dir', 'hidden path':'path_dot_prefix_forbidden',
+                'file too large':'file_too_large_32mb','regular file required':'outside_work_dir',
+                'tool journal full':'journal_full','missing write permission':'missing_write_permission',
+                'method disabled':'tool_disabled','invalid arguments':'invalid_arguments',
+                'invalid argv size':'invalid_argv_32k',
+                'edit not found':'edit_not_found','edit ambiguous':'edit_ambiguous',
+                'invalid range':'invalid_range',
+                'invalid command decision':'invalid_poll'}.get(str(exc),'invalid_arguments')
+    return 'invalid_arguments' if isinstance(exc,(TypeError, KeyError)) else 'bridge_error'
+
+
+@contextlib.contextmanager
+def parent(name, create=False):
+    """Walk only real directories beneath the mounted copy. Never follow a link."""
+    if not isinstance(name, str) or not name or len(name) > 200 or '\x00' in name:
+        raise ValueError('invalid relative path')
+    name = name.removeprefix(str(root) + '/')
+    parts = name.split('/')
+    while parts and parts[0] == '.':
+        parts.pop(0)
+    if not parts or any(not part or part in ('.','..') or '\\' in part for part in parts):
+        raise ValueError('invalid relative path')
+    if any(part.startswith('.') and part not in ('.gitignore','.editorconfig','.gitattributes') for part in parts):
+        raise ValueError('hidden path')
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(root, flags)
+    try:
+        for part in parts[:-1]:
+            if create:
+                try:
+                    os.mkdir(part, mode=0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd, parts[-1]
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def directory(path):
+    if not path:
+        yield None
+        return
+    with parent(path) as (fd, leaf):
+        child = os.open(leaf, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        try:
+            yield child
+        finally:
+            os.close(child)
+
+
+def regular(st):
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+        raise ValueError('regular file required')
+
+
+def read_copy(name, limit, truncate=False):
+    with parent(name) as (fd, leaf):
+        source = os.open(leaf, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=fd)
+        with os.fdopen(source, 'rb') as stream:
+            entry = os.fstat(source)
+            regular(entry)
+            if not truncate and entry.st_size > limit:
+                raise ValueError('file too large')
+            data = stream.read(limit if truncate else limit + 1)
+            if not truncate and len(data) != entry.st_size:
+                raise ValueError('file changed')
+            return data
+
+
+def read_page(args):
+    data = read_copy(args['path'], 33554432).decode('utf-8')
+    total = data.count('\n') + int(bool(data) and not data.endswith('\n'))
+    first = args.get('start_line', 1)
+    last = min(total, args.get('end_line', total))
+    column = args.get('start_column', 1)
+    if first > max(total, 1) or last < first and total:
+        raise ValueError('invalid range')
+    # Search by chunks so a 32 MiB file of blank lines cannot allocate
+    # millions of Python strings. Line numbers and columns are 1-based.
+    def offset(start, count):
+        while count > 0 and start < len(data):
+            end = min(start + 65536, len(data))
+            n = data.count('\n', start, end)
+            if n < count:
+                count -= n
+                start = end
+                continue
+            for _ in range(count):
+                start = data.index('\n', start, end) + 1
+            break
+        return start
+    start = offset(0, first-1)
+    if column > 1 and (start + column > len(data) or '\n' in data[start:start+column-1]):
+        raise ValueError('invalid range')
+    start += column - 1
+    end = offset(start, max(0, last-first+1))
+    text = data[start:min(end, start+65534)]
+    if len(json.dumps(text, ensure_ascii=False).encode()) > 65536:
+        lo, hi = 0, len(text)
+        while lo < hi:
+            mid=(lo+hi+1)//2
+            if len(json.dumps(text[:mid],ensure_ascii=False).encode())<=65536:
+                lo=mid
+            else:
+                hi=mid-1
+        text=text[:lo]
+    meta = dict(total_lines=total, start_line=first, start_column=column, truncated=start+len(text)<end)
+    if meta['truncated'] and '\n' in text:
+        text = text[:text.rindex('\n')+1]
+    if start+len(text) < len(data):
+        next_line = first+text.count('\n')
+        next_column = column+len(text) if '\n' not in text else len(text)-text.rindex('\n')
+        meta['next'] = dict(start_line=next_line, start_column=next_column)
+    return text, meta
+
+
+def edit_copy(name, old, new):
+    if not old:
+        raise ValueError('invalid arguments')
+    text = read_copy(name, 33554432).decode('utf-8')
+    position = text.find(old)
+    if position < 0:
+        raise ValueError('edit not found')
+    if position != text.rfind(old):
+        raise ValueError('edit ambiguous')
+    write_copy(name, (text[:position] + new + text[position+len(old):]).encode())
+    return {'ok':True,'replacements':1}
+
+
+def write_copy(name, data):
+    if len(data) > 33554432:
+        raise ValueError('file too large')
+    with parent(name, True) as (fd, leaf):
+        try:
+            regular(os.stat(leaf, dir_fd=fd, follow_symlinks=False))
+        except FileNotFoundError:
+            pass
+        temp = '.staging-' + uuid.uuid4().hex
+        target = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+        try:
+            with os.fdopen(target, 'wb') as stream:
+                stream.write(data)
+            os.replace(temp, leaf, src_dir_fd=fd, dst_dir_fd=fd)
+        except BaseException:
+            os.unlink(temp, dir_fd=fd)
+            raise
+
+
+def check_argv(argv):
+    if (not isinstance(argv, list) or not 1 <= len(argv) <= 256 or
+            any(not isinstance(a, str) or '\x00' in a for a in argv) or not argv[0].strip()):
+        raise ValueError('invalid arguments')
+    if sum(len(a.encode()) + 1 for a in argv) > 32768:
+        raise ValueError('invalid argv size')
+
+
+def run(c, seconds, *, structured=False, stop=None, cwd=None):
+    runner = pathlib.Path(__file__).resolve().with_name('command.py')
+    if structured:
+        check_argv(c)
+        data = json.dumps(c, ensure_ascii=False, separators=(',', ':')).encode()
+    else:
+        data = c.encode('utf-8')
+    with tempfile.TemporaryDirectory(prefix='relay-command-') as scratch, tempfile.TemporaryFile() as log:
+        environment = dict(HOME=scratch, TMPDIR=scratch, TMP=scratch, TEMP=scratch,
+                           PATH='/usr/local/bin:/usr/bin:/bin', LC_ALL='C',
+                           OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='2', PYTHONDONTWRITEBYTECODE='1',
+                           PYTHONUTF8='1', GIT_CONFIG_NOSYSTEM='1')
+        if PRIVATE_LOOPBACK:
+            environment['RELAY_PRIVATE_LOOPBACK'] = '1'
+        receive, notify = os.pipe()
+        with os.fdopen(receive, 'rb') as ack:
+            try:
+                args = ['/usr/bin/python3', '-I', '-B', str(runner), str(notify)]
+                if structured:
+                    args.append('--argv')
+                with directory(cwd) as folder:
+                    if folder is not None:
+                        environment['RELAY_COMMAND_CWD_FD'] = str(folder)
+                    p = subprocess.Popen(args,
+                                         stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
+                                         env=environment, close_fds=True,
+                                         pass_fds=(notify,) if folder is None else (notify, folder),
+                                         start_new_session=True, cwd=root)
+            finally:
+                os.close(notify)
+            expired = interrupted = False
+            try:
+                if stop is None:
+                    p.communicate(input=data, timeout=seconds or None)
+                else:
+                    end = time.monotonic() + seconds if seconds else None
+                    while True:
+                        try:
+                            p.communicate(input=data, timeout=0.15)
+                            break
+                        except subprocess.TimeoutExpired:
+                            data = None
+                            if stop.exists():
+                                interrupted = True
+                                stop.unlink(missing_ok=True)
+                                break
+                            if end and time.monotonic() >= end:
+                                expired = True
+                                break
+            except subprocess.TimeoutExpired:
+                expired = True
+            finally:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                p.wait()
+                p.stdin.close()
+            if ack.read(1) != b'1':
+                log.seek(0)
+                reason = log.read(128).decode('ascii','ignore').strip()
+                if reason not in ('invalid_argv_32k','landlock_unavailable','seccomp_unavailable','command_setup_failed'):
+                    reason = 'command_setup_failed'
+                return dict(code=126, timeout=expired, stdout=reason + ': Command isolation unavailable. No command ran.',
+                            truncated=False, isolated=False)
+        log.seek(0)
+        out = log.read(24577)
+        return dict(code=p.returncode, timeout=expired, interrupted=interrupted, stdout=out[:24576].decode('utf-8','replace'),
+                    truncated=len(out)>24576, isolated=True)
+
+
+def check_execpolicy(rules, argv):
+    """Evaluate one reviewed .rules snapshot. The command tokens are data only."""
+    check_argv(argv)
+    if not isinstance(rules, str) or not rules.strip() or '\x00' in rules or len(rules.encode()) > 32768:
+        raise ValueError('invalid policy request')
+    with tempfile.TemporaryDirectory(prefix='relay-policy-') as home, tempfile.TemporaryFile() as output:
+        folder = pathlib.Path(home)
+        policy = folder / 'reviewed.rules'
+        policy.write_bytes(rules.encode())
+        scratch = folder / 'scratch'
+        scratch.mkdir(mode=0o700)
+        env = dict(HOME=home, CODEX_HOME=home, TMPDIR=str(scratch), TMP=str(scratch), TEMP=str(scratch),
+                   PATH='/usr/local/bin:/usr/bin:/bin', LC_ALL='C', RUST_LOG='error')
+        # Use the immutable image executable and a clean working directory.
+        # Never resolve command names or rule paths in the task's writable copy.
+        subprocess.run([CODEX, 'execpolicy', 'check', '--rules', str(policy), '--', *argv],
+                       env=env, cwd=scratch, stdin=subprocess.DEVNULL, stdout=output,
+                       stderr=subprocess.DEVNULL, timeout=8, check=True)
+        if output.tell() > 262144:
+            raise ValueError('policy output too large')
+        output.seek(0)
+        result = json.load(output)
+    # All four outcomes have exit status 0 in Codex CLI 0.177.4.
+    if isinstance(result, dict) and isinstance(result.get('matchedRules'), list):
+        if not result['matchedRules'] and 'decision' not in result:
+            return dict(decision='prompt', matched=False)
+        if result['matchedRules'] and result.get('decision') in ('allow', 'prompt', 'forbidden'):
+            return dict(decision=result['decision'], matched=True)
+    raise ValueError('unexpected policy result')
+
+
+def clean_mounts():
+    if any(os.path.exists(p) for p in ['/mnt/c','/run/WSL','/run/docker.sock','/root/.codex','/etc/resolv.conf']):
+        return False
+    try:
+        with os.scandir('/home') as folders:
+            return not any(f.is_dir(follow_symlinks=False) or f.is_symlink() for f in folders)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def control_check():
+    import socket, pty
+    with socket.socket() as local:
+        local.bind(('127.0.0.1', 0))
+    master, slave = pty.openpty()
+    os.close(master)
+    os.close(slave)
+    return True
+
+
+terminal = candidate = None
+
+
+def dispatch(q):
+    op=q['op']
+    global terminal, candidate
+    if op in ('open', 'prepare'):
+        import runpy
+        if candidate or (op == 'open') != (terminal is None):
+            raise ValueError('unexpected launch')
+        if op == 'prepare' and not q.get('tool_reload') and bool(getattr(terminal, 'gate', None)) != q.get('structured', False):
+            raise ValueError('unexpected change of command policy')
+        client = runpy.run_path('/tmp/client.py')['Terminal'](q)
+        if op == 'open':
+            terminal = client
+        else:
+            candidate = client
+        return dict(opened=True)
+    if op == 'probe':
+        return candidate.poll(q)
+    if op == 'halt':
+        if terminal:
+            terminal.halt()
+            terminal = None
+        if candidate:
+            candidate.close()
+            candidate = None
+        return dict(halted=True)
+    if op == 'discard':
+        if candidate:
+            candidate.close()
+            candidate = None
+        return dict(discarded=True)
+    if op == 'switch':
+        if not candidate or not candidate.ready or candidate.closed or candidate.server.disconnected.is_set():
+            raise ValueError('client not ready')
+        terminal.close()
+        terminal, candidate = candidate, None
+        return dict(switched=True)
+    if op=='poll':
+        return terminal.poll(q)
+    if op=='info':
+        import ctypes
+        abi = ctypes.CDLL(None).syscall(444,0,0,1) if os.uname().machine == 'x86_64' else -1
+        tools='codex codex-code-mode-host python3 pytest gcc g++ cmake make git rg patch tar zip unzip node rustc java blender ffmpeg convert pdftotext libreoffice tesseract copt_cmd'.split()
+        registry=pathlib.Path('/etc/relay-components.json')
+        components=json.loads(registry.read_text()) if registry.is_file() else {}
+        for entry in components.values():tools.extend(entry['commands'])
+        probe = run('true', 8)
+        isolated = probe.get('isolated') and probe['code']==0
+        return dict(components=components,command_isolation=probe.get('isolated') and probe['code']==0,
+                    memory_gib=int(os.environ.get('RELAY_MEMORY_GIB', '2')),
+                    loopback_requested=PRIVATE_LOOPBACK,loopback=PRIVATE_LOOPBACK and isolated,
+                    structured_commands=1,landlock_abi=abi if abi>0 else None,
+                    control_check=control_check() if q.get('check_pty') else None,available=[x for x in tools if shutil.which(x)], packages=pathlib.Path('/etc/relay-packages').read_text().split(),
+                    loopback_only=[name for _, name in socket.if_nameindex()]==['lo'],
+                    clean=clean_mounts())
+    if op=='exec':
+        if getattr(terminal, 'gate', None):
+            raise ValueError('use the reviewed command channel')
+        return run(q['command'],max(0,int(q['seconds'])),cwd=q.get('cwd'))
+    if op=='execpolicy':
+        gate = getattr(terminal, 'gate', None)
+        if gate and gate.pending:
+            return gate.review(q, check_execpolicy)
+        if set(q) != {'op', 'rules', 'argv'}:
+            raise ValueError('invalid policy request')
+        return check_execpolicy(q['rules'], q['argv'])
+    if op=='put':
+        write_copy(q['name'], base64.b64decode(q['data'],validate=True))
+        return {'ok':True}
+    if op=='get':
+        try:
+            return {'data':base64.b64encode(read_copy(q['name'], 33554432)).decode()}
+        except (ValueError, OSError):
+            return {'unavailable':True}
+    if op=='read_page':
+        text, meta=read_page(q)
+        return dict(text=text, **meta)
+    if op=='edit':
+        return edit_copy(q['path'], q['old_text'], q['new_text'])
+    if op=='list':
+        return list_copy(q.get('path'))
+    raise ValueError()
+
+
+def list_copy(path=None):
+    with directory(path) as base:
+        files=[]
+        omitted=0
+        cache={'__pycache__', 'node_modules', '.pytest_cache', '.git', '.cache', '.venv'}
+        def record_error(_):
+            nonlocal omitted
+            omitted+=1
+        # Prune dependency and build caches before the inventory limit.
+        for folder, dirs, names, fd in os.fwalk('.' if base is not None else root, dir_fd=base,
+                                               follow_symlinks=False, onerror=record_error):
+            dirs[:]=sorted(name for name in dirs if name not in cache)
+            for name in list(dirs):
+                try:
+                    if stat.S_ISDIR(os.stat(name,dir_fd=fd,follow_symlinks=False).st_mode):
+                        continue
+                except OSError:
+                    pass
+                dirs.remove(name)
+                omitted+=1
+            for name in sorted(names):
+                try:
+                    entry=os.stat(name,dir_fd=fd,follow_symlinks=False)
+                    regular(entry)
+                    relative=str(pathlib.Path(path or '') / folder / name) if base is not None else str((pathlib.Path(folder)/name).relative_to(root))
+                    relative.encode('utf8')
+                    if len(relative)>200:
+                        raise ValueError()
+                    files.append([relative,entry.st_size])
+                except (ValueError,OSError):
+                    omitted+=1
+                if len(files)>=2500:
+                    return {'files':files,'omitted':omitted+1}
+        return {'files':files,'omitted':omitted}
+
+
+def record(event_id, event):
+    report = '/tmp/relay-events-' + uuid.UUID(event_id).hex + '.jsonl'
+    fd = os.open(report, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_EX)
+        data = (json.dumps(event, ensure_ascii=False) + '\n').encode()
+        limit = 204799 if event.get('tool') == 'command_policy' else 63999
+        size = os.fstat(fd).st_size
+        if len(data)>limit or size+len(data)>15728640:
+            if event.get('tool') not in ('command_policy','tool_permit','box_catalog'):
+                brief = {key:value for key,value in event.items() if key not in ('stdout','command')}
+                data = (json.dumps(dict(brief,truncated=True), separators=(',',':'))+'\n').encode()
+        if size+len(data)>16777216 or len(data)>limit or os.write(fd, data)!=len(data):
+            raise ValueError('tool journal full')
+    finally:
+        os.close(fd)
+
+
+def request_command(channel, event_id, execution_id, args):
+    event = dict(tool='command_policy', state='requested', execution_id=execution_id, **args)
+    return authorize(channel, event_id, event)
+
+
+def authorize(channel, event_id, event):
+    raw = json.dumps(event, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as peer:
+        peer.settimeout(5)
+        peer.connect(channel)
+        peer.sendall(hashlib.sha256(raw).digest())
+        record(event_id, event)
+        # A stopped CLI, cancelled call or closed bridge never implies consent.
+        # There is deliberately no timeout that grants permission.
+        watch = select.poll()
+        watch.register(peer, select.POLLIN)
+        watch.register(sys.stdin, select.POLLHUP | select.POLLERR)
+        # The owner enforces the task-specific limit. This final bound also
+        # closes a request if the PTY owner unexpectedly stops polling.
+        ready = dict(watch.poll(3650000 if event['tool']=='command_policy' else 30000))
+        if not ready:
+            raise TimeoutError('approval')
+        if sys.stdin.fileno() in ready or peer.fileno() not in ready:
+            return False
+        reply=peer.recv(2)
+        if reply==b'B':
+            raise BlockingIOError('busy')
+        if reply==b'T':
+            raise TimeoutError('approval')
+        return reply == b'1'
+
+
+def mcp(access, event_id, channel=None, tool_socket=None):
+    structured = bool(channel)
+    if structured and (access != 'exec' or not channel):
+        raise ValueError('invalid command mode')
+    fields={'list_files':{'path':'string'},
+            'read_file':{'path':'string','start_line':'integer','end_line':'integer','start_column':'integer'}}
+    required={'list_files':[], 'read_file':['path'], 'run':['argv' if structured else 'command']}
+    if access in ('write','exec'):
+        fields['write_file']={'path':'string','text':'string'}
+        fields['edit_file']={'path':'string','old_text':'string','new_text':'string'}
+    if access=='exec':
+        fields['run']={'argv':'array'} if structured else {'command':'string'}
+        fields['run'].update(seconds='integer',timeout='integer',cwd='string')
+    description = {
+        'run': ('Request approval to run an executable. Supply literal argv including the program name. '
+                'No shell interpretation. ' if structured else 'Run a Linux command inside the isolated copy. ') +
+               'cwd is relative to /work. Set either seconds or timeout in seconds, default 0 (no limit).',
+        'read_file':'Read UTF-8 text. Optional 1-based start_line, end_line inclusive, start_column. Follow next for more.',
+        'write_file':'Write UTF-8 text to a relative path in this task.',
+        'edit_file':'Replace exactly one occurrence of nonempty old_text with new_text in a UTF-8 file.',
+        'list_files':'List files recursively under an optional directory path relative to /work.'
+    }
+    def property_schema(name, kind):
+        if kind == 'array':
+            return dict(type='array', items={'type':'string'}, minItems=1, maxItems=256)
+        if kind == 'integer':
+            if name in ('seconds','timeout'):
+                return dict(type='integer', minimum=0, maximum=604800)
+            return dict(type='integer', minimum=1, maximum=33554433)
+        return {'type':kind}
+    for line in sys.stdin.buffer:
+        try:
+            req=json.loads(line)
+            if not isinstance(req,dict):
+                raise ValueError()
+        except (ValueError, UnicodeError):
+            print(json.dumps({'jsonrpc':'2.0','id':None,'error':{'code':-32700,'message':'invalid_json'}}),flush=True)
+            continue
+        if 'id' not in req:continue
+        method=req.get('method')
+        response={'jsonrpc':'2.0','id':req['id']}
+        if method=='initialize':
+            result={'protocolVersion':(req.get('params') or {}).get('protocolVersion','2025-03-26') if isinstance(req.get('params'),dict) else '2025-03-26','capabilities':{'tools':{}},'serverInfo':{'name':'box','version':'1.0'}}
+        elif method=='tools/list':
+            if tool_socket:
+                try:
+                    record(event_id, dict(tool='box_catalog', methods=list(fields)))
+                except (OSError,ValueError) as exc:
+                    response['error']={'code':-32603,'message':error_code(exc)}
+                    print(json.dumps(response,separators=(',',':')),flush=True)
+                    continue
+            result={'tools':[dict(name=k,description=description[k],inputSchema=dict(type='object',
+                properties={a:property_schema(a,b) for a,b in v.items()},required=required.get(k,list(v)),
+                additionalProperties=False)) for k,v in fields.items()]}
+        elif method=='tools/call':
+            event = None
+            meta = None
+            changed = False
+            try:
+                f = req['params']['name']
+                a = req['params'].get('arguments', {})
+                if f not in fields:
+                    raise ValueError('missing write permission' if f in ('write_file','edit_file') else 'method disabled')
+                if (not isinstance(a, dict) or set(a)-set(fields[f]) or
+                        set(required.get(f,fields[f]))-set(a)):
+                    raise ValueError('invalid arguments')
+                for name, value in a.items():
+                    kind = fields[f][name]
+                    if type(value) is not {'string':str, 'integer':int, 'array':list}[kind]:
+                        raise ValueError('invalid arguments')
+                    if kind=='integer':
+                        schema=property_schema(name,kind)
+                        if not schema['minimum']<=value<=schema['maximum']:
+                            raise ValueError('invalid arguments')
+                if f=='run':
+                    if 'seconds' in a and 'timeout' in a:
+                        raise ValueError('invalid arguments')
+                    a.setdefault('seconds',a.pop('timeout',0))
+                    if not structured and (not a['command'].strip() or '\0' in a['command']):
+                        raise ValueError('invalid arguments')
+                if f in ('list_files','run'):
+                    key='cwd' if f=='run' else 'path'
+                    if key in a:
+                        if a[key] in ('.','./','/work','/work/'):
+                            del a[key]
+                        elif not a[key]:
+                            raise ValueError('invalid relative path')
+                        else:
+                            a[key]=a[key].removesuffix('/')
+                            with directory(a[key]):
+                                pass
+                if f=='read_file' and a.get('start_line',1)>a.get('end_line',33554433):
+                    raise ValueError('invalid range')
+                execution_id = uuid.uuid4().hex
+                if f == 'run' and structured:
+                    check_argv(a['argv'])
+                    if not request_command(channel, event_id, execution_id, a):
+                        response['result'] = {'isError':True,'content':[{'type':'text',
+                            'text':'Command not approved. Nothing ran. You may continue without this command.'}]}
+                        print(json.dumps(response, separators=(',', ':')),flush=True)
+                        continue
+                raw = json.dumps(a, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
+                digest = hashlib.sha256(raw).hexdigest()
+                if tool_socket and not authorize(tool_socket, event_id,
+                        dict(tool='tool_permit', state='requested', method=f, execution_id=execution_id,
+                             arguments_sha256=digest)):
+                    response['result'] = {'isError':True,'content':[{'type':'text',
+                        'text':'Tool permission changed. Nothing ran. Continue with the currently available tools.'}]}
+                    print(json.dumps(response,separators=(',',':')),flush=True)
+                    continue
+                start_event = dict(tool=f, execution_id=execution_id, state='started',
+                                   arguments_sha256=digest)
+                if f == 'run':
+                    command = shlex.join(a['argv']) if structured else a['command']
+                    start_event['command'] = command[:2000]
+                    if a.get('cwd'):
+                        start_event['cwd'] = a['cwd']
+                record(event_id, start_event)
+                event = start_event
+                start = time.monotonic_ns()
+                if f == 'run':
+                    stop = pathlib.Path(tool_socket).parent / ('stop-' + execution_id) if tool_socket else None
+                    r = run(a['argv'] if structured else a['command'], a['seconds'], structured=structured, stop=stop, cwd=a.get('cwd'))
+                    if r.get('interrupted'):
+                        event['interrupted'] = True
+                    # Bound the encoded journal row, retaining the test summary
+                    # whenever the full command output fits.
+                    stdout = r['stdout']
+                    if len(json.dumps(stdout, ensure_ascii=False).encode()) > 45000:
+                        stdout = stdout[:7000]
+                    event.update(code=r['code'], timeout=r['timeout'], stdout=stdout,
+                                 truncated=r['truncated'] or len(stdout) < len(r['stdout']) or len(command) > 2000)
+                elif f == 'list_files':
+                    listing = list_copy(a.get('path'))
+                    r = listing['files'][:200]
+                    event['truncated'] = bool(listing['omitted'] or len(listing['files'])>len(r))
+                elif f == 'read_file':
+                    r, meta = read_page(a)
+                    event['truncated'] = meta['truncated']
+                elif f == 'edit_file':
+                    r = edit_copy(a['path'],a['old_text'],a['new_text'])
+                    changed = True
+                else:
+                    write_copy(a['path'],a['text'].encode())
+                    changed = True
+                    r = {'ok':True}
+                body = json.dumps(r, ensure_ascii=False)
+                record(event_id, dict(event, state='finished', result_sha256=hashlib.sha256(body.encode()).hexdigest(),
+                                      duration_ms=(time.monotonic_ns() - start) // 1_000_000,
+                                      truncated=event.get('truncated', False)))
+                result = {'content':[{'type':'text','text':body}]}
+                if meta:
+                    result['_meta']=meta
+                    if meta['truncated'] or len(a)>1:
+                        result['content'].append({'type':'text','text':json.dumps(meta, separators=(',',':'))})
+                elif event.get('truncated'):
+                    result['_meta']={'truncated':True}
+            except Exception as exc:
+                reason = 'approval_timeout' if isinstance(exc,TimeoutError) else error_code(exc)
+                if event is not None:
+                    try:
+                        record(event_id, dict(event, state='failed', reason=reason, uncertain=f=='run' or changed))
+                    except (OSError,ValueError):
+                        reason = 'journal_full_result_unknown'
+                hint = {'not_found':'Check relative file names using list_files.',
+                        'edit_not_found':'No change. Read the current text and provide an exact match.',
+                        'edit_ambiguous':'No change. Include more surrounding context to match once.',
+                        'invalid_range':'Use 1-based lines and columns within the file.',
+                        'approval_timeout':'Nothing ran. Continue without this command until the user approves a new one.',
+                        'approval_pending':'Nothing ran. Wait for the previous request to be reviewed before sending another.',
+                        'invalid_argv_32k':'Shorten the argument list to 32 KiB or less.',
+                        'not_utf8_text':'Use a text copy or an approved local processor.',
+                        'invalid_arguments':'Use the argument names and types in tools/list.',
+                        'journal_full_result_unknown':'Check receipts before continuing. Do not repeat this action.'}
+                result = {'isError':True,'content':[{'type':'text','text':reason+'. '+hint.get(reason,'Continue with the permitted tools. Do not retry this action unchanged.')}]}
+        elif method=='ping':result={}
+        else:
+            response['error']={'code':-32601,'message':'unsupported'}
+            print(json.dumps(response),flush=True)
+            continue
+        response['result']=result
+        print(json.dumps(response,separators=(',',':')),flush=True)
+def main():
+    global PRIVATE_LOOPBACK
+    if sys.argv[1:2] == ['mcp']:
+        if sys.argv[-1:] == ['--private-loopback']:
+            PRIVATE_LOOPBACK = True
+            sys.argv.pop()
+        if len(sys.argv) not in (4,5,6):
+            raise ValueError('invalid MCP arguments')
+        mcp(*sys.argv[2:])
+        return
+    last_id = last_reply = None
+    try:
+        for line in sys.stdin.buffer:
+            rpc_id=None
+            try:
+                q=json.loads(line)
+                rpc_id=q.pop('rpc_id',None)
+                if rpc_id is not None and rpc_id==last_id:
+                    print(last_reply,flush=True)
+                    continue
+                res=dispatch(q)
+            except Exception as exc:
+                res={'error':error_code(exc)}
+            if rpc_id is not None:
+                res['rpc_id']=rpc_id
+            reply=json.dumps(res, separators=(',', ':'))
+            if rpc_id is not None and q.get('op')=='poll':
+                last_id,last_reply=rpc_id,reply
+            print(reply,flush=True)
+    finally:
+        for client in (candidate, terminal):
+            if client:
+                client.close()
+
+
+if __name__ == '__main__':
+    main()

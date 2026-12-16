@@ -1,0 +1,103 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {fail,type Files} from '../policy.js';
+import {access,dir,type RecordJob} from '../state.js';
+import {atomicFile} from '../storage/crypto.js';
+import {store} from '../storage/database.js';
+
+type Changes=[string,string|null][];
+export type WorkPoint={
+ schema:1,at:number,scope:string,sha256:string,changed:number,items:number,
+ evidenceCount:number,slot?:0|1,localScope?:string,excluded?:Files['excluded']
+};
+const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
+const target=(id:string,slot?:0|1)=>path.join(dir(id),slot===1?'progress.next.enc':'progress.enc');
+const label=(r:RecordJob,digest:string)=>'progress:'+r.id+':'+digest;
+
+// Bind both the authority and the exact point in the conversation. Meter,
+// status and queue cursors may change while waiting for the network.
+function scope(r:RecordJob){
+ const c=r.context;
+ return hash(JSON.stringify([r.id,r.revision,r.generation??0,r.reply??0,r.interactions??0,r.staged,
+  r.assistant_id,r.provider,r.model,r.job,c?.binding,c?.deadline,c?.configSnapshot,c?.included,c?.extensions,
+  c?.latestUser,c?.requirements,c?.progress]));
+}
+
+// Reading the last verified file copy must remain possible if the CLI died
+// during a subsequent operation. It can never authorize another network turn.
+function localScope(r:RecordJob){
+ return hash(JSON.stringify([r.id,r.revision,r.staged,r.provider,r.backend,r.model,r.assistant_id,r.job,r.context?.included]));
+}
+export function retireWork(r:RecordJob){
+ const c=r.context;
+ if(!c?.workPoint)return;
+ if(c.workPoint.changed)c.localPoint=c.workPoint;
+ else delete c.localPoint;
+ delete c.workPoint;
+}
+
+// Alternate two encrypted files. A crash or failed DB commit between writing
+// the new delta and publishing its pointer cannot invalidate the previous one.
+export async function freezeWork(r:RecordJob,base:Files,collect:()=>Promise<Files>,evidence:any[],reload=false){
+ const c=r.context!;
+ retireWork(r);
+ if(r.from||r.handoff||c.terminal?.uncertain||c.terminal?.pending?.length||c.awaitingInput&&!reload)return;
+ const changes:Changes=[];
+ let excluded:Files['excluded'];
+ const mode=access(r.job);
+ if(mode==='write'||mode==='exec'||mode==='read'&&c.toolRuntime?.protocol===1){
+  const after=await collect();
+  excluded=after.excluded;
+  for(const [file,data] of after){
+   if(!base.get(file)?.equals(data))changes.push([file,data.toString('base64')]);
+  }
+  if(!excluded)for(const file of base.keys())if(!after.has(file))changes.push([file,null]);
+ }
+ const value={changes,evidence:evidence.slice(-15)};
+ const sha256=hash(JSON.stringify(value));
+ const slot=c.localPoint&&c.localPoint.slot!==1?1:0;
+ if(changes.length||value.evidence.length){
+  const body=store().vault.seal(label(r,sha256),value);
+  atomicFile(target(r.id,slot),body);
+ }
+ const point:WorkPoint={schema:1,at:Date.now(),scope:scope(r),localScope:localScope(r),slot,sha256,changed:changes.length,
+  items:r.interactions??0,evidenceCount:value.evidence.length,excluded};
+ c.workPoint=point;
+}
+
+export function thawWork(r:RecordJob,base:Files){
+ const point:WorkPoint|undefined=r.context?.workPoint;
+ if(!point||point.schema!==1||point.excluded||point.scope!==scope(r))fail('工作副本检查点与当前任务不符或仍有未回收文件');
+ return decodeWork(r,base,point);
+}
+export function savedFiles(r:RecordJob,base:Files){
+ if(r.context?.workPoint){
+  const point=r.context.workPoint;
+  if(point.schema!==1||point.scope!==scope(r))fail('中断副本与当前任务不符');
+  return decodeWork(r,base,point).files;
+ }
+ const point:WorkPoint|undefined=r.context?.localPoint;
+ if(!point||point.schema!==1||(point.localScope?point.localScope!==localScope(r):point.scope!==scope(r)))
+  fail('中断副本与当前任务不符');
+ return decodeWork(r,base,point).files;
+}
+function decodeWork(r:RecordJob,base:Files,point:WorkPoint){
+ const files=new Map(base);
+ let evidence:any[]=[];
+ if(point.changed||point.evidenceCount){
+  const file=target(r.id,point.slot),stat=fs.lstatSync(file);
+  if(!stat.isFile()||stat.nlink!==1||stat.size>128*1024*1024||fs.realpathSync.native(file)!==path.resolve(file))
+   fail('工作副本检查点不可读');
+  const saved=store().vault.open<{changes:Changes,evidence:any[]}>(label(r,point.sha256),fs.readFileSync(file,'utf8'));
+  const {changes}=saved;
+  if(changes.length!==point.changed||saved.evidence.length!==point.evidenceCount||
+    hash(JSON.stringify(saved))!==point.sha256)fail('工作副本检查点校验失败');
+  evidence=saved.evidence;
+  for(const [name,value] of changes){
+   if(value===null)files.delete(name);
+   else files.set(name,Buffer.from(value,'base64'));
+  }
+ }
+ return {point,files,evidence};
+}

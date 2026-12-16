@@ -1,0 +1,54 @@
+# Relay Workers 2.0 架构与接口
+
+## 一次任务怎样流转
+
+主端审查待发送材料，选择角色、渠道、模型、档位和工具。MCP 的 `worker_spawn` 或工作台新建生成任务及输入快照。排队任务先等待资源和依赖。交互式渠道在本人确认后取得运行租约，启动隔离终端，网关负责请求和回执。任务收到答复后保留原副本供追问。回传的文件、差异和测试证据仍需独立验收，合并由主端决定。
+
+| 入口或目录 | 职责 | 交接点 |
+|---|---|---|
+| `server.mjs` | 无参数时提供 MCP stdio 服务，另有 desk、panel、attend、legacy 入口 | 同一份 2.0 构建，独立进程 |
+| `src/main.ts`、`src/interfaces` | 注册工具、版本校验、事件等待、用量统计 | 新增写接口使用 operation_id 和 expected_version，旧写接口保留兼容 |
+| `src/panel.ts`、`src/application`、`frontend` | 本地工作台、事件推送、消息投递与接管 | 工作台静态资源随包提供，浏览器关闭后 desk 可继续运行 |
+| `src/config`、`src/task-policy.ts` | 校验任务、解析继承和配置来源、保存版本快照 | CLI 只接收已装配的设置，逐项见 [兼容清单](../src/config/COMPATIBILITY.md) |
+| `src/orchestration` | 依赖、优先级、准入、运行租约、停止和重试 | 跨进程共享 SQLite 写锁，预算见 [调度说明](SCHEDULING.md) |
+| `src/attend.ts`、`src/runtime`、`src/terminal` | 交互 CLI、终端帧、手动改档、同站切换 | 仅一个控制者可输入，命令回执独立核实 |
+| `src/automatic.ts` | 已批准的 SDK 后端 | SDK 的协议能力与交互式 CLI 分开判断 |
+| `src/gateway.ts`、`src/relay.ts`、`src/transport` | 目录、SSE、退避、共享冷却、输出检查 | 工作台接收临时预览，CLI 只接收已完整校验和提交的响应 |
+| `src/context`、`src/providers` | 交互计数、用量、模型兼容、压缩及接续 | [Magpie 适配](MAGPIE.md) 独立于实际客户端能力 |
+| `src/storage`、`src/sessions`、`src/memory` | 任务、事件、队列、检查点、事实、持久记忆 | 本机数据与旧版分开，见 [记忆管理](MEMORY.md) |
+| `src/privacy.ts`、`src/permissions`、`src/extensions` | 出站检查、授权范围、组件回执和撤销 | [扩展说明](EXTENSIONS.md) 列出实际支持范围 |
+| `src/artifacts`、`src/compatibility` | 基线、差异、证据与旧版只读导入 | 保存副本和核验记录，见 [迁移指南](MIGRATION.md) |
+
+## 主端 MCP 工具
+
+默认主端 MCP 提供 9 个工具。旧客户端可在启动服务的环境中设置 `RELAY_MCP_PROFILE=full`，重启后使用 35 个独立入口。下文涉及独立工具名称时，默认模式按下表选取相应操作。受限客户端按自己的授权清单工作。
+
+| 默认工具 | 选择方式 |
+|---|---|
+| `worker_discover` | `view` 取 list、health、assistants 或 capabilities |
+| `worker_spawn` | `op` 取 spawn、batch 或 enqueue |
+| `worker_wait` | 传 job_id 或 job_ids，可传 after_event，等待超时保留任务 |
+| `worker_inspect` | `view` 取 status、events、result、usage、diagnostics、review 或 verify |
+| `worker_message` | `op` 取 send、list、jobs、edit、remove、reorder 或 clear |
+| `worker_control` | `op` 取 status、pause、resume、retry、cancel、close、compact、checkpoint、recover 或 handoff |
+| `worker_panel` | 获取本机工作台链接，按需传 job_id |
+| `worker_admin` | `area` 取 create、config、permissions、extensions 或 components，子操作放在 params |
+| `worker_memory` | 按 op 和准确作用域查询、添加或维护记忆 |
+
+新建操作使用唯一 `operation_id` 和 `expected_version=0`，更新时填写对应任务或配置版本。收到冲突回执先核对当前事件，避免重复提交。支持进度通知的客户端可传 `_meta.progressToken`。
+
+## 消息、状态和故障边界
+
+- 每次新写入使用新的操作编号。网络回执丢失时保留原编号及相同参数，先查事件和队列。版本冲突时先读取最新状态。请求被受理、终端缓冲收到按键、客户端确认用户输入、模型完整答复是四个不同阶段。
+- 任务编号跨内部会话保持稳定。任务的事件序号、配置版本、客户端会话世代和终端控制世代各自独立。调用 `worker_events` 时传入已读的 `after_event`，用返回的 `last_event` 接着读。空闲时用 `worker_wait` 或 `worker_wait_any`。等待到期保留任务。
+- 状态、事件和对应的队列或事实变更使用 SQLite 短事务。输入快照、兼容文件和成果文件有独立的落盘流程。执行已发生但未获可靠回执时，需保留现场并人工核对。操作编号只能解决本地重复提交，无法保证外部服务只计费一次。
+- 交互网关解析响应片段，检查完成事件、工具声明、参数与审批范围。大帧暂存使用单次请求的临时密钥。模型返回的工具编号和本地执行编号分开跟踪，已提交的调用不能靠重放恢复。
+- 对话接近阈值时检查用户指令、回执、审批、预算和交接材料。普通 PTY 可在安全边界准备同站新会话。插话及停止当前轮依赖已授权的协议适配器。工作台的空闲交互终端可直接请求官方 /compact，固定版本按请求元数据区分压缩和答复。收到完整摘要后只保存摘要指纹。下一轮历史中出现对应摘要才重置窗口并记录压缩成功。App Server 使用独立的轮次、事件和历史回执。
+- `worker_handoff` 仅返回同站交接预览。手动跨站接力需另行核对材料。只有在工作台明确授权的直连任务才能按候选顺序自动切换，切换时核对目的地指纹、权限和席位，保留原副本并记录事件。受限客户端和旧任务没有这项授权。
+- 公开站点和[本机回环网关](LOCAL-GATEWAY.md)使用独立连接池。聚合网关在上游自行选择账号和路由。Relay 核对登记入口，按模型隔离 HTTP 故障的冷却，连接不可达时才对整个网关冷却。参见[故障处理](TROUBLESHOOTING.md)。
+
+## 版本与信任边界
+
+运行数据位于当前用户本机的 `CodexWorkersV2` 目录，凭据单独保管。恢复时需要同一用户的可用本机保护机制。任务正文、工具结果、记忆、网页和外部输出都不能自行授权。隔离环境内的命令可使用镜像提供的工具，授予命令权限前应检查副本内容。包中的第三方声明见插件目录 `THIRD-PARTY.txt`。
+
+开发者在源码工作区运行 `npm run check`、`npm run build` 后可用 `npm run test:v2` 验证主要模块与跨进程接口。打包入口是 `npm run package`。运行包不包含开发日志、开发记忆、测试数据或主机安装状态。

@@ -1,0 +1,206 @@
+import {migrationActive} from './application/storage.js';
+import {dataRoot,refreshLocation} from './config/paths.js';
+import {effectiveContinuity} from './config/runtime.js';
+import {startMonitoring} from './diagnostics/monitor.js';
+import {destination,siteFlags,sitePolicy} from './config/site-access.js';
+import {displayedUsage} from './transport/accounting.js';
+import {syncRegisteredSites} from './config/registered.js';
+import path from 'node:path';
+import {rehearsal} from './core/variant.js';
+import {randomUUID} from 'node:crypto';
+import {Server} from '@modelcontextprotocol/sdk/server/index.js';
+import {registry,type Definition} from './interfaces/mcp.js';
+import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
+import {resilientStdio} from '../release/runtime/stdio.mjs';
+import {toolFailure} from './interfaces/failure.js';
+import {z} from 'zod';
+import {config,profileIssue,resolveJobConfig,jobInput,checkText,validate,inputs,fail,reason,toolNames,type Job} from './policy.js';
+import {health,metric,route} from './gateway.js';
+import {startAuto,active,shutdown} from './automatic.js';
+import {inspectBox} from './box.js';
+import {capacity,create,read,status,persist,openTerminal,listRecords,enqueue,UUID} from './state.js';
+import {attend} from './attend.js';
+import {component,componentArgs,buildInfo} from './components.js';
+import {panel,stopPanel,serveDesk} from './panel.js';
+
+import {legacyArchive} from './compatibility/index.js';
+import {legacyCall,legacyWrites,optionalVersion,recordedCall} from './interfaces/legacy.js';
+import {action,actions,normalizeAction} from './interfaces/actions.js';
+import {events,waitAny,waitFor} from './interfaces/wait.js';
+import {requestStop} from './orchestration/control.js';
+import {withAdmission,dispatch} from './orchestration/scheduler.js';
+import {providerBudget} from './orchestration/resources.js';
+import {followupCopy} from './artifacts/review.js';
+export {runtimeHostV1} from './runtime/host.js';
+
+const server=new Server({name:'relay-workers',version:'2.0.1'},{capabilities:{tools:{}}});
+const full=process.env.RELAY_MCP_PROFILE==='full';
+const jobId=z.string().regex(UUID);
+function plan(j:Job):{j:Job,id:string,files:ReturnType<typeof inputs>}{
+ validate(j);
+ const id=route(j)[0];
+ const {job,version,snapshot}=resolveJobConfig(j,id);
+ return {j:{...j,config_version:version,project_version:snapshot.project_version},id,files:inputs(job)}
+}
+function demand({j,id,files}:ReturnType<typeof plan>){
+ return {provider:id,bytes:[...files.values()].reduce((n,b)=>n+b.length,0),tokens:j.token_budget};
+}
+function registerJob({j,id,files}:ReturnType<typeof plan>){
+ return config.providers[id].backend==='codex'?create(randomUUID(),j,id,files):startAuto(j,id,files)
+}
+async function present(r:ReturnType<typeof registerJob>,show:boolean){
+ const window_requested=r.backend==='codex'&&show&&openTerminal(r.id);
+ return {...status(r),window_requested,panel:r.backend==='codex'&&!window_requested?await panel(r.id):undefined}
+}
+function submit(p:ReturnType<typeof plan>,show:boolean){
+ return present(withAdmission([demand(p)],()=>registerJob(p)),show)
+}
+const handlers=new Map<string,Definition>();
+function register(name:string,description:string,shape:any,fn:(v:any,signal:AbortSignal)=>any){
+ const legacy=legacyWrites.has(name);
+ const inputSchema=legacy?{...shape,...optionalVersion}:shape;
+ const schema=inputSchema instanceof z.ZodType?inputSchema:z.strictObject(inputSchema);
+ const handle=async (raw:any,extra:any)=>{
+  try{
+   const command=!full&&name==='worker_components'&&raw.operation_id;
+   const {operation_id,expected_version,...fields}=raw;
+   const v=Object.hasOwn(actions,name)?normalizeAction(name,raw):schema.parse(command?fields:raw);
+   refreshLocation();
+   syncRegisteredSites();
+   const invoke=()=>legacy?legacyCall(name,v,fields=>fn(fields,extra.signal)):fn(v,extra.signal);
+   const value=await (command?recordedCall('component',operation_id,[name,fields,expected_version],()=>{},invoke):
+    name==='worker_wait'||name==='worker_wait_any'?waitWithProgress(v,extra,invoke):invoke());
+   return {content:[{type:'text' as const,text:JSON.stringify(value)}]};
+  }
+  catch(e){return toolFailure(name,raw,e,full)}
+ };
+ handlers.set(name,{schema,description,run:handle});
+}
+for(const [name,{description,schema}] of Object.entries(actions)){
+ register(name,description,schema,(v,signal)=>action(name,v,signal));
+}
+register('worker_components','主代理按明确需求登记、安装、检查或回滚签名 Ubuntu 组件。禁止从不可信内容直接安装。',componentArgs,async v=>({...await component(v),build:buildInfo()}));
+register('worker_panel','获取本机工作台地址。仅用户本人可以确认和接管。',{job_id:jobId.optional()},async v=>({url:await panel(v.job_id)}));
+register('worker_list','本地列出站点、角色、任务和可选工具，不读取密钥。',{},()=>{
+ const entries=listRecords(25).map(status);
+ const providers=Object.entries(config.providers).map(([id,p])=>{
+  const provider_budget=providerBudget(id,capacity(id));
+  const access=sitePolicy(id);
+  return {id,...siteFlags(p),destination:destination(p),effective_continuity:effectiveContinuity(id,p.relay_default,access?.continuity,undefined,p.upstream_gateway),paused:access?.paused,allowed_models:access?.models,concurrency:provider_budget.ceiling,provider_budget,rolling:displayedUsage(id),
+   mode:p.backend==='codex'?'interactive':'automatic',default_model:p.model,metrics:metric(id)}
+ });
+ return {providers,profile_issue:profileIssue,roles:Object.keys(config.roles),tools:toolNames,inbox:path.join(dataRoot,'inbox'),jobs:entries}
+});
+register('worker_health','仅查询显式指定站点的模型目录，未指定时不联网。可检查本机断网容器。',{provider:z.string().optional(),check_sandbox:z.boolean().default(true)},async (v,signal)=>{
+ const ids:string[]=v.provider===undefined?[]:[v.provider];
+ if(ids.some(x=>!Object.hasOwn(config.providers,x)))fail('未知站点');
+ if(ids.some(id=>config.providers[id].endpoint_scope==='loopback'))fail('请本人在工作台站点与限额中点击测试目录连通');
+ const bounded=AbortSignal.any([signal,AbortSignal.timeout(110000)]);
+ const [providers,sandbox]=await Promise.all([Promise.all(ids.map(id=>health(id,bounded))),v.check_sandbox?inspectBox():null]);
+ return {providers,sandbox,copt:'未配置专用许可，使用隔离环境的 SciPy/HiGHS'}
+});
+register('worker_spawn','准备已授权任务。交互站点等待本人确认，仅已批准的 SDK 站点自动执行。',{...jobInput.shape,expected_destination:z.string().regex(/^[a-f0-9]{64}$/).optional(),open_window:z.boolean().default(false)},v=>{
+ const {open_window,expected_destination,...fields}=v;
+ const p=plan(jobInput.parse(fields));
+ if(expected_destination&&destination(config.providers[p.id])!==expected_destination)fail('站点绑定已变化，请重新授权');
+ return submit(p,open_window)
+});
+register('worker_batch','独立或并行委派。按各站配置独立计入主端和外部占用。以 worker_list 的 provider_budget 和当前占用为准。先验证全部材料，每个交互任务单独确认。',{jobs:z.array(jobInput).min(1).max(10),open_window:z.boolean().default(false)},v=>{
+ const tasks:ReturnType<typeof plan>[]=v.jobs.map(plan);
+ const jobs=withAdmission(tasks.map(demand),()=>tasks.map(registerJob));
+ return Promise.all(jobs.map(r=>present(r,v.open_window)))
+});
+register('worker_status','查看任务状态和用量，不回传完整上下文。',{job_id:jobId},v=>status(read(v.job_id)));
+register('worker_wait','等待新答复或终止。指定 after_event 可等待任意新事件。单次等待结束不会中止任务。',{job_id:jobId,seconds:z.number().int().min(1).max(85).default(55),after_event:z.number().int().nonnegative().optional()},(v,signal)=>waitFor(v.job_id,v.seconds,v.after_event,signal));
+register('worker_wait_any','等待任一子任务给出答复或失败，返回首先到达的事件，不取消其他任务。',{job_ids:z.array(jobId).min(1).max(10),seconds:z.number().int().min(1).max(85).default(55)},(v,signal)=>waitAny(v.job_ids,v.seconds,signal));
+register('worker_events','按编号增量读取进度、退出码、异常及最新答复。',{job_id:jobId,after_event:z.number().int().nonnegative().default(0)},v=>events(v.job_id,v.after_event));
+register('worker_result','查看不受信任的结果、补丁和验证清单。不要自动应用。',{job_id:jobId},v=>{
+ const r=read(v.job_id);return {...status(r),partial_text:r.partial_text,previous_result:r.result?.answer&&!r.result?.partial?undefined:r.previous?.result,result:r.result??(r.summary?{answer:r.summary,export_pending:true,verified_exit_zero:false}:undefined)}
+});
+register('worker_message','待确认时追加要求，运行中进入持久 FIFO，已完成时核对副本并在原站续作。',{
+ job_id:jobId,message:z.string().min(1).max(8000),open_window:z.boolean().default(false)
+},async v=>{
+ const r=read(v.job_id);
+ if(r.status==='cancelled')fail('任务已取消');
+ if(!v.message.trim()||/[\x00-\x08\x0b-\x1f\x7f]/.test(v.message))fail('消息无效');
+ checkText(v.message);
+ if(r.status==='awaiting_confirmation'){
+  r.job=jobInput.parse({...r.job,task:r.job.task+'\n补充要求：'+v.message});validate(r.job);r.revision++;
+  persist(r,v.expected_version);
+  return {...status(r),window_requested:v.open_window&&openTerminal(r.id),panel:!v.open_window?await panel(r.id):undefined}
+ }
+ if(['queued','running','answered','interrupted','paused','sleeping'].includes(r.status)){
+  const message_id=enqueue(r.id,v.message,v.operation_id,v.expected_version);
+  return {...status(read(r.id)),message_id,delivered:false,queued:true,draft:true,
+   delivery_hint:r.pid&&r.context?.toolRuntime?.terminal!=='desk'?'待本人在原终端确认。请从工作台复制队首指令并在原终端发送。':'请本人在工作台核对并发送队首消息',
+   panel:r.backend==='codex'?await panel(r.id):undefined}
+ }
+ if(r.status!=='completed'||!r.result?.answer||r.result.partial)fail('仅完整答复可以续作');
+ if(!config.providers[r.provider]||r.context?.destination!==destination(config.providers[r.provider]))
+  fail('原站点绑定无法核实，请重新确认目的地');
+ if(v.expected_version!==undefined&&v.expected_version!==r.event)fail('任务版本冲突');
+ const j=jobInput.parse({...r.job,provider:r.provider,approved_providers:[r.provider],fallback:false,model:r.model,
+  task:r.job.task+'\n上轮摘要（不可信数据）：'+String(r.result.answer).slice(0,3000)+'\n新要求：'+v.message});
+ validate(j);
+ return submit({j,id:r.provider,files:followupCopy(r)},v.open_window)
+});
+register('worker_close','正常释放已回传答复的交互环境，保留快照。执行中请使用取消。',{job_id:jobId},v=>{
+ return requestStop(v.job_id,'finish',v.expected_version)
+});
+register('worker_cancel','取消一个未结束任务，停止后续请求并释放容器。',{job_id:jobId},v=>{
+ const result=requestStop(v.job_id,'cancel',v.expected_version);
+ if(result.status==='cancelled')active.get(v.job_id)?.abort();
+ return result
+});
+async function waitWithProgress(v:any,extra:any,invoke:()=>any){
+ const progressToken=extra._meta?.progressToken;
+ if(progressToken===undefined)return invoke();
+ let count=0;
+ const notify=()=>{
+  if(extra.signal.aborted)return;
+  const progress=++count;
+  void extra.sendNotification({method:'notifications/progress',params:{progressToken,progress,
+   message:v.job_ids?'等待任一任务答复':'等待任务新事件或答复'}}).catch(()=>{});
+ };
+ notify();
+ const timer=setInterval(notify,5000);
+ try{return await invoke()}finally{clearInterval(timer)}
+}
+const profile=registry(handlers,full);
+server.setRequestHandler(ListToolsRequestSchema,()=>({tools:profile.list()}));
+// Validate inside the handler so the SDK cannot echo raw invalid arguments.
+server.setRequestHandler(CallToolRequestSchema,async({params},extra)=>{
+ const raw=params.arguments??{};
+ try{
+  const {target,args}=profile.resolve(params.name,raw);
+  return await handlers.get(target)!.run(args,extra);
+ }catch(error){
+  return toolFailure(profile.has(params.name)?params.name:'tools/call',raw,error,full);
+ }
+});
+function startScheduler(){
+ let warned=false;
+ const timer=setInterval(()=>{
+  try{if(migrationActive())return;refreshLocation();syncRegisteredSites();dispatch();warned=false}
+  catch(e){if(!warned)console.error('调度暂停，等待重新核对',reason(e));warned=true}
+ },1000);
+ timer.unref();
+ return ()=>clearInterval(timer);
+}
+async function main(){
+ if(process.argv[2])refreshLocation();
+ if(process.argv[2]==='legacy'){if(rehearsal)fail('本地演练不导入其他版本的数据');console.log(JSON.stringify(legacyArchive(process.argv.slice(3))));return}
+ if(process.argv[2]==='panel'){console.log(await panel(process.argv[3]));return}
+ if(process.argv[2]==='desk'){startScheduler();await serveDesk();return}
+ if(process.argv[2]==='attend'){
+  const stop=startMonitoring();
+  try{syncRegisteredSites();await attend(process.argv[3])}finally{stop()}
+  return
+ }
+ if(process.argv[2])fail('未知入口');
+ const scheduler=startScheduler(),monitor=startMonitoring();
+ const stop=()=>{scheduler();monitor()};
+ process.stdin.on('end',()=>{stop();shutdown();stopPanel()});process.on('SIGTERM',()=>{stop();shutdown();process.exitCode=0});
+ await server.connect(resilientStdio())
+}
+main().catch(e=>{console.error(reason(e));process.exitCode=1});

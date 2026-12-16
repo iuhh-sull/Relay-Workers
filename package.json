@@ -1,0 +1,50 @@
+{
+  "name": "relay-workers-kit",
+  "version": "2.0.1",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "tsc --noEmit && node test/main/dependencies.mjs && node test/main/schema.mjs",
+    "package": "npm run check && npm run build && python3 -B release/package.py",
+    "test": "node test/run.mjs",
+    "test:v2": "node test/run.mjs --all",
+    "build:fixtures": "node test/run.mjs --build",
+    "test:release": "python3 -B test/deployment/test_release.py && python3 -B test/demo/verify.py"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@openai/agents": "0.23.2",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/addon-search": "0.16.0",
+    "@xterm/xterm": "6.0.0",
+    "acorn": "8.19.2",
+    "ajv": "8.20.0",
+    "codex-subagent-mcp": "0.6.1",
+    "diff": "9.0.0",
+    "diff2html": "3.8.16",
+    "dompurify": "3.5.1",
+    "eventsource-parser": "4.1.3",
+    "fflate": "0.8.4",
+    "highlight.js": "11.13.0",
+    "ignore": "7.0.18",
+    "ipaddr.js": "2.5.0",
+    "linkifyjs": "4.4.0",
+    "marked": "18.4.2",
+    "openai": "7.74.0",
+    "tokenx": "2.4.0",
+    "undici": "8.14.1",
+    "ws": "8.23.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "@types/ws": "8.18.2",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  }
+}

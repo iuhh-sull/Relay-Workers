@@ -1,13 +1,13 @@
 {
   "mcpServers": {
-    "relay-workers-v2": {
+    "relay-workers": {
       "command": "node",
       "args": [
         "server.mjs"
       ],
       "cwd": ".",
       "startup_timeout_sec": 30,
-      "tool_timeout_sec": 150
+      "tool_timeout_sec": 105
     }
   }
 }
