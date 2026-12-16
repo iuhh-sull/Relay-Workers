@@ -1,0 +1,84 @@
+# Relay Workers v2.0.1 发版说明
+
+Relay Workers 2.0.1（工作台协议 `27`、受限客户端协议 `1`）是面向 Windows 的外部助手隔离调度插件与本地工作台。原项目留在本地，工作台只把你核对过的文本或隔离副本放进 WSL2 容器，由本人确认启动并验收回传成果。
+
+## 下载与完整性核对
+
+请下载正式安装包及配套的 SHA256SUMS。GitHub 自动生成的源码包供开发者使用。
+
+| 文件名 | 大小 | 包内文件数 | SHA-256 |
+|---|---|---|---|
+| `Relay-Workers-2.0.1.zip` | 1,979,262 B | 51 | `7cf9db447698e06f9008122396931fb5360f58d5d4119903076c9e040728e199` |
+
+下载后请在 PowerShell 7 中核对压缩包摘要，再完整解压到新的空目录（保留 `.agents` 等隐藏目录），对照包内 `SHA256SUMS` 与脚本语法检查：
+
+```powershell
+(Get-FileHash -Algorithm SHA256 -LiteralPath .\Relay-Workers-2.0.1.zip).Hash -eq '7cf9db447698e06f9008122396931fb5360f58d5d4119903076c9e040728e199'
+
+# 进入解压后的新目录执行：
+Get-Content -LiteralPath .\SHA256SUMS | ForEach-Object {
+    $hash, $file = $_ -split '  ', 2
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ne $hash) { throw "文件不一致 $file" }
+}
+node.exe --check .\plugins\relay-workers\server.mjs
+node.exe --check .\plugins\relay-workers\client.mjs
+```
+
+## 从源码构建
+
+使用 Node.js 24、npm 和 Python 3，在 Linux 或 WSL 中从源码根目录执行以下命令。构建产物在 dist 目录，不需要配置模型密钥。
+
+~~~sh
+npm ci
+npm run package
+npm run test:release
+npm test
+~~~
+
+## 2.0.1 正式版主要变化
+
+### AI 调用与 MCP
+
+- `relay-workers-v2` 默认收敛为 9 个工具（`worker_discover`、`worker_spawn`、`worker_wait`、`worker_inspect`、`worker_message`、`worker_control`、`worker_panel`、`worker_admin`、`worker_memory`）。旧客户端若需沿用 35 个独立工具，在启动环境设置 `RELAY_MCP_PROFILE=full` 并重启即可。
+- `relay-restricted`（`client.mjs`）正式入口统一要求 `--mode live`。除绑定单一已有任务（策略 v3）外，新增 `--bundle` + `--copy read|write|exec` + `--command-review` 预设（策略 v4），可通过 `--expect-copy` 绑定审核过的材料包摘要与单一站点模型，禁用公开检索、自动切站和递归派单。
+- 按当次任务权限动态装配 `box` MCP（`list_files`、`read_file`、`edit_file`、`write_file`、`run`），支持静态参数解析与 `106` 项官方 CLI `0.177.4` 配置兼容分类。
+
+### 工作台体验
+
+- 移除早期离线演练入口，安装包不再预置任何模型站点。界面改为 4+1 结构：左侧提供「工作台」「任务看板」「调度队列」「独立助手」四个视图；会话区改为「对话」「变更与测试」「终端」「运行与恢复」四个工作区页签，右侧配「任务设置」抽屉与「当前状态」面板。
+- 浏览器本机自动读取各级 `.gitignore`、`.relayignore` 与 `.relayprivacy`，并支持导入外部忽略文件和手写临时规则，按清单分段校验 SHA-256；单次副本上限提高到 500 个文件、单文件 32 MiB、合计 64 MiB。
+- 非排队任务可在「新建任务」勾选「在这里核对并启动」直接预览放行。「变更与测试」支持单栏/双栏脱敏 Diff 对比与按轮次校验 SHA-256 的 `changes.patch` 下载；「终端」改用同源 WebSocket 实时推流，支持接管粘贴与 `Ctrl+Shift+F` 搜索；助手配置支持项目级覆盖与版本回滚。
+
+### 沙箱与安全
+
+- 交互任务在 WSL2 Ubuntu `amd64` 中运行固定版本与摘要的官方 Linux CLI `0.177.4`，结合 `systemd-run --user`、`bwrap`、Landlock ABI 3+ 与 `libseccomp2` 隔离执行。新增 2 / 4 / 8 GiB 三档内存和工作区容量配置，以及可选的沙箱内私有回环测试开关（需 Landlock ABI 4+，`127.0.0.1` 端口 `1040–65535` 或 `0`，不连通外网与宿主网关）。
+- 在「副本内执行」开启逐条命令确认后，`box` 的 `run` 改收 `argv` 数组（1–256 项、总长 ≤ 32 KiB），不经 `/bin/bash`，可选用镜像内置的 `codex execpolicy check` 本地校验 ≤ 32 KiB 的 `.rules`，未命中自动规则的命令经 `UNIX SEQPACKET` 通道等本人在工作台放行（默认 300 秒，可调 1–3600 秒）。
+- 本地记忆用 AES-256-GCM 密文与本机 HMAC 检索；项目说明（`.md` ≤ 32 KiB、单任务 16 项/64 KiB）经登记、启用、本人批准后带 HMAC-SHA-256 回执装配；站点密钥继续由 Windows DPAPI 保存在 `%LOCALAPPDATA%\CodexWorkerVaultV2`。
+
+### 本机回环网关与多站路由
+
+- 支持接入本机已启动的 Magpie（一键填入默认地址 `http://127.0.0.1:3425/v1`）、LiteLLM、Bifrost、Ollama 等 OpenAI Responses 流式服务，严格限制字面量 `127.0.0.1` / `[::1]` 与显式端口（1–65535），提供灵活路由与可选严格单站去向提醒、占位 Bearer 或 DPAPI 凭据。聚合网关默认最多补试 1 次，按模型隔离 429、503 和流中断冷却，目录单独计数。
+- 新站点默认每站独立 2 席并发；直连任务可在工作台勾选 1–7 个备用直连站点并在助手上限保存 2–8 个默认候选（聚合网关与严格去向站点不参与）。新增默认关闭的「设置 → 连接监测」，支持每 10 秒心跳采样与可选公网对照（`nodejs.org`、`www.python.org` 的 `robots.txt`），结果只保存代号和统计到 `connection-monitor.sqlite`。
+
+### 升级与迁移
+
+- `Open-Workbench.ps1` 支持 `-Local` 从当前解压目录直接启动；新增 `Maintain-Module.ps1`，可在同核心 2.0.1 下对 `panel` 与 `client` 做离线 `Inspect` / `Check` / `Plan` / `Update` / `Rollback` / `Recover`；`manage.ps1` 支持 `RestoreRuntime` 恢复更新前运行文件；「设置 → 保存位置与 WSL」支持安全迁移任务库、副本与监测记录；`server.mjs legacy` 支持对 1.1.0 静态导出副本做加密只读归档与校验（单批 128 MiB、20,000 文件）。
+
+## 升级提示
+
+如果你此前安装过2.0.0 或早期试用版，请先在原工作台保存任务并停止后台进程，保留新旧两个解压目录，在旧包目录注销旧插件后再从新版目录安装并核对：
+
+```powershell
+& '<旧包目录>\manage.ps1' -Action Check
+& '<旧包目录>\manage.ps1' -Action Remove
+& '<新包目录>\manage.ps1' -Action Install
+& '<新包目录>\manage.ps1' -Action Check
+```
+
+2.0.1 数据默认存放在 `%LOCALAPPDATA%\CodexWorkersV2`，原有 1.1.0 数据仍保留在 `%LOCALAPPDATA%\CodexWorkers`。只从当前新解压目录启动工作台界面（不走已安装插件缓存）时，先停掉原工作台后台再执行 `.\Open-Workbench.ps1 -Local`。详见 [MIGRATION.md](release/MIGRATION.md) 与 [MAINTENANCE.md](release/MAINTENANCE.md)。
+
+## 实测范围与已知限制
+
+- 2.0.1 版在隔离环境中通过 3 项发行包检查和 20 项基础测试，跳过 1 项需要 Windows 与 WSL 实机的测试。离线工作台首页返回 HTTP 200。
+- **2.0.0 历史联测记录**　Linux 模拟环境自动化回归 `469/472` 通过（3 项条件跳过）；浏览器工作台与官方 Linux CLI `0.177.4` 联测 `22/22` 通过；正式包离线安装与回退 `6/6` 通过。
+- **尚未在目标主机实测的范围**：Windows 真机部署与外层启动脚本、真实 WSL2 Ubuntu 镜像构建与运行、Windows DPAPI 真实凭据加解密、真实上游付费站点稳定性，以及真机 Magpie 与各第三方客户端的在线实际会话，均需在获授权的目标环境核对。当前版本暂不包含原生 Linux 或 macOS 后端。
