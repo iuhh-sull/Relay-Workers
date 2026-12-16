@@ -1,3 +1,4 @@
+import {t} from './i18n.js'
 import {patchIndex} from './patch-index.js'
 import {destinationNotice} from '../../shared/gateway.js'
 import type {Line} from './timeline.js'
@@ -9,6 +10,8 @@ import {gatewayView,waiting,milestones} from './gateway-view.js'
 
 export const e=escapeHTML
 const paths:Record<string,string>={
+  archive:'M3 4h18v5H3zM5 9v11h14V9M9 13h6',restore:'M4 10l5-5M4 10l5 5M4 10h10a6 6 0 0 1 0 12',
+  trash:'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
   menu:'M3 5h18M3 12h18M3 19h18', home:'M3 10l9-7 9 7v11h-7v-7h-4v7H3Z',
   board:'M3 4h18v16H3zM9 4v16M15 4v16', users:'M15 21v-3a6 5 0 0 0-12 0v3M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4q6 4 0 8m0 3q5 0 4 6',
   plus:'M12 4v16M4 12h16',close:'M5 5l14 14M19 5 5 19',side:'M3 4h18v16H3zM15 4v16',
@@ -17,7 +20,7 @@ const paths:Record<string,string>={
   settings:'M3 6h4m4 0h10M3 18h10m4 0h4M7 4h4v4H7zM13 16h4v4h-4z'
 }
 export const icon=(key:string)=>`<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[key]}"/></svg>`
-export const btn=(op:string,text:string,arg='',cls='',disabled='')=>`<button type="button" data-do="${e(op)}" data-arg="${e(arg)}" class="${e(cls)}" ${disabled?'disabled title="'+e(disabled)+'"':''}>${e(text)}</button>`
+export const btn=(op:string,text:string,arg='',cls='',disabled='')=>`<button type="button" data-do="${e(op)}" data-arg="${e(arg)}" class="${e(cls)}" ${disabled?'disabled title="'+e(t(disabled))+'"':''}>${e(t(text))}</button>`
 export const blank=(text:string)=>`<p class="blank">${e(text)}</p>`
 export const pre=(text:unknown)=>text==null||text===''?'':`<div class="copyBlock"><pre>${e(text)}</pre>${btn('copyBlock','复制')}</div>`
 const labels:Record<string,string>={
@@ -40,11 +43,11 @@ const labels:Record<string,string>={
   added:'新增',modified:'修改',deleted:'已删除',decision:'本人决定',comparison:'比对来源',
   proof:'依据摘要',reply:'答复编号',event:'事件序号',at:'记录时间'
 }
-export const label=(s?:string)=>s && Object.hasOwn(labels,s)?labels[s]:s||'—'
+export const label=(s?:string)=>t(s && Object.hasOwn(labels,s)?labels[s]:s||'—')
 export const status=(s:string,awaitingInput?:boolean)=>{
-  if (s==='interrupted'&&awaitingInput) return '<span class="status quiet">○ 等你回复</span>'
+  if (s==='interrupted'&&awaitingInput) return `<span class="status quiet">○ ${e(t('等你回复'))}</span>`
   const [tone,symbol]=s==='failed'?['bad','×']:pending(s)?['warn','!']:active(s)?['live','●']:ended(s)?['rest','■']:['quiet','○']
-  return `<span class="status ${tone}">${symbol} ${e(label(s))}</span>`
+  return `<span class="status ${tone}">${symbol} ${e(t(label(s)))}</span>`
 }
 export const pairs=(rows:[string,unknown][])=>`<dl>${rows.map(([k,v])=>`<div><dt>${e(k)}</dt><dd>${e(v??'—')}</dd></div>`).join('')}</dl>`
 export function structured(value:unknown,depth=0,field=""):string {
@@ -57,13 +60,20 @@ export function structured(value:unknown,depth=0,field=""):string {
   return depth===0||text.length>100||text.includes('\n')||/(?:^|_)(?:id|sha256|digest|hash|command|argv|stdout|stderr)$/i.test(field)
     ?pre(text):'<span class="scalar">'+e(text)+'</span>'
 }
-export const date=(stamp:string|number)=>new Date(stamp).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})
+export const date=(stamp:string|number)=>new Date(stamp).toLocaleString(typeof navigator!=='undefined'&&navigator.language?.toLowerCase().startsWith('zh')?'zh-CN':'en-US',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})
 export function jobCard(j:Job,id='') {
-  return `<button class="job ${id===j.id?'chosen':''}" data-do="job" data-arg="${e(j.id)}" title="${e(j.title)}">
-    <strong>${e(j.title||j.id)}</strong><span>${status(j.status,j.awaiting_input)} <small>${j.demo?'本地演练':e(label(j.provider))}</small><time>${e(date(j.updated))}</time></span></button>`
+  return `<div class="jobRow" data-job="${e(j.id)}"><button class="job ${id===j.id?'chosen':''}" data-do="job" data-arg="${e(j.id)}" title="${e(j.title)}">
+    <strong data-user-content>${e(j.title||j.id)}</strong><span>${status(j.status,j.awaiting_input)} <small>${j.demo?t('本地演练'):e(label(j.provider))}</small><time>${e(date(j.updated))}</time></span></button>
+    <button class="jobMore icon" type="button" data-do="jobMenu" aria-label="${e(t('会话操作'))} · ${e(j.title||j.id)}" aria-haspopup="menu" aria-controls="jobMenu" aria-expanded="false" title="${e(t('会话操作（也可右键）'))}">⋯</button></div>`
 }
 export const demoSample='统计今日完成数量，设计 3，开发 5，测试 7'
-export function board(jobs:Job[],mode:string,demo=false) {
+export function board(jobs:Job[],mode:string,demo=false,bucket='main') {
+  if(bucket!=='main'){
+    const trash=bucket==='trash'
+    return `<div class="row"><h1>${trash?'回收站':'已归档'}</h1>${btn('mainRecords','返回未归档')}</div>
+      <p>${trash?'删除的记录保留在本机。可恢复，也可永久删除以清理工作副本。':'归档不会停止助手。可通过右键或「⋯」取消归档。'}</p>
+      ${jobs.length?`<div class="recent">${jobs.map(j=>jobCard(j)).join('')}</div>`:blank(trash?'回收站中没有匹配的记录':'没有匹配的归档会话')}`
+  }
   const groups=['待处理','运行与排队','已答复与休眠','已结束']
   const lists=groups.map(()=>[] as Job[])
   for (const j of jobs) lists[pending(j.status)?0:ended(j.status)?3:active(j.status)?1:2].push(j)
@@ -100,12 +110,13 @@ export function sectionTabs(name:string){
 }
 export function taskSettings(d:Detail){
   return (d.tool_status?btn('taskTools','本次工具 · '+d.tool_status.enabled.length+' 开启'):'')+
-    settings.map(k=>btn('tab',({logs:'详细事件日志',config:'配置快照',permissions:'权限与范围',memory:'任务记忆',extensions:'扩展管理'} as Record<string,string>)[k],k)).join('')
+    settings.map(k=>btn('tab',({logs:'详细事件日志',config:'配置快照',permissions:'权限与范围',memory:'任务记忆',extensions:'扩展管理'} as Record<string,string>)[k],k)).join('')+
+    (!d.legacy&&d.bucket?btn('fileJob',d.bucket==='trash'?'恢复或永久删除':d.bucket==='archive'?'取消归档或删除':'归档或删除'):'')
 }
 const gateway=gatewayView({btn,e,pairs,tab,label,blank})
 export function identity(d:Detail) {
   const name=e(d.assistant_id && d.assistant_id!=='default'?d.assistant_id:label(d.role))
-  return `<h2><span class="assistantName" title="${name}">${name}</span> ${status(d.status,d.awaiting_input)}</h2><small>${d.demo?'本地演练 · 规则统计 · 未调用模型':e(label(d.provider))+' · '+e(d.model)+' · '+e(label(d.effort))} ${d.legacy?' · 旧版':''}</small>`
+  return `<h2><span class="assistantName" title="${name}">${name}</span> ${status(d.status,d.awaiting_input)}</h2><small>${d.bucket==='archive'?t('已归档')+' · ':d.bucket==='trash'?t('回收站')+' · ':''}${d.demo?t('本地演练')+' · 规则统计 · 未调用模型':e(label(d.provider))+' · '+e(d.model)+' · '+e(label(d.effort))} ${d.legacy?' · 旧版':''}</small>`
 }
 export function queueView(d:Detail,sentIds=new Set<string>()) {
   const entries=queue(d)

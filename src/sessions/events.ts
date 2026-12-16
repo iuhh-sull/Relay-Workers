@@ -29,7 +29,11 @@ export function append(s:Store,id:string,kind:string,detail:object={},now=Date.n
  const event=Number(row.seq);
  const notifications=eventNotices(kind,String(row.phase),detail,extra);
  const payload={...detail,kind,event,job_id:id,at:new Date(now).toISOString(),phase:row.phase,notifications};
- db.prepare('INSERT INTO events VALUES(?,?,?,?,?,?)')
+ // SQLite may reuse the largest rowid after erasure. Never let a new
+ // event fall behind an already connected workbench's global SSE cursor.
+ db.prepare(`INSERT INTO events(rowid,job,seq,kind,at,phase,body)
+   VALUES(max(coalesce((SELECT max(rowid) FROM events),0),
+    coalesce((SELECT CAST(value AS INTEGER) FROM meta WHERE key='events:floor'),0))+1,?,?,?,?,?,?)`)
    .run(id,event,kind,now,row.phase,vault.seal('event:'+id+':'+event,payload));
  db.prepare('INSERT OR IGNORE INTO outbox VALUES(?,?)').run(id,event);
  return event;

@@ -2,6 +2,7 @@ import {SearchAddon} from '@xterm/addon-search'
 import type {Terminal} from '@xterm/xterm'
 import type {FitAddon} from '@xterm/addon-fit'
 import {post,acknowledge,credentials,type Lease} from './protocol.js'
+import {t} from './i18n.js'
 
 declare global {
   interface Window {
@@ -11,6 +12,8 @@ declare global {
 }
 export type Frame={n:number;data:string}
 type Screen={live:boolean;gap?:boolean;items?:Frame[];n?:number}
+const rootStyle=()=>typeof document!=='undefined'&&typeof getComputedStyle==='function'?getComputedStyle(document.documentElement):undefined
+const cssValue=(style:CSSStyleDeclaration|undefined,name:string,fallback:string)=>style?.getPropertyValue(name).trim()||fallback
 export async function consume(after:number, frames:Frame[], write:(bytes:Uint8Array)=>Promise<void>, gap:()=>void) {
   for (const frame of frames) {
     if (!Number.isSafeInteger(frame.n) || frame.n<=after) continue
@@ -49,7 +52,7 @@ export class ConsoleView {
       if(this.socket){
         this.socket.close()
         if(this.lease)this.lost('本机连接已断开')
-        this.status.textContent='画面断开 · 正在重连'
+        this.status.textContent=t('画面断开 · 正在重连')
       }
     })
   }
@@ -132,7 +135,7 @@ export class ConsoleView {
     this.id=id
     const term=this.term=new window.Terminal({disableStdin:true,allowProposedApi:true,fontSize,scrollback:5000,
       fontFamily:'Consolas, "Cascadia Mono", monospace, "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC"',cursorBlink:false,
-      theme:{background:'#111922',foreground:'#e2edf1',cursor:'#6ce2bd'}})
+      theme:this.colors()})
     this.fit=new window.FitAddon.FitAddon()
     term.loadAddon(this.fit)
     // A screen observer can replay an old cursor query during resize or
@@ -153,6 +156,16 @@ export class ConsoleView {
     this.resize()
     this.connect(this.epoch)
   }
+  private colors(){
+    const style=rootStyle()
+    return {background:cssValue(style,'--terminal-bg','#101010'),
+      foreground:cssValue(style,'--terminal-fg','#eeeeee'),
+      cursor:cssValue(style,'--terminal-cursor','#ffffff')}
+  }
+  theme(dark:boolean){
+    if(this.term)this.term.options.theme=this.colors()
+    this.search?.clearDecorations()
+  }
   find(text:string,previous=false,incremental=false) {
     if(!text){this.clearSearch();return false}
     if(!this.term)return false
@@ -161,9 +174,12 @@ export class ConsoleView {
       this.term.loadAddon(addon)
       this.search=addon
     }
+    const style=rootStyle()
     const options={regex:false,incremental,decorations:{
-      matchBackground:'#735811',matchOverviewRuler:'#f3ce65',
-      activeMatchBackground:'#217460',activeMatchColorOverviewRuler:'#6ce2bd'
+      matchBackground:cssValue(style,'--terminal-match','#777'),
+      matchOverviewRuler:cssValue(style,'--terminal-match-ruler','#aaa'),
+      activeMatchBackground:cssValue(style,'--terminal-match-active','#555'),
+      activeMatchColorOverviewRuler:cssValue(style,'--terminal-match-ruler','#aaa')
     }}
     return previous?this.search.findPrevious(text,options):this.search.findNext(text,options)
   }
@@ -275,7 +291,7 @@ export class ConsoleView {
       this.pending?.finish(Error('未收到终端按键回执'))
       this.size=''
       if(this.lease)this.lost('连接已断开')
-      this.status.textContent='画面断开 · 正在重连'
+      this.status.textContent=t('画面断开 · 正在重连')
       window.setTimeout(()=>this.connect(epoch,connected?0:failures+1),connected?600:1200)
     }
   }
@@ -295,7 +311,7 @@ export class ConsoleView {
     }),()=>{if(active())this.missed=true})
     if(!active())return
     this.after=next
-    this.status.textContent=(this.missed?'输出有缺帧 · ':'')+'序号 '+next+(ws?' · 实时':' · 兼容模式')
+    this.status.textContent=t((this.missed?'输出有缺帧 · ':'')+'序号 '+next+(ws?' · 实时':' · 兼容模式'))
   }
   private async poll(epoch:number) {
     const term=this.term
@@ -309,7 +325,7 @@ export class ConsoleView {
       const screen=await post<Screen>('screen',{id:this.id,after:this.after,...resize})
       if (epoch!==this.epoch) return
       if (!screen.live) {
-        this.status.textContent='终端未连接 · 保留最近画面'
+        this.status.textContent=t('终端未连接 · 保留最近画面')
         if (this.lease) this.lost('终端已断开')
         delay=1500
       } else {
@@ -318,7 +334,7 @@ export class ConsoleView {
       }
     } catch (e) {
       if (epoch!==this.epoch) return
-      this.status.textContent='画面断开 · 正在重连'
+      this.status.textContent=t('画面断开 · 正在重连')
       if (this.lease) this.lost(e)
       delay=2000
     }

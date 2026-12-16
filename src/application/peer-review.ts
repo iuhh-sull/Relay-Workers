@@ -9,6 +9,7 @@ import {openExport} from '../artifacts/review.js';
 import {reviewedText} from '../artifacts/transfer.js';
 import {cancelled,flushOutbox,instructions,prepareJob,read,type RecordJob} from '../state.js';
 import {operationResult,store} from '../storage/database.js';
+import {purged} from '../storage/history.js';
 import {head,append} from '../sessions/events.js';
 import {writeFact} from '../sessions/facts.js';
 import {commitSubmission} from './submissions.js';
@@ -53,10 +54,10 @@ export function peerLinks(r:RecordJob){
    const {id,reply,answer_key,provider,assistant_id,role}=s.vault.open<Link>(String(row.key),row.value);
    const status=s.db.prepare('SELECT phase FROM tasks WHERE id=?').get(id)?.phase;
    return {id,reply,assistant_id,provider,status,current:answer_key===key,...(next?{role}:{})};
-  });
+  }).filter(link=>link.status!==undefined);
  }
- return {review_of:parent?{id:parent.id,reply:parent.reply}:undefined,reviews:children(false),
-  previous_stage:previous?{id:previous.id,reply:previous.reply}:undefined,next_stages:children(true)};
+ return {review_of:parent&&!purged(s,parent.id)?{id:parent.id,reply:parent.reply}:undefined,reviews:children(false),
+  previous_stage:previous&&!purged(s,previous.id)?{id:previous.id,reply:previous.reply}:undefined,next_stages:children(true)};
 }
 
 function prepare(q:Plan){

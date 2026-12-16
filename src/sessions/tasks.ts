@@ -7,6 +7,7 @@ import {randomUUID} from 'node:crypto';
 import {clean,fail} from '../policy.js';
 import type {RecordJob} from '../state.js';
 import {store,transaction,type Store} from '../storage/database.js';
+import {purged,type Bucket} from '../storage/history.js';
 import {append,cancelled,dir,mutate} from './events.js';
 import {current,decode,put} from './records.js';
 import {settle} from './queue.js';
@@ -32,6 +33,7 @@ export function read(id:string):RecordJob {
   if(row.preview)r.preview_text=s.vault.open<string>('preview:'+id+':'+row.write_event,row.preview)||undefined;
   return live(r);
  }
+ if(purged(s,id))fail('会话已永久删除');
  // Direct lookup only. No directory traversal or writes to v1 records.
  const file=path.join(folder,'task.json');
  if(!fs.existsSync(file))fail('任务不存在');
@@ -44,6 +46,19 @@ export function listRecords(limit=100,offset=0):RecordJob[]{
  const s=store();
  return s.db.prepare('SELECT * FROM tasks ORDER BY updated DESC,id LIMIT ? OFFSET ?')
   .all(limit,offset).map(row=>live(decode(s,row)));
+}
+// Filter before LIMIT. A buried record filed from a later page should be
+// immediately visible at the top of its destination, even after a restart.
+export function deskRecords(limit:number,offset:number,bucket:Bucket){
+ if(!Number.isSafeInteger(offset)||offset<0)fail('分页参数无效');
+ const s=store();
+ const query=bucket==='main'?
+  `SELECT t.*,h.version AS record_version FROM tasks t LEFT JOIN desk_history h ON h.job=t.id
+   WHERE h.bucket IS NULL OR h.bucket='main' ORDER BY t.updated DESC,t.id`:
+  `SELECT t.*,h.version AS record_version FROM desk_history h JOIN tasks t ON t.id=h.job
+   WHERE h.bucket=? ORDER BY h.version DESC`;
+ return s.db.prepare(query+' LIMIT ? OFFSET ?').all(...(bucket==='main'?[]:[bucket]),limit,offset)
+  .map(row=>({...live(decode(s,row)),bucket,record_version:Number(row.record_version??0)}));
 }
 // This is a transient UI projection. A preview must never advance seq,
 // rewrite the authoritative record or update a task's idle clock.

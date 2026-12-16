@@ -1,6 +1,6 @@
-# Relay Workers v2.0.2 发版说明
+# Relay Workers v2.0.3 发版说明
 
-Relay Workers 2.0.2（工作台协议 `27`、受限客户端协议 `1`）是面向 Windows 的外部助手隔离调度插件与本地工作台。原项目留在本地，工作台只把你核对过的文本或隔离副本放进 WSL2 容器，由本人确认启动并验收回传成果。
+Relay Workers 2.0.3（工作台协议 `27`、受限客户端协议 `1`）是面向 Windows 的外部助手隔离调度插件与本地工作台。原项目留在本地，工作台只把你核对过的文本或隔离副本放进 WSL2 容器，由本人确认启动并验收回传成果。
 
 ## 下载与完整性核对
 
@@ -8,12 +8,12 @@ Relay Workers 2.0.2（工作台协议 `27`、受限客户端协议 `1`）是面�
 
 | 文件名 | 大小 | 包内文件数 | SHA-256 |
 |---|---|---|---|
-| `Relay-Workers-2.0.2.zip` | 1,985,829 B | 51 | `8fccf4f9266a2046e1736a48f8ca3d22c3960938188dc0fff0ea31d0c651c41f` |
+| `Relay-Workers-2.0.3.zip` | 2,000,212 B | 51 | `c892a6a0d7e2563534cb30c5d67af77e7066c53de92527ad2002b4e8b4e0e9f0` |
 
 下载后请在 PowerShell 7 中核对压缩包摘要，再完整解压到新的空目录（保留 `.agents` 等隐藏目录），对照包内 `SHA256SUMS` 与脚本语法检查：
 
 ```powershell
-(Get-FileHash -Algorithm SHA256 -LiteralPath .\Relay-Workers-2.0.2.zip).Hash -eq '8fccf4f9266a2046e1736a48f8ca3d22c3960938188dc0fff0ea31d0c651c41f'
+(Get-FileHash -Algorithm SHA256 -LiteralPath .\Relay-Workers-2.0.3.zip).Hash -eq 'c892a6a0d7e2563534cb30c5d67af77e7066c53de92527ad2002b4e8b4e0e9f0'
 
 # 进入解压后的新目录执行：
 Get-Content -LiteralPath .\SHA256SUMS | ForEach-Object {
@@ -24,11 +24,11 @@ node.exe --check .\plugins\relay-workers\server.mjs
 node.exe --check .\plugins\relay-workers\client.mjs
 ```
 
-## 2.0.2 修复内容
+## 2.0.3 新增与更新
 
-- `打开子代理工作台.cmd` 内置 `-ExecutionPolicy Bypass`（仅作用于当次启动进程，不修改系统全局策略），解决 Windows 浏览器下载解压后双击启动被 PowerShell 未签名脚本策略（MOTW）拦截的问题。
-- `manage.ps1` 的路径比对兼容 Windows 扩展路径前缀 `\\?\`，修复配合新版 Codex CLI（如 `0.167+`）执行 `Install` / `Check` / `Update` / `Remove` 时的误报。
-- 更新中英文 README、工作台真机截图与启动说明。
+- **工作台中英文界面一键切换（i18n）**：新增前端中英双语切换（`zh` / `en`），覆盖导航、会话列表、任务状态、终端与操作提示，方便海外用户直接使用英文工作台。
+- **会话历史管理（归档 / 回收站 / 永久删除）**：新增对已结束会话的归档、取消归档、移入回收站、恢复、永久删除与清理重试能力；操作受版本锁与二次确认保护，自动拦截仍处于运行/投递/前置依赖状态的会话，避免误删。
+- **保留 2.0.2 启动器与路径修复**：`打开子代理工作台.cmd` 内置 `-ExecutionPolicy Bypass`，`manage.ps1` 兼容 Windows `\\?\` 扩展路径前缀。
 
 ## 从源码构建
 

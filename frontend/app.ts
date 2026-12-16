@@ -23,8 +23,10 @@ import {compareDialog} from './components/compare.js'
 import {taskNotesFields,wireTaskNotes,chosenNotes} from './components/task-notes.js'
 import {assistantsView,centers,managementPanel,manageAction} from './components/management.js'
 import {Timeline} from './components/timeline.js'
-import {post,action,acknowledge,active,ended,pending,direct,queue,validId,JobPages,onUpdate,validateDetail,visibleRange,
-  type Job,type Page,type Detail,type Data} from './components/protocol.js'
+import {post,action,acknowledge,active,ended,pending,direct,queue,validId,onUpdate,validateDetail,visibleRange,
+  type Job,type Page,type Detail,type Data,type Bucket} from './components/protocol.js'
+import {HistoryLists,recordMenu,recordAction,changeRecord} from './components/job-history.js'
+import {initializeLocale,locale,setLocale,t,localize,localizePage,type Locale} from './components/i18n.js'
 import {btn,board,blank,banner,demoSample,e,icon,identity,insights,jobCard,label,pane,pairs,pre,queueView,status,structured,tabs,taskNavigation,taskSettings,scopeSummary} from './components/view.js'
 import {terminalSearch} from './components/terminal-search.js'
 import {ConsoleView} from './components/terminal.js'
@@ -40,7 +42,8 @@ const project=$<HTMLSelectElement>('project'), filter=$<HTMLSelectElement>('filt
 const content=$('content'), list=$('jobs')
 const drafts=new Map<string,Draft>(), scrolls=new Map<string,number>()
 let composing=false
-const markup=new WeakMap<Element,string>()
+let lastNotice=''
+let markup=new WeakMap<Element,string>()
 let jobs:Job[]=[], filtered:Job[]=[], metadata:Page|undefined, more=false
 let current:Detail|undefined, extra:Data|undefined, readError='', id='', mode='home', tab='chat'
 let diffFile=0,diffKey=''
@@ -54,8 +57,10 @@ let compactSince=0, warned=false, working=false, split=false, connected=false, s
 let waitKey='',waitStart=0,waitWarned=false,lastGatewayRead=0
 const longWait='已等待两分钟。可在恢复页核对进度和操作，无需重复提交。'
 const pageSize=60
-const pages=new JobPages()
+const records=new HistoryLists()
+let bucket:Bucket='main'
 function render(el:HTMLElement,html:string) {
+  html=localize(html)
   if (markup.get(el)===html) return false
   const open=[...el.querySelectorAll('details')].map(item=>item.open)
   const focus=el.contains(document.activeElement)?document.activeElement as HTMLElement:undefined
@@ -70,8 +75,9 @@ function render(el:HTMLElement,html:string) {
   return true
 }
 function warn(text:string) {
+  lastNotice=text
   $('notice').hidden=false
-  $('notice').querySelector('span')!.textContent=text
+  $('notice').querySelector('span')!.textContent=t(text)
 }
 const terminal=new ConsoleView($('xterm'),$('frames'),controls,warn)
 const findTerminal=terminalSearch(terminal)
@@ -84,7 +90,16 @@ function preference(key:string,write?:string) {
 function theme(value:string) {
   document.documentElement.dataset.theme=value
   preference('theme',value)
+  const control=button('themeMode')
+  const black=value==='dark'||value==='system'&&matchMedia('(prefers-color-scheme: dark)').matches
+  control.textContent=black?'◐':'◑'
+  control.title=t(black?'切换到白色主题':'切换到黑色主题')
+  control.setAttribute('aria-label',control.title)
+  terminal.theme(black)
 }
+matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change',()=>{
+  if((preference('theme')??'system')==='system')theme('system')
+})
 function jobsView() {
   const {start,end}=visibleRange(filtered.length,list.scrollTop,list.clientHeight)
   render(list,filtered.length?
@@ -92,34 +107,48 @@ function jobsView() {
     blank(metadata?'暂无匹配的会话':'正在加载会话…'))
 }
 function navigation() {
+  const view=filter.value==='archive'||filter.value==='trash'?filter.value:'main'
+  if(view!==bucket){
+    bucket=view
+    list.scrollTop=0
+    void refreshList()
+  }
+  const rows=records[bucket].rows
+  more=records[bucket].pages.more
   if(current) {
-    const selected=jobs.find(j=>j.id===current?.job_id)
+    const selected=rows.find(j=>j.id===current?.job_id)
     if(selected&&new Date(selected.updated).getTime()<=new Date(current.updated).getTime()) {
       selected.status=current.status
+      selected.event=current.event
       selected.awaiting_input=current.awaiting_input
       selected.updated=current.updated
     }
   }
   const q=query.value.trim().toLowerCase()
   const selected=project.value
-  const projects=new Set(jobs.map(j=>j.project).filter((p):p is string=>!!p))
+  const projects=new Set([...jobs,...(bucket==='main'?[]:rows)].map(j=>j.project).filter((p):p is string=>!!p))
+  if(selected)projects.add(selected)
   if(render(project,'<option value="">所有项目</option>'+[...projects].map(p=>`<option>${e(p)}</option>`).join('')))
     project.value=projects.has(selected)?selected:''
-  const matches=jobs.filter(j=>(!assigned||(j.assistant_id??'default')===assigned)&&(!project.value||j.project===project.value) &&
-    [j.title,j.id,j.model,j.provider,j.role,label(j.role),label(j.provider),j.assistant_id].join(' ').toLowerCase().includes(q))
+  const match=(j:Job)=>(!assigned||(j.assistant_id??'default')===assigned)&&(!project.value||j.project===project.value) &&
+    [j.title,j.id,j.model,j.provider,j.role,label(j.role),label(j.provider),j.assistant_id].join(' ').toLowerCase().includes(q)
+  const matches=jobs.filter(match)
   const test:Record<string,(s:string)=>boolean>={
-    active,pending,done:s=>['answered','completed'].includes(s),sleep:s=>['sleeping','hibernating'].includes(s),archive:ended
+    active,pending,done:s=>['answered','completed'].includes(s),sleep:s=>['sleeping','hibernating'].includes(s)
   }
-  filtered=matches.filter(j=>test[filter.value]?.(j.status)??true)
+  filtered=bucket==='main'?matches.filter(j=>test[filter.value]?.(j.status)??true):rows.filter(match)
   $('count').textContent=String(matches.filter(j=>pending(j.status)).length)
-  $('loaded').textContent=`${filtered.length} / 已加载 ${jobs.length}`
+  $('loaded').textContent=t(`${filtered.length} / 已加载 ${rows.length}`)
+  const cleanup=bucket==='trash'?metadata?.cleanup:undefined
+  $('cleanup').hidden=!cleanup?.length
+  render($('cleanup'),cleanup?.length?'部分本地副本待清理'+cleanup.map(c=>btn('cleanupRecord','重试清理 · '+c.id.slice(0,8),c.id)).join(''):'')
   $('more').hidden=!more
   const running=matches.filter(j=>active(j.status))
   render($('activity'),running.map(j=>`<button data-do="job" data-arg="${e(j.id)}" title="${e(j.title)}">${e(label(j.role))} ${status(j.status,j.awaiting_input)}</button>`).join('')||'<small>暂无活动</small>')
   jobsView()
   if (!id && mode!=='assistants' && !Object.hasOwn(centers,mode)) render($('overview'),
     (assigned?btn('unassign','清除助手筛选 · '+assigned):'')+
-    (mode==='home'&&metadata&&!metadata.demo?quickStart():'')+board(filtered,mode,metadata?.demo))
+    (mode==='home'&&bucket==='main'&&metadata&&!metadata.demo?quickStart():'')+board(filtered,mode,metadata?.demo,bucket))
   document.querySelectorAll('#rail nav button').forEach(b=>b.classList.toggle('chosen',!id && b.getAttribute('data-do')===mode))
 }
 function receiptView(d:Detail) {
@@ -140,35 +169,35 @@ function controls() {
   const d=current
   if (!d) return
   const controlled=terminal.writable
-  $('owner').textContent=controlled?'已接管 · 世代 '+terminal.control?.generation:'只读观察'
+  $('owner').textContent=t(controlled?'已接管 · 世代 '+terminal.control?.generation:'只读观察')
   for (const key of ['take','terminalTake']) {
     const el=button(key)
-    el.textContent=controlled?'归还':'接管'
+    el.textContent=t(controlled?'归还':'接管')
     el.disabled=working || (!controlled && (!d.live || !terminal.supported || stale))
-    el.title=el.disabled?'需要在线终端与本地组件':''
+    el.title=el.disabled?t('需要在线终端与本地组件'):''
   }
   const blocked=working||stale||!!latestSubmission(d.job_id)?.busy
   receiptView(d)
   $('length').textContent=message.value.length+' / 8000'
-  button('send').textContent=direct(d)&&!queue(d).length?'发送':'排队'
+  button('send').textContent=t(direct(d)&&!queue(d).length?'发送':'排队')
   button('send').disabled=blocked || composing || !canSend(d) || !message.value.trim()
-  message.placeholder=canSend(d)?'Enter 提交，Shift + Enter 换行':'当前无法发送，可在本页保留草稿'
+  message.placeholder=t(canSend(d)?'Enter 提交，Shift + Enter 换行':'当前无法发送，可在本页保留草稿')
   const pause=button('pause')
   const paused=d.status==='paused'||(d.paused??diagnostics?.paused===true)
   const caps=d.capabilities??diagnostics?.capabilities as Record<string,unknown>|undefined
-  pause.textContent=paused?'继续':'暂停'
+  pause.textContent=t(paused?'继续':'暂停')
   pause.disabled=blocked||ended(d.status)||d.status==='awaiting_confirmation'||caps?.[paused?'resume':'pause']===false
-  pause.title=pause.disabled?'当前状态无法操作':'暂停保留消息队列，继续后仍需核对中断请求'
+  pause.title=t(pause.disabled?'当前状态无法操作':'暂停保留消息队列，继续后仍需核对中断请求')
   const steer=!!d.turnId && d.capabilities?.steer===true && !paused && !d.legacy && !queue(d).length && !controlled
   button('steer').disabled=blocked || composing || !steer || !message.value.trim()
-  button('steer').title=steer?'仅插入当前轮次':'当前运行时不支持插话，可排到下一轮'
+  button('steer').title=t(steer?'仅插入当前轮次':'当前运行时不支持插话，可排到下一轮')
   const interrupt=!!d.turnId && d.capabilities?.interrupt===true && !paused && !d.legacy && !controlled
   button('interrupt').disabled=blocked || !interrupt
-  button('interrupt').title=interrupt?'停止当前轮，保留队列和草稿':'当前运行时不支持单独停止本轮'
+  button('interrupt').title=t(interrupt?'停止当前轮，保留队列和草稿':'当前运行时不支持单独停止本轮')
   button('terminalPaste').disabled=blocked||!controlled||!!paused
   button('terminalEffort').disabled=blocked||!controlled||d.status!=='answered'||!!paused||!!d.retry
   button('terminalEffort').hidden=!!d.demo
-  button('terminalEffort').title='答复后接管终端，授权下一轮使用指定档位'
+  button('terminalEffort').title=t('答复后接管终端，授权下一轮使用指定档位')
   $('queueCount').textContent=`消息队列 · ${queue(d).length}${queue(d)[0]?.delivery_state==='uncertain'?' · 待核对':queue(d)[0]?.delivery_state?' · 等待回执':''}`
   $('outbox').hidden=!queue(d).length
 }
@@ -244,7 +273,7 @@ function display(restore=false) {
   $('xterm').hidden=!!snapshot
   if(snapshot){
     terminal.stop()
-    $('frames').textContent='历史画面 · 世代 '+snapshot.generation+' · 序号 '+snapshot.seq
+    $('frames').textContent=t('历史画面 · 世代 '+snapshot.generation+' · 序号 '+snapshot.seq)
     findTerminal.snapshot(snapshot.data)
   }else if (tab==='terminal') {findTerminal.live();terminal.open(id,fontSize)}
   if (!d.live && terminal.control) void terminal.giveBack().catch(err=>warn(String(err)))
@@ -295,7 +324,7 @@ async function refreshDetail() {
   try {
     const d=validateDetail(await post<Detail>('detail',{id:target}),target)
     if (seq!==detailSeq || id!==target || (current && d.event<current.event)) return
-    const first=!current, changed=current?.event!==d.event
+    const first=!current, changed=current?.event!==d.event||current?.record_version!==d.record_version
     const reloadHistory=first || !!timeline.error || current?.interactions!==d.interactions || current?.reply!==d.reply
     current=d
     if(changed)navigation()
@@ -340,28 +369,43 @@ async function refreshList(append=false) {
   }
   listing=true
   button('more').disabled=true
-  const offset=append?pages.offset:0
+  const view=bucket,offset=append?records[view].pages.offset:0
   try {
-    const page=await post<Page>('list',{offset,limit:pageSize})
+    const page=await post<Page>('list',{offset,limit:pageSize,bucket:view==='main'?undefined:view,history_after:records.cursor})
     if(!Array.isArray(page.jobs)) throw Error('列表格式异常')
     const keep=new Set([...drafts.keys(),id])
-    jobs=pages.merge(jobs,page,append,keep,pageSize)
-    for(const job of jobs)keep.add(job.id)
+    if(!records.merge(view,page,append,keep,pageSize)){
+      reloadList=true
+      return
+    }
+    jobs=records.main.rows
+    for(const group of [records.main,records.archive,records.trash])for(const job of group.rows)keep.add(job.id)
+    for(const move of page.moves??[]){
+      if(move.bucket==='purged'){
+        drafts.delete(move.id)
+        keep.delete(move.id)
+      }
+      if(move.id!==id)continue
+      if(move.bucket==='purged'||move.bucket==='trash'&&current?.bucket!=='trash'){
+        message.value=''
+        void overview('home')
+      }else if(current?.record_version!==move.version)void refreshDetail()
+    }
     for(const key of scrolls.keys())if(!keep.has(key.split('/')[0]))scrolls.delete(key)
     if(page.profile_issue&&page.profile_issue!==metadata?.profile_issue)warn(page.profile_issue)
     metadata=page
     $('demoFlag').hidden=!page.demo
-    document.title=page.demo?'Relay Workers · 本地演练':'Relay Workers · 助手工作台'
-    more=pages.more
-    $('connection').textContent=connected?'● 实时':'定时刷新'
+    document.title=t(page.demo?'Relay Workers · 本地演练':'Relay Workers · 助手工作台')
+  $('connection').textContent=t(connected?'● 实时':'定时刷新')
     navigation()
   } catch(err) {
     $('connection').textContent='连接异常 · 重试'
-    if(!metadata) {warn(String(err));render(list,blank('暂时无法读取会话'))}
+    if(!metadata||view!=='main')warn(String(err))
+    if(!metadata)render(list,blank('暂时无法读取会话'))
   } finally {
     listing=false
     button('more').disabled=false
-    if(loadNext && more) {loadNext=false;void refreshList(true)}
+    if(loadNext && more&&!reloadList) {loadNext=false;void refreshList(true)}
     else {
       loadNext=false
       if(reloadList) {reloadList=false;void refreshList()}
@@ -444,11 +488,12 @@ let submit:Submit|undefined
 function dialog(title:string,fields:string,caption='',handler?:Submit) {
   $('notice').hidden=true
   $('fields').oninput=$('fields').onchange=null
-  $('dialogTitle').textContent=title
-  $('fields').innerHTML=fields
+  $('dialogTitle').textContent=t(title)
+  $('fields').innerHTML=localize(fields)
   $('fields').scrollTop=0
   $('formError').textContent=''
-  button('submit').textContent=caption
+  button('submit').textContent=t(caption)
+  button('submit').classList.remove('destructive')
   button('submit').hidden=!handler
   submit=handler
   if(!modal.open) modal.showModal()
@@ -646,7 +691,7 @@ async function newTask(chosen='default',sample=false,preset='',clone?:Detail) {
   }
 }
 function settings() {
-  dialog('工作台设置',`<label>外观<select name="theme"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
+  dialog('工作台设置',`<label>外观<select name="theme"><option value="system">跟随系统</option><option value="light">白色</option><option value="dark">黑色</option></select></label>
     <label>终端字号<input name="font" type="number" required min="10" max="26" value="${fontSize}"></label>
     ${!metadata?.demo?'<div class="wrap">'+btn('storage','保存位置与 WSL')+btn('sandboxSettings','沙箱资源与测试')+btn('siteLimits','站点与限额')+btn('monitor','连接监测')+btn('environment','检查本机环境')+btn('shutdown','停止后台工作台','','danger')+'</div>':''}
     <p>Enter 发送或排队 · Shift + Enter 换行 · Ctrl K 搜索 · Esc 退出专注或全屏。会话草稿仅保存在此页面内存，刷新前请先排队。</p>`,'应用',v=>{
@@ -741,6 +786,20 @@ async function copyText(text:string){
 async function handle(op:string,arg:string) {
   switch(op) {
     case 'job':if(modal.open)dismiss();return openJob(arg)
+    case 'theme':{
+      const dark=document.documentElement.dataset.theme==='dark'||document.documentElement.dataset.theme==='system'&&matchMedia('(prefers-color-scheme: dark)').matches
+      theme(dark?'light':'dark')
+      return
+    }
+    case 'mainRecords':filter.value='all';return overview('home')
+    case 'fileJob':if(current)showRecordMenu({...current,id, title:current.task.slice(0,110)},$('taskSettings'));return
+    case 'cleanupRecord':{
+      const entry=metadata?.cleanup?.find(c=>c.id===arg)
+      if(!entry)throw Error('请刷新回收站')
+      return dialog('重试清理本地副本',pairs([['已删除会话',entry.id]])+'<p>只清理这条已永久删除记录的本地工作副本。</p>','重试清理',async()=>{
+        warn(await changeRecord({id:arg,record_version:entry.version},'cleanup',refreshList))
+      })
+    }
     case 'assistants':case 'board':case 'home':case 'pending':return overview(op)
     case 'tab':return selectTab(arg)
     case 'refresh':return refresh()
@@ -1091,7 +1150,7 @@ async function handle(op:string,arg:string) {
     }
     case 'pause':case 'retry':case 'compact':case 'checkpoint': {
       assertCurrent(d)
-      const name=op==='pause'&&button('pause').textContent==='继续'?'resume':op
+      const name=op==='pause'&&(current?.status==='paused'||current?.paused)?'resume':op
       const request=async()=>{
         assertCurrent(d)
         const result=await action('worker_'+name,writeParams(d))
@@ -1140,12 +1199,45 @@ async function handle(op:string,arg:string) {
 }
 
 
+const showRecordMenu=recordMenu($('jobMenu'),(job,op)=>void run(async()=>{
+  await recordAction(job,op,dialog,async command=>{
+    const note=await changeRecord(job,command,refreshList)
+    warn(command==='archive'&&!ended(job.status)?note+'。任务仍保留原状态。':note)
+  },openJob)
+}))
+function cardMenu(target:Element,point?:MouseEvent){
+  const row=target.closest<HTMLElement>('.jobRow')
+  if(!row||working||modal.open)return
+  const job=records[bucket].rows.find(item=>item.id===row.dataset.job)
+  if(job)showRecordMenu(job,row.querySelector<HTMLElement>('.jobMore')!,point)
+}
+document.addEventListener('contextmenu',ev=>{
+  if(!(ev.target as Element).closest('.jobRow'))return
+  ev.preventDefault()
+  cardMenu(ev.target as Element,ev)
+})
 document.querySelectorAll<HTMLElement>('[data-icon]').forEach(el=>el.insertAdjacentHTML('afterbegin',icon(el.dataset.icon!)))
+initializeLocale()
+localizePage(body)
+$<HTMLSelectElement>('language').value=locale()
+$<HTMLSelectElement>('language').onchange=()=>{
+  setLocale($<HTMLSelectElement>('language').value as Locale)
+  $<HTMLSelectElement>('language').value=locale()
+  localizePage(body)
+  document.title=t('Relay Workers · 助手工作台')
+  if(lastNotice)$('notice').querySelector('span')!.textContent=t(lastNotice)
+  markup=new WeakMap<Element,string>()
+  navigation()
+  if(current){display(true);renderPane(true)}
+  else navigation()
+  theme(preference('theme')??'system')
+}
 document.addEventListener('click',ev=>{
   const target=(ev.target as Element).closest<HTMLButtonElement>('button[data-do]')
   if(!target || target.disabled) return
   ev.preventDefault()
   const {do:op,arg}=target.dataset
+  if(op==='jobMenu')return cardMenu(target)
   if(target.closest?.('#taskDrawer'))$('taskDrawer').hidePopover()
   if(op==='copyAnswer'){
     const text=arg==='answer'?current?.answer:arg==='preview'?current?.preview_text:timeline.lines.find(line=>line.kind==='answer'&&line.seq===Number(arg))?.text
@@ -1190,6 +1282,10 @@ content.addEventListener('change',ev=>{
 })
 document.addEventListener('keydown',ev=>{
   if(ev.defaultPrevented || ev.isComposing || ev.keyCode===229 || modal.open || composing && ev.target===message) return
+  if((ev.key==='ContextMenu'||ev.shiftKey&&ev.key==='F10')&&(ev.target as Element).closest('.jobRow')){
+    ev.preventDefault()
+    return cardMenu(ev.target as Element)
+  }
   if(ev.key==='Enter' && ev.target===message && !ev.shiftKey && !ev.altKey) {
     ev.preventDefault()
     if(!ev.repeat && !button('send').disabled) button('send').click()
@@ -1230,6 +1326,9 @@ function connect() {
   if(stopped||!window.EventSource || events) return
   events=new EventSource('./updates')
   events.onopen=()=>{connected=true;refresh()}
+  events.addEventListener?.('history',ev=>{
+    if(Number((ev as MessageEvent).data)!==records.cursor)void refreshList()
+  })
   events.onerror=()=>{
     connected=false
     $('connection').textContent='重连中 · 定时刷新'

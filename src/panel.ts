@@ -19,6 +19,8 @@ import {root,state,fail,reason} from './policy.js';
 import {read,persist,UUID,messages,cancelled,recoverOrphans,flushOutbox,previewChanges} from './state.js';
 import {safeEnv} from './gateway.js';
 import {listJobs,describe,deskAction,changedJobs} from './application/workbench.js';
+import {historyVersion} from './storage/history.js';
+import {store} from './storage/database.js';
 import {startMonitoring} from './diagnostics/monitor.js';
 import {DeskSession} from './application/delivery.js';
 import {messageReceipt,prepareDraft} from './sessions/queue.js';
@@ -28,7 +30,7 @@ import {exportedArchive,exportedArtifact,exportedPatch} from './artifacts/review
 const address=path.join(state,'desk.json');
 const sessions=new Map<string,DeskSession>();
 const delay=(ms:number)=>new Promise(r=>setTimeout(r,ms));
-const protocol=27;
+const protocol=28;
 const archive=(pid:number)=>path.join(state,'desk-'+pid+'.json');
 function discover(file=address){
  try{
@@ -95,7 +97,7 @@ export async function serveDesk(){
    if(req.method==='GET'&&endpoint==='updates'&&req.headers.cookie?.split('; ').includes('rw='+cookie)&&(!req.headers.origin||req.headers.origin===origin)){
     if(migrationActive())return reply({error:'正在迁移，请稍候'},503);
     refreshLocation();
-    let cursor=changedJobs().cursor;
+    let cursor=changedJobs().cursor,history=historyVersion(store());
     const previews=new Map<string,string>();
     res.writeHead(200,{'Content-Type':'text/event-stream','X-Accel-Buffering':'no'});
     res.write('retry: 1500\n\n');
@@ -104,6 +106,11 @@ export async function serveDesk(){
      if(res.writableNeedDrain||migrationActive())return;
      try{
       const page=changedJobs(cursor);
+      const version=historyVersion(store());
+      if(version!==history){
+       res.write('event: history\ndata: '+version+'\n\n');
+       history=version;
+      }
       for(const job of [...page.jobs,...previewChanges(previews)])res.write('data: '+JSON.stringify(job)+'\n\n');
       cursor=page.cursor;
       if(++tick%60===0){res.write(': live\n\n');last=Date.now()}
@@ -129,7 +136,9 @@ export async function serveDesk(){
    refreshLocation();
    const id=q.id;
    if(['list','action','new','confirm','detail','rebuild'].includes(endpoint))syncRegisteredSites();
-   if(endpoint==='list')return reply(listJobs(q.offset,q.limit));
+   if(endpoint==='list')return reply(listJobs(q.offset,q.limit,q.bucket,q.history_after));
+   if(endpoint==='action'&&q.action==='local_history'&&['delete','purge'].includes(q.op)&&sessions.has(q.job_id))
+    fail('终端仍在运行或正在收尾，请先保存并结束');
    if(endpoint==='action')return reply(await deskAction(q));
    if(endpoint==='shutdown'){
     if(sessions.size)fail('仍有工作台托管的终端，请先正常结束并回收成果');

@@ -1,11 +1,15 @@
 import type {GatewayFlags} from '../../shared/gateway.js'
 export type Data = Record<string, unknown>
 export type Provider = GatewayFlags & {effective_continuity?:Data;id:string; model:string; efforts?:string[]; host?:string; paused?:boolean; models?:string[]}
+export type Bucket='main'|'archive'|'trash'
 export type Job = {
   id:string; title:string; status:string; role:string; provider:string; model:string
+  event?:number; bucket?:Bucket; record_version?:number
   awaiting_input?:boolean; updated:string|number; project?:string; assistant_id?:string; effort?:string; demo?:boolean
 }
-export type Page = {profile_issue?:string; jobs:Job[]; roles:string[]; providers:Provider[]; total?:number; hasMore?:boolean; demo?:boolean}
+export type Page = {profile_issue?:string; jobs:Job[]; roles:string[]; providers:Provider[]; total?:number; hasMore?:boolean; demo?:boolean
+  bucket?:Bucket; history_version?:number; reset_history?:boolean; moves?:{id:string;bucket:Bucket|'purged';version:number}[]
+  cleanup?:{id:string;version:number}[]}
 export type Message = {id:string; message:string; delivery_state?:'claimed'|'uncertain'; delivery_id?:string}
 export type Exclusions={restricted:number;limits:number;unreadable:number}
 // Older workbenches supplied only the next attempt, time and a reason.
@@ -16,6 +20,7 @@ export type RetryNotice={
   scope?:'request'|'site'|'model';retry_index?:number;retry_limit?:number
 }
 export type Detail = Omit<Job,'id'|'title'> & GatewayFlags & {
+  bucket?:Bucket; record_version?:number
   auto_destinations?:string[];job_id:string; task:string; revision:number; event:number; live:boolean; reply?:number
   usage:Record<string,number|string|boolean>; interactions?:number; preview_text?:string
   history?:string[]; activity?:string[]; preview?:string; answer?:string; showing_previous?:boolean
@@ -121,6 +126,12 @@ export class JobPages {
   private history=new Set<string>()
   offset=0
   more=false
+  forget(old:Job[],id:string){
+    const index=old.findIndex(row=>row.id===id)
+    if(index>=0&&index<this.offset)this.offset--
+    this.history.delete(id)
+    if(index>=0)old.splice(index,1)
+  }
   merge(old:Job[],page:Page,append:boolean,pinned:Set<string>,size:number) {
     const incoming=page.jobs.map(row=>({...row,demo:page.demo===true}))
     const prefix=old.slice(0,this.offset)

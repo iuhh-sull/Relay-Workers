@@ -3,6 +3,7 @@ import {fail} from '../core/errors.js';
 import {cancelled} from '../sessions/events.js';
 import {current} from '../sessions/records.js';
 import {store} from '../storage/database.js';
+import {purged} from '../storage/history.js';
 import type {RecordJob} from '../state.js';
 import type {Plan} from './plan.js';
 
@@ -13,6 +14,7 @@ const load=(id:string)=>current(store(),id);
 // copied into the next job. The stable answer key includes its reply number.
 export function prerequisites(plan:Plan,get:(id:string)=>RecordJob=load){
  return plan.depends_on.map(id=>{
+  if(get===load&&purged(store(),id))return {id,status:'deleted',reply:0,reason:'dependency_failed',receipt:undefined,key:undefined};
   const r=get(id),stopped=cancelled(id)||['cancelled','closed','failed'].includes(r.status);
   const key=stopped?undefined:answerKey(r);
   const check=key&&plan.requirement==='verified'?checkFor(r):undefined;

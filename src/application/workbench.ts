@@ -34,7 +34,10 @@ import {createHash} from 'node:crypto';
 import {clean,config,fail,profileIssue,localExtensionAction,localPermissionAction,localConfigAction} from '../policy.js';
 import {action} from '../interfaces/actions.js';
 import {notifications} from '../interfaces/wait.js';
-import {messages,settleMessage,read,status,listRecords,dir,readTerminalSnapshot,access,snapshot,instructions,factsSince,cancelled,type RecordJob} from '../state.js';
+import {messages,settleMessage,read,status,dir,readTerminalSnapshot,access,snapshot,instructions,factsSince,cancelled,type RecordJob} from '../state.js';
+import {deskRecords} from '../sessions/tasks.js';
+import {recordState} from '../storage/history.js';
+import {historyDelta,localHistory,pendingCleanup} from './history.js';
 import {backupSite,transferPreview} from '../handoff.js';
 import {capabilities} from '../orchestration/control.js';
 import {paused} from '../orchestration/scheduler.js';
@@ -50,14 +53,18 @@ import {rehearsal} from '../core/variant.js';
 import {cliEffortNotice} from '../providers/effort.js';
 import {localSandbox,sandboxSettings} from './sandbox.js';
 
-export function listJobs(offset=0,limit=60){
+export function listJobs(offset=0,limit=60,view:unknown='main',after?:number){
  if(!Number.isSafeInteger(limit)||limit<1||limit>200)fail('分页数量无效');
- const rows=listRecords(limit+1,offset),sites=readBudgetAt(state)?.sites;
+ const bucket=validator.enum(['main','archive','trash']).parse(view);
+ const delta=historyDelta(after);
+ const rows=deskRecords(limit+1,offset,bucket),sites=readBudgetAt(state)?.sites;
  const jobs=rows.slice(0,limit).map(r=>({id:r.id,project:projectOf(r),assistant_id:r.assistant_id,from:r.from,handoff:r.handoff,
+  event:r.event,bucket:r.bucket,record_version:r.record_version,
   title:clean(r.job.task).slice(0,110),provider:r.provider,model:r.model,role:r.job.role,effort:r.job.effort,
   awaiting_input:r.status==='interrupted'&&!!r.pid&&r.context?.awaitingInput===true&&!cancelled(r.id),
   status:cancelled(r.id)?'cancelled':r.status,updated:r.updated,created:r.created,tokens:r.meter.used,reply:r.reply??0}));
- return {demo:rehearsal,profile_issue:profileIssue,jobs,hasMore:rows.length>limit,roles:Object.keys(config.roles),
+ return {demo:rehearsal,profile_issue:profileIssue,jobs,bucket,...delta,cleanup:bucket==='trash'?pendingCleanup():undefined,
+  hasMore:rows.length>limit,roles:Object.keys(config.roles),
   providers:Object.entries(config.providers).filter(([,p])=>p.backend==='codex').map(([id,p])=>({id,...siteFlags(p),model:p.model,paused:sites?.[id]?.paused,models:sites?.[id]?.models,
    effective_continuity:effectiveContinuity(id,p.relay_default,sites?.[id]?.continuity,undefined,p.upstream_gateway),
    host:rehearsal?undefined:new URL(p.baseURL).host}))};
@@ -85,7 +92,7 @@ export function describe(id:string,live:boolean){
   try{files=sealedArtifacts(r)}
   catch{files=undefined;export_error='无法核对完整成果清单，请检查本地存储'}
  }
- return {...status(r),demo:rehearsal,command:undefined,assistant_id:r.assistant_id,task:r.job.task,role:r.job.role,tools:effective.tools,network:effective.network,
+ return {...status(r),...recordState(store(),id),demo:rehearsal,command:undefined,assistant_id:r.assistant_id,task:r.job.task,role:r.job.role,tools:effective.tools,network:effective.network,
   project:projectOf(r),dependencies:dependencySummary(r),instruction_files:r.context?.extensions?.resources,instruction_issue:notesIssue,
   scope_conflict:staged||r.pid||r.context?.restorable||r.context?.workPoint?siteIssue(r)??scopeConflict(r.job,r.provider)??notesIssue:undefined,
   recovery_files:!live?recoveryFilesInfo(r):undefined,
@@ -118,6 +125,7 @@ export async function deskAction(q:any){
   return health(q.provider,AbortSignal.timeout(15000));
  }
  if(name==='local_task_tools')return taskTools(args);
+ if(name==='local_history')return localHistory(args);
  if(name==='local_command')return reviewCommand(args);
  if(name==='local_notifications')return notifications(args.job_id,args.after_event??0);
  if(name==='local_environment')return localEnvironment(args);
