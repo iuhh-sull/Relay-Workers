@@ -8,12 +8,12 @@ Relay Workers 2.1.0（工作台协议 `31`、受限客户端协议 `1`）是面�
 
 | 文件名 | 大小 | 包内文件数 | SHA-256 |
 |---|---|---|---|
-| `Relay-Workers-2.1.0.zip` | 2,111,068 B | 51 | `39409551d0aab240f07dd22373723f5adc4438f22197124249110e9e8869f157` |
+| `Relay-Workers-2.1.0.zip` | 2,111,042 B | 51 | `80b8f732043727f983439721f649e0c3253f4cb447fb77d73c54d402772c25f0` |
 
 下载后请在 PowerShell 7 中核对压缩包摘要，再完整解压到新的空目录（保留 `.agents` 等隐藏目录），对照包内 `SHA256SUMS` 与脚本语法检查：
 
 ```powershell
-(Get-FileHash -Algorithm SHA256 -LiteralPath .\Relay-Workers-2.1.0.zip).Hash -eq '39409551d0aab240f07dd22373723f5adc4438f22197124249110e9e8869f157'
+(Get-FileHash -Algorithm SHA256 -LiteralPath .\Relay-Workers-2.1.0.zip).Hash -eq '80b8f732043727f983439721f649e0c3253f4cb447fb77d73c54d402772c25f0'
 
 # 进入解压后的新目录执行：
 Get-Content -LiteralPath .\SHA256SUMS | ForEach-Object {
