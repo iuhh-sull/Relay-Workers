@@ -14,9 +14,10 @@ const cliDefaults:Values={allow_login_shell:true,background_terminal_max_timeout
 const relayDefaults:Values={model:'已授权渠道默认模型',model_reasoning_effort:'按渠道，缺省由客户端选择',
  web_search:'默认 disabled，批准的检索任务 live',hooks:'关闭',plugins:'关闭',skills:'跳过宿主技能发现',
  mcp_servers:'按任务授权装配 box',model_provider:'relay',model_providers:'仅指定的隔离代理',
- analytics:{enabled:false},feedback:{enabled:false},sandbox_mode:'read-only',approval_policy:'on-request',
+ analytics:{enabled:false},feedback:{enabled:false},sandbox_mode:'默认 read-only，原生命令在外层隔离容器内用 danger-full-access',approval_policy:'默认 on-request，原生命令由 Relay 检查权限，CLI 用 never',
+ allow_login_shell:'原生命令关闭登录 Shell',shell_environment_policy:'原生命令使用本次任务的固定隔离入口',
  history:{persistence:'none'},project_doc_max_bytes:0,check_for_update_on_startup:false,
- features:'关闭应用、插件、钩子、多助手、Shell、统一执行、目标、图像生成与记忆',
+ features:'允许直接执行时开启 Shell 和统一执行，关闭应用、插件、钩子、多助手、目标、图像生成与记忆',
  memories:'关闭',goals:'关闭',apps:'关闭'};
 import {runtimeKeys,cliOptionKeys,cliSettings} from './runtime.js';
 export {runtimeKeys};

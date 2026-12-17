@@ -1,4 +1,4 @@
-# Relay Workers 2.1.0
+# Relay Workers 2.1.1
 
 在首页写下任务，选一次项目。以后可以直接开始，也可以让主端 Agent 准备好项目、助手和权限，只在需要时向你确认。助手在隔离副本里修改和测试，原项目由你决定是否合并。
 
@@ -12,6 +12,7 @@
 | 接着处理主端的草稿 | 打开原任务 →「核对并导入工作区」或「导入或复用工作区」。只想上传一次可用「选择或拖入本地目录」 |
 | 更换项目、调整权限或取消授权 | 首页「管理工作区」→「项目设置」或「撤销授权」 |
 | 迁移助手说明和技能 | 「独立助手」→「技能与 AGENTS.md」→「导出已勾选内容」。在目标助手点「导入说明或迁移包」，选择站点再保存 |
+| 让 Codex 改文件、运行测试 | 选「修改并测试」并允许直接执行。交互任务会自动开启 `exec_command` 和 `write_stdin`。在「本次工具」查看原生命令与 `apply_patch` 状态 |
 | 使用原生 Codex | 运行中的「终端」→「接管」→ 输入 `/` 打开菜单。用 `/skills` 或 `$` 选择技能，改模型请到「任务设置 → 本次设置」 |
 | 找到当前数据目录 | 「设置 → 保存位置与 WSL」。新安装优先使用可用的 `D:\CodexWorkersV2`，已有任务库保持原位置 |
 
@@ -102,7 +103,7 @@ node.exe --check .\plugins\relay-workers\client.mjs
 | 任务库、副本、本地记忆与监测记录 | 首次优先 `D:\CodexWorkersV2`，不适用时回到 `%LOCALAPPDATA%\CodexWorkersV2` | 可在「设置 → 保存位置与 WSL」迁到独立空目录。WSL 虚拟磁盘另行管理 |
 | 本机设置、客户端授权和存储位置记录 | `%LOCALAPPDATA%\CodexWorkersV2` | 随 Windows 用户保留 |
 | Windows DPAPI 密钥库 | `%LOCALAPPDATA%\CodexWorkerVaultV2` | 由 Windows DPAPI 按当前用户加密保存（`.dpapi` 与 `.bak`），不随任务目录迁移 |
-| 旧版 1.1.0 数据 | `%LOCALAPPDATA%\CodexWorkers` | 与 2.1.0 完全分开，互不覆盖 |
+| 旧版 1.1.0 数据 | `%LOCALAPPDATA%\CodexWorkers` | 与 2.1.1 完全分开，互不覆盖 |
 
 ## 文档导航
 
@@ -110,7 +111,7 @@ node.exe --check .\plugins\relay-workers\client.mjs
 - 沙箱、调度与排查：[沙箱与材料](SANDBOX.md) · [调度与用量](SCHEDULING.md) · [故障排查](TROUBLESHOOTING.md)
 - 本机网关接入：[本机回环网关与 Magpie](LOCAL-GATEWAY.md) · [Magpie 轮次适配与开源许可](MAGPIE.md)
 - 记忆、扩展与兼容：[本地记忆](MEMORY.md) · [扩展与规则](EXTENSIONS.md) · [配置兼容清单（106 项）](../src/config/COMPATIBILITY.md)
-- 多端接入与运维：[受限客户端指南](clients/README.md) · [架构与接口](ARCHITECTURE.md) · [模块维护](MAINTENANCE.md) · [升级与回退](MIGRATION.md) · [第三方声明](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.1.0)
+- 多端接入与运维：[受限客户端指南](clients/README.md) · [架构与接口](ARCHITECTURE.md) · [模块维护](MAINTENANCE.md) · [升级与回退](MIGRATION.md) · [第三方声明](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.1.1)
 
 ## 已验证范围与限制
 

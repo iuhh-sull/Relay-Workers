@@ -294,12 +294,15 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
   // independently check the current policy before allowing any command.
   const declaredAccess=(choice:typeof desired,report:typeof info)=>
    !rehearsal&&level(choice)==='write'&&maximum(r).run==='allow'&&report.command_isolation===true?'exec':level(choice);
-  const launch={structured:desired.run==='confirm',tool_gate:!rehearsal,initial:!wake,model:r.model,effort:r.job.effort,cli:r.context?.configSnapshot?.cli,
+  const nativeExec=(choice:typeof desired,report:typeof info)=>
+   !rehearsal&&choice.run==='allow'&&choice.read_file&&choice.list_files&&choice.write_file&&
+   report.command_isolation===true&&report.native_exec===1;
+  const launch={native_exec:nativeExec(desired,info),structured:desired.run==='confirm',tool_gate:!rehearsal,initial:!wake,model:r.model,effort:r.job.effort,cli:r.context?.configSnapshot?.cli,
    native_skills:rehearsal?undefined:nativeTaskSkills(r,files),
    search:desired.web_search,access:declaredAccess(desired,info),confirmedPrompt:wake?.prompt??instructions(rehearsal?r:{...r,job:scopedJob(r.job,desired)},files)};
   if(!rehearsal){
    const old=inventory(r);
-   r.context.toolRuntime={...toolInventory(info,launch.structured,!!view),applied:toolPolicy(r).version,
+   r.context.toolRuntime={...toolInventory(info,launch.structured,!!view),nativeExec:launch.native_exec,applied:toolPolicy(r).version,
     reload:old?.reload?.state==='preparing'?{...old.reload,state:'failed',message:'上次重载未确认，沿用当前授权'}:old?.reload};
   }
   const declarations=(methods:unknown)=>{
@@ -453,19 +456,20 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     candidate=new Box(deadline?Math.max(1,Math.ceil((deadline-Date.now())/1000)):0,ctrl.signal,diskSize(copies));
     const report=await candidate.info(target.run!=='off');
     fresh.access=declaredAccess(target,report);
+    fresh.native_exec=nativeExec(target,report);
     if(!['codex','codex-code-mode-host'].every(n=>report.available.includes(n))||fresh.structured&&report.structured_commands!==1)
      fail('新镜像缺少必需的执行组件');
     await candidate.stage(copies);
     matchWorkspace(copies,await candidate.collect());
     const ready=await prepareSession(candidate,fresh,size(),valid,Date.now,true);
     const declared=availableFrom(ready.methods);
-    if(!valid()||activeNames(target).some(k=>isBox(k)&&!declared.includes(k)))fail('新会话工具未就绪或权限已变化');
+    if(!valid()||activeNames(target,declared).some(k=>isBox(k)&&!declared.includes(k)))fail('新会话工具未就绪或权限已变化');
     const unlock=view?.lease?.lockSwitch();
     try{
      const next=structuredClone(r);
      completeRollover(next,confirmedPrompt);
      next.context!.lastHandoff.reason='tools';
-     next.context!.toolRuntime={...toolInventory(report,fresh.structured,!!view),declared,ready:true,
+     next.context!.toolRuntime={...toolInventory(report,fresh.structured,!!view),nativeExec:fresh.native_exec,declared,ready:true,
       applied:version,reload:{operation:request.operation,state:'applied'}};
      next.context!.terminal={...next.context!.terminal,switching:false};
      delete next.context!.awaitingInput;delete next.context!.permissionNotice;
@@ -502,7 +506,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     const out=stagedResult??(access(r.job)?save(id,files,await box!.collect(),r.job,evidence,n):{});
     stagedResult=out;
     r.result={...out,answer:r.summary||'任务中断，工作副本待核对',partial,
-     evidence:evidence.slice(-15),verified_exit_zero:!partial&&evidence.some(x=>x.tool==='run'&&x.state==='finished'&&x.code===0&&x.timeout===false&&!!x.result_sha256)};
+     evidence:evidence.slice(-15),verified_exit_zero:!partial&&evidence.some(x=>x.tool==='run'&&x.state==='finished'&&x.code===0&&!x.interrupted&&x.timeout===false&&!!x.result_sha256)};
     if(!partial){
      r.reply=n;r.status='answered';r.error=undefined;idleSince=Date.now();
      r.context={...r.context,restorable:!out.excluded}
@@ -734,7 +738,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     }
     if(!guard.event(e))continue;
     const inv=inventory(r);
-    if(inv&&e.tool==='run')inv.running=e.state==='started'?e.execution_id:undefined;
+    if(inv&&e.tool==='run')inv.running=guard.runningCommand;
     const row=evidenceRow(e);
     if(!guard.conflicted&&row.state==='finished')toolTime(r,row.duration_ms);
     evidence.push(row);if(evidence.length>2048)evidence.shift();
@@ -871,7 +875,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      if(acceptManual(id,r.generation??0,originalHead))note(r,'已核对原终端输入，队首消息已送达');
      originalHead=undefined;
     }
-    if(!confirmed&&shouldRollover(r)&&automaticHandoff(r)&&allowed()&&(r.meter.turns>0||!!before)){
+    if(!guard.uncertain&&!confirmed&&shouldRollover(r)&&automaticHandoff(r)&&allowed()&&(r.meter.turns>0||!!before)){
      if(r.job.max_turns&&r.meter.turns>=r.job.max_turns||r.job.token_budget&&r.meter.used>=r.job.token_budget)
       fail('预算已耗尽，保留原会话');
      if(!canRollover(r)){
@@ -884,7 +888,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      await replace(confirmedPrompt)
      }
     }
-    await freeze()
+    if(!guard.uncertain)await freeze()
    }catch(e){
     if(guard.uncertain){await stopUncertain();continue}
     current.settled=true;current.frames.finish(400,'');interrupt(reason(e))

@@ -257,7 +257,7 @@ function testsFor(r:RecordJob){
  const hash=(v:unknown)=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)?v:undefined;
  const sdk=r.backend==='sdk'&&!!result?.folder&&!!result?.tests_sha256&&r.job.output.includes('test_report');
  for(const t of rows){
-  if(t?.tool==='write_file'||t?.tool==='edit_file'||(t?.tool==='run'||sdk)&&(typeof t?.command!=='string'||!requestedTest(t.command))){
+  if(t?.tool==='write_file'||t?.tool==='edit_file'||t?.tool==='apply_patch'||(t?.tool==='run'||sdk)&&(typeof t?.command!=='string'||!requestedTest(t.command))){
    for(const prior of tests)prior.stale=true;
    pending.clear();
   }

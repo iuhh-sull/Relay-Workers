@@ -11,6 +11,7 @@ import pty
 import queue
 import re
 import select
+import shlex
 import signal
 import socket
 import struct
@@ -116,6 +117,9 @@ def arguments(q, port, event_id, command_socket=None, tool_socket=None):
     structured = structured_commands(q)
     if structured != bool(command_socket):
         raise ValueError('missing or unexpected command channel')
+    native = q.get('native_exec', False)
+    if type(native) is not bool or native and (q.get('access') != 'exec' or structured or not tool_socket):
+        raise ValueError('native execution requires a gated execution copy')
     settings={
         'model_provider':'relay','model_providers.relay.name':'Relay',
         'model_providers.relay.base_url':'http://127.0.0.1:%s/v1'%port,
@@ -123,11 +127,17 @@ def arguments(q, port, event_id, command_socket=None, tool_socket=None):
         'model_providers.relay.request_max_retries':0,'model_providers.relay.stream_max_retries':0,
         'model_providers.relay.supports_websockets':False,'web_search':'live' if q.get('search') else 'disabled',
         'features.apps':False,'features.plugins':False,'features.hooks':False,'features.multi_agent':False,
-        'features.shell_tool':False,'features.unified_exec':False,'features.skip_host_skill_discovery':True,
+        'features.shell_tool':native,'features.unified_exec':native,'features.skip_host_skill_discovery':True,
         'features.goals':False,'features.image_generation':False,'features.memories':False,
         'history.persistence':'none','analytics.enabled':False,'feedback.enabled':False,'project_doc_max_bytes':0,
         'check_for_update_on_startup':False,
     }
+    if native:
+        # unified_exec owns PTYs, session ids, timeout and stdin. The image
+        # already runs in bwrap --disable-userns. Never try to nest bwrap.
+        settings.update({'features.shell_snapshot': False, 'features.shell_snapshot_v2': False,
+                         'features.unified_exec_tty': True, 'allow_login_shell': False,
+                         'shell_environment_policy.set.RELAY_TASK_SHELL': str(pathlib.Path(tool_socket).with_name('bash'))})
     allowed_options = {
         'model_auto_compact_token_limit': lambda v: type(v) is int and 1 <= v <= 100000000,
         'model_auto_compact_token_limit_scope': lambda v: v in ('total', 'body_after_prefix'),
@@ -156,10 +166,11 @@ def arguments(q, port, event_id, command_socket=None, tool_socket=None):
         settings['mcp_servers.box.required']=True
         # Only methods granted by the explicit, per-task confirmation.
         allowed=['list_files','read_file']
-        if q['access'] in ('write','exec'):allowed.extend(['write_file','edit_file'])
+        if q['access'] in ('write','exec'):allowed.extend(['write_file','edit_file','apply_patch'])
         if q['access']=='exec':allowed.append('run')
         for tool in allowed:settings['mcp_servers.box.tools.'+tool+'.approval_mode']='approve'
-    args=['/usr/local/bin/codex','--sandbox','read-only','--model',q['model'],'--cd','/work','--ask-for-approval','on-request']
+    args=['/usr/local/bin/codex','--sandbox','danger-full-access' if native else 'read-only',
+          '--model',q['model'],'--cd','/work','--ask-for-approval','never' if native else 'on-request']
     for k,v in settings.items():args+=['-c',k+'='+json.dumps(v,separators=(',',':'))]
     if q.get('confirmedPrompt'):
         args+=['--',q['confirmedPrompt']]
@@ -291,7 +302,7 @@ class Terminal:
         self.gate = None
         self.permits = None
         self.catalog = None
-        self.running = None
+        self.running = set()
         structured = structured_commands(q)
         event_id = uuid.uuid4().hex
         self.report = pathlib.Path('/tmp/relay-events-' + event_id + '.jsonl')
@@ -317,6 +328,14 @@ class Terminal:
             env = dict(os.environ, HOME=self.home.name, CODEX_HOME=self.home.name,
                        TMPDIR=str(temporary), TMP=str(temporary), TEMP=str(temporary),
                        RUST_LOG='error', TERM='xterm-256color', COLORTERM='truecolor')
+            if q.get('native_exec'):
+                shell = pathlib.Path(self.home.name, 'bash')
+                fixed = ['/usr/bin/python3', '-I', '-B', '/tmp/command.py', '--native',
+                         event_id, self.permits.path, '/work',
+                         '1' if os.environ.get('RELAY_PRIVATE_LOOPBACK') == '1' else '0']
+                with shell.open('x') as out:
+                    out.write('#!/bin/sh\nexec ' + shlex.join(fixed) + ' "$@"\n')
+                shell.chmod(0o700)
             pid, fd = foreground_pty(args, env)
         except BaseException:
             if self.permits:
@@ -429,7 +448,7 @@ class Terminal:
             permits.checked = True
             permits.validate(permit)
         interrupt = q.get('interrupt')
-        if interrupt and permits and interrupt == self.running:
+        if interrupt and permits and interrupt in self.running:
             pathlib.Path(self.home.name, 'stop-' + interrupt).touch(mode=0o600)
         allow = None
         if decisions:
@@ -492,7 +511,10 @@ class Terminal:
                     if not permits.observe(event):
                         event.update(tool='journal',state='already_waiting',uncertain=False)
                 elif event.get('tool') == 'run':
-                    self.running = event['execution_id'] if event['state'] == 'started' else None
+                    if event['state'] == 'started':
+                        self.running.add(event['execution_id'])
+                    else:
+                        self.running.discard(event['execution_id'])
             if permit is not None:
                 permits.answer(permit['allow'] and not self.server.disconnected.is_set())
             results = [e for e in results if e.get('tool') != 'box_catalog']

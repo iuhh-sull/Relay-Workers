@@ -14,11 +14,15 @@ export class ExecutionGuard {
  private pending=new Set<string>();
  private seen=new Set<string>();
  private running=new Map<string,string>();
+ private interactive=new Set<string>();
  private executions=new Set<string>();
  private ambiguous=false;
  private resultHashes=new Map<string,string>();
  unknown(){this.ambiguous=true}
  get conflicted(){return this.ambiguous}
+ get runningCommand(){
+  for(const [id,tool] of this.running)if(tool==='run')return id
+ }
  get uncertain(){return this.ambiguous||!!this.pending.size||!!this.running.size}
  get ids(){return [...this.pending,...this.running.keys()]}
  /** Reserve each complete call before the first CLI-visible byte. */
@@ -34,14 +38,15 @@ export class ExecutionGuard {
   for(const id of next){this.pending.add(id);this.seen.add(id)}
  }
  event(e:any){
-  if(!['run','read_file','write_file','edit_file','list_files'].includes(e?.tool))return false;
+  if(!['run','read_file','write_file','edit_file','apply_patch','list_files'].includes(e?.tool))return false;
   if(typeof e.execution_id!=='string'||!/^[0-9a-f]{32}$/.test(e.execution_id)){this.ambiguous=true;return false}
   const id=e.execution_id;
   if(e.state==='started'&&!this.executions.has(id)&&this.executions.size<100000){
-   this.executions.add(id);this.running.set(id,e.tool)
+   this.executions.add(id);this.running.set(id,e.tool);
+   if(e.tool==='run'&&e.native===true)this.interactive.add(id)
   }
   else if(['finished','failed'].includes(e.state)&&this.running.get(id)===e.tool){
-   this.running.delete(id);
+   this.running.delete(id);this.interactive.delete(id);
    if(e.uncertain)this.ambiguous=true;
   }else this.ambiguous=true;
   return true
@@ -62,7 +67,10 @@ export class ExecutionGuard {
    if(prior&&prior!==hash)this.ambiguous=true;
    if(this.pending.delete(id)){this.resultHashes.set(id,hash);latest.push(item)}
   }
-  if(this.uncertain)fail('工具执行结果不明，已暂停，请先核对执行记录');
+  // A native exec receipt can return a session ID before the child exits.
+  // Let the client send write_stdin. Freeze, idle and rollover still require
+  // every command to finish and every call to have an unambiguous receipt.
+  if(this.ambiguous||this.pending.size||this.running.size!==this.interactive.size)fail('工具执行结果不明，已暂停，请先核对执行记录');
   return latest
  }
 }
@@ -90,7 +98,7 @@ export function evidenceRow(e:any){
  const validHash=(v:unknown)=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)?v:undefined;
  const command=clean(String(e.command??'')),stdout=clean(String(e.stdout??''));
  return {
-  execution_id:e.execution_id,tool:e.tool,state:e.state,
+  execution_id:e.execution_id,tool:e.tool,state:e.state,...(e.native===true?{native:true}:{}),
   duration_ms:Number.isSafeInteger(e.duration_ms)&&e.duration_ms>=0?e.duration_ms:undefined,
   command:e.tool==='run'?command.slice(0,2000):undefined,
   ...(e.tool==='run'&&typeof e.cwd==='string'?{cwd:clean(e.cwd).slice(0,200)}:{}),

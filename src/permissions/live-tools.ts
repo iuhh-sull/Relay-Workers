@@ -11,7 +11,7 @@ export type ToolPolicy={
 export type Inventory={
  protocol:1,terminal:'desk'|'standalone',declared:BoxName[],ready:boolean,connected:boolean,
  installed:boolean,structured:boolean,execution:boolean,review:boolean,loopback?:boolean,memory_gib?:number,components:string[],packages:string[],
- adapter?:'code'|'direct'|'none',running?:string,applied?:number,reload?:{operation:string,state:string,message?:string}
+ nativeExec?:boolean,adapter?:'code'|'direct'|'none',running?:string,applied?:number,reload?:{operation:string,state:string,message?:string}
 };
 export function binding(r:RecordJob){
  return createHash('sha256').update(JSON.stringify([r.id,r.context?.autoRoute??r.provider,r.model,r.assistant_id,r.revision,r.staged,r.context?.included])).digest('hex');
@@ -71,7 +71,7 @@ export function liveTools(r:RecordJob,policy=toolPolicy(r),cap=maximum(r)):LiveT
  }
  available.web_search=connected&&c.web_search;
  return {version:policy.version,choice:policy.choice,available,declared,ready:!!inv?.ready,installed:!!inv?.installed,
-  connected,structured:!!inv?.structured};
+  connected,structured:!!inv?.structured,nativeExec:inv?.nativeExec===true&&available.run==='allow'};
 }
 export function toolSummary(r:RecordJob){
  if(r.backend!=='codex'||!r.id||!r.job?.tools||!r.staged)return;
@@ -81,7 +81,7 @@ export function toolSummary(r:RecordJob){
  const running=!!r.pid;
  return {version:p.version,requested:p.choice,effective:s.available,enabled,pending:running?pending:[],
   terminal:running?(i?.terminal??'legacy'):'offline',connected:s.connected,protocol:i?.protocol,
-  declared:s.declared,adapter:i?.adapter,command_running:running&&!!i?.running,
+  declared:s.declared,adapter:i?.adapter,native_exec:s.nativeExec,command_running:running&&!!i?.running,
   reload:running&&p.reload&&i?.reload?.operation!==p.reload.operation?{state:'requested'}:i?.reload,
   last_denial:r.context?.lastToolDenial??r.context?.permissionNotice};
 }

@@ -6,6 +6,7 @@ import {safeName} from '../permissions/material.js';
 import {fail,type Job} from '../policy.js';
 import {Failure} from '../limits.js';
 import {declared} from './box-adapter.js';
+import {isNativeCommand} from './native-tools.js';
 
 export function incomplete(reason:string):never{
  throw new Failure('stream',true,0,false,0,'响应中断 · '+reason)
@@ -52,20 +53,23 @@ export function checkCapabilities(job:Job,tools:any,auxiliary:boolean){
  }
 }
 
-function authorize(job:Job,item:any):void{
+function authorize(job:Job,item:any,nativeExec=false):void{
  const {name,namespace}=item;
  if(item.type==='custom_tool_call'&&namespace==='functions'&&name==='exec'){
   // Validate every operation before releasing any part of the response.
   for(const {name,args} of codeModeCalls(item.input)){
-   authorize(job,{type:'function_call',name,arguments:JSON.stringify(args)});
+   authorize(job,{type:'function_call',name,arguments:JSON.stringify(args)},nativeExec);
   }
   return
  }
  const mode=access(job);
  const isBox=namespace==='mcp__box'||namespace==='box'||namespace==null;
  const key=name.replace(/^mcp__box__/,'');
+ if(nativeExec&&mode==='exec'&&!job.command_review&&item.type==='function_call'&&
+    (namespace==null&&isNativeCommand(name)||namespace==='functions'&&name==='wait'))return;
  if(isBox&&mode&&item.type==='function_call'){
   if(key==='list_files')return;
+  if(key==='apply_patch'&&(name!=='apply_patch'||namespace!=null)&&(mode==='write'||mode==='exec'))return;
   if(key==='read_file'||(key==='write_file'||key==='edit_file')&&(mode==='write'||mode==='exec')){
    let args;
    try{args=JSON.parse(item.arguments)}catch{incomplete('工具参数截断')}
@@ -89,7 +93,7 @@ function authorize(job:Job,item:any):void{
   key==='web__run'||key==='web_search'?'web_search':'unavailable')
 }
 
-export function checkItem(item:any,complete:boolean,job?:Job,tools?:any[]){
+export function checkItem(item:any,complete:boolean,job?:Job,tools?:any[],nativeExec=false){
  if(!item||typeof item.type!=='string')incomplete('无效输出项');
  if(item.id!=null&&!identifier(item.id))fail('输出项编号无效');
  if(complete&&item.status!=null&&item.status!=='completed')incomplete('输出项尚未完成');
@@ -109,7 +113,7 @@ export function checkItem(item:any,complete:boolean,job?:Job,tools?:any[]){
  if(!identifier(item.name)||!identifier(item.call_id))incomplete('工具标识不完整');
  if(item.namespace!=null&&!identifier(item.namespace))fail('工具命名空间无效');
  if(!declared(item,tools))throw new CapabilityDenied('unavailable','undeclared','declaration',item.name,item.type);
- if(job)authorize(job,item);
+ if(job)authorize(job,item,nativeExec);
  const args=item.type==='function_call'?item.arguments:item.input;
  if(typeof args!=='string'||!args.trim())incomplete('工具输入不完整');
  if(item.type==='function_call'){
@@ -118,11 +122,11 @@ export function checkItem(item:any,complete:boolean,job?:Job,tools?:any[]){
   if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))incomplete('工具参数格式错误')
  }
 }
-export function checkOutput(output:any,job?:Job,tools?:any[]){
+export function checkOutput(output:any,job?:Job,tools?:any[],nativeExec=false){
  if(!Array.isArray(output)||!output.length)incomplete('完成事件没有输出');
  const calls=new Set<string>(),ids=new Set<string>();
  for(const it of output){
-  checkItem(it,true,job,tools);
+  checkItem(it,true,job,tools,nativeExec);
   if(it.id){
    if(ids.has(it.id))fail('重复输出项编号');
    ids.add(it.id)

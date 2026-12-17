@@ -42,7 +42,7 @@ const stage=async(t,next,{view=true,job={},count=182,bundle,resources}={})=>{
   throw Error(JSON.stringify([last.status,last.error,last.activity.slice(-5),last.context.permissionNotice]))
  }
  t.after(async()=>{try{if(!ended)api.requestStop(id,'cancel');await running}finally{for(const f of cleanup)await f()}})
- const finish=async()=>{api.requestStop(id,'finish');await running;assert.equal(read().status,'completed')}
+ const finish=async(expected='completed')=>{api.requestStop(id,'finish');await running;assert.equal(read().status,expected)}
  return {...h,id,desk,read,wait,finish}
 }
 
@@ -84,6 +84,79 @@ const change=async(h,fields={},extra={})=>{
 }
 const send=(h,text)=>h.desk.deliver({operation_id:randomUUID(),text,expected_version:h.read().event})
 const answered=n=>r=>r.status==='answered'&&r.reply===n
+
+test('官方 CLI 原生 exec_command → write_stdin → apply_patch → 回收副本',{timeout:32000},async t=>{
+ const call=(name,args)=>({type:'custom_tool_call',namespace:'functions',name:'exec',status:'completed',
+  id:'ctc_'+randomUUID(),call_id:'call_'+randomUUID(),input:'text(await tools.'+name+'('+JSON.stringify(args)+'))'})
+ const receipt=(body,request)=>{
+  const found=body?.input.find(x=>x.type==='custom_tool_call_output'&&x.call_id===request?.call_id)?.output
+  return Array.isArray(found)?found.map(p=>p.text).join('\n'):found??''
+ }
+ const start=call('exec_command',{tty:true,yield_time_ms:300,
+  cmd:`printf 'NATIVE_READY\\n'; test -t 0 && test -t 1 && IFS= read -r -t 10 line && printf 'NATIVE_DONE:%s\\n' "$line" > ${target} && cat ${target}`})
+ const edit=call('apply_patch',`*** Begin Patch
+*** Update File: ${source}
+@@
+ # Sample task
+-Read this fixture and verify the output.
++Changed by apply_patch.
+*** End Patch
+`)
+ let input
+ const h=await stage(t,(body,n)=>{
+  if(n===1)return start
+  if(n===2){
+   // The fake provider must use the live CLI's ID, never a fixture ID.
+   const session=/(?:session_id["\\]*\s*:\s*|session ID\s+)(\d+)/i.exec(receipt(body,start))
+   if(!session)return message('NO_SESSION')
+   input=call('write_stdin',{session_id:Number(session[1]),chars:'hello-42\n',yield_time_ms:1000})
+   return input
+  }
+  if(n===3)return edit
+  return message('DONE')
+ },{count:1})
+ const r=await h.wait(r=>answered(1)(r)||r.status==='interrupted')
+ const receipts=[start,input,edit].map((c,i)=>receipt(h.requests[i+1],c))
+ const detail=JSON.stringify([r.activity.slice(-5),r.context.permissionNotice,r.error,receipts])
+ assert.equal(r.status,'answered',detail)
+ assert.equal(r.context.toolRuntime.nativeExec,true,detail)
+ assert.match(receipts[0],/NATIVE_READY/,detail)
+ assert.match(receipts[1],/NATIVE_DONE:hello-42/,detail)
+ assert.ok(receipts[2],detail)
+ assert.equal(r.result.answer,'DONE',detail)
+ assert.equal(h.requests.length,4)
+ const expected=[[target,'NATIVE_DONE:hello-42\n'],[source,'# Sample task\nChanged by apply_patch.\n']]
+ for(const [name,text] of expected){
+  assert.equal(fs.readFileSync(path.join(h.work,name),'utf8'),text,detail)
+  assert.equal(fs.readFileSync(path.join(r.result.folder,'files',name),'utf8'),text,detail)
+ }
+ const patch=fs.readFileSync(path.join(r.result.folder,'changes.patch'),'utf8')
+ assert.match(patch,/\+Changed by apply_patch\./)
+ assert.equal(digest(patch),r.result.patch_sha256)
+ const finished=r.result.evidence.filter(e=>e.state==='finished')
+ assert.deepEqual(finished.map(e=>e.tool),['run','apply_patch'],detail)
+ assert.equal(finished[0].code,0,detail)
+ await h.finish()
+})
+
+test('原生命令直接调用可在子目录执行，关闭命令后拒绝下一次执行',{timeout:20000},async t=>{
+ const run=fn('exec_command',{cmd:"printf '%s' 'native-ok' > proof.txt",workdir:'/work/sample'})
+ const denied=fn('exec_command',{cmd:'touch forbidden.txt'})
+ const h=await stage(t,(_,n)=>n===1?run:n===2?message('DONE'):denied,{count:2})
+ const r=await h.wait(answered(1))
+ const receipt=r.result.evidence.find(e=>e.state==='finished')
+ assert.equal(receipt?.native,true)
+ assert.equal(receipt.cwd,'sample')
+ assert.equal(r.result.verified_exit_zero,true)
+ assert.equal(fs.readFileSync(path.join(r.result.folder,'files/sample/proof.txt'),'utf8'),'native-ok')
+ assert.equal((await get(h)).native_exec,true)
+ assert.equal((await change(h,{run:'off'})).tools.native_exec,false)
+ send(h,'Check permission')
+ const stopped=await h.wait(r=>r.context.awaitingInput)
+ assert.equal(stopped.context.permissionNotice.executed,false)
+ assert.equal(fs.existsSync(path.join(h.work,'forbidden.txt')),false)
+ await h.finish('closed')
+})
 
 test('原生 box 请求只有项目编号时，CLI 将读取回执关联到该编号',{timeout:25000},async t=>{
  const call={id:'mcp_'+randomUUID(),type:'mcp_call',name:'read_file',server_label:'box',

@@ -150,6 +150,18 @@ export async function load(t,mode,onRequest,loopback){
   "export {thawWork} from './src/runtime/progress.ts';"
  ].join('\n')},outfile:out,platform:'node',format:'esm',bundle:true,packages:'external',plugins:[
   {name:'synthetic-environment',setup(b){
+   // Match test/run.mjs for targeted CLI tests that do not use its source copy.
+   b.onLoad({filter:/\/src\/config\/legacy-sites\.ts$/},args=>{
+    const source=fs.readFileSync(args.path,'utf8');
+    const profiles=JSON.parse(fs.readFileSync(path.join(root,'profiles.json'),'utf8')).providers;
+    const hosts=Object.entries(profiles).map(([name,{baseURL}])=>{
+     const {hostname}=new URL(baseURL);
+     assert.ok(hostname.endsWith('.example.org'));
+     return [name,baseURL,hostname];
+    });
+    const configure='for(const [name,url,host] of '+JSON.stringify(hosts)+')if(prior[name])Object.assign(prior[name],{url:digest(url),host:digest(host)});';
+    return {contents:source+'\n'+configure,loader:'ts'};
+   });
    b.onLoad({filter:/\/src\/box\.ts$/},args=>{
     const body=fs.readFileSync(args.path,'utf8');
     const start=body.indexOf('  if(!process.env.SystemRoot'),end=body.indexOf("  this.child.on('error'",start);

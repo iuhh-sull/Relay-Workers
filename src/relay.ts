@@ -80,7 +80,7 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
    const direct=!code&&tools.some(t=>t.type==='function'||t.type==='namespace'&&['box','mcp__box'].includes(t.name));
    hooks.inventory?.(code?'code':direct?'direct':'none');
    if(code&&live.declared.length){
-    const text=describeTools(live.available,live.declared);
+    const text=describeTools(live.available,live.declared,live.nativeExec);
     v.input.push({role:'developer',content:[{type:'input_text',text}]});
    }else if(direct&&live.version>0){
     // A long-lived client may retain an older declaration after revocation.

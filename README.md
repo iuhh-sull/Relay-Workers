@@ -20,6 +20,7 @@
 - **本地工作台（支持中英文切换）**：包含工作台、任务看板、调度队列、独立助手四个视图，内置离线 Markdown/代码渲染、会话归档与回收站管理。
 - **副本筛选与脱敏**：自动读取各级 `.gitignore`、`.relayignore`、`.relayprivacy`，启动前显示精确文件数、体积和 SHA-256。项目副本支持标准、大工程（最多 10,000 文件 / 单文件 8 GiB / 合计 16 GiB）和自定义三档。
 - **WSL2 内核级隔离**：在 WSL2 Ubuntu `amd64` 中通过 `systemd-run --user` + `bwrap` + Landlock + `seccomp` 运行固定版 Linux CLI，容器内看不到 `/mnt/c`、`/run/WSL`、`/run/docker.sock` 和宿主凭据。开启逐条命令确认后，`run` 不经 `/bin/bash`，按 `argv` 校验 `.rules` 并交由你点选放行。
+- **Codex 原生命令** 在允许直接执行的交互任务里自动启用 `exec_command` 和 `write_stdin`。读写副本可使用官方 `apply_patch` 引擎。工作台「本次工具」会显示当前可用项。
 - **原生 WebSocket 终端与并发回收**：随主题配色，支持 `/`、`/skills`、`$`、`/model` 以及运行中调整预算和空闲休眠。已答复会话立即释放模型并发槽位，空闲终端默认 10 分钟休眠。
 - **直连站点与本机网关**：支持 OpenAI Responses 接口的直连站点（密钥存 Windows DPAPI，支持多站备用切换）和本机回环网关（Ollama、LiteLLM、Bifrost、Magpie）。已登记的本机 Magpie 可随 Relay 自动拉起。
 - **MCP 与受限客户端**：主端 `relay-workers-v2` 默认提供 9 个精简工具（设 `RELAY_MCP_PROFILE=full` 可展开 35 个）；另有 `relay-restricted` 给第三方客户端按单任务或固定副本受限接入。
@@ -46,7 +47,7 @@
 
 ### 1. 下载并启动工作台
 
-从 [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.1.0) 下载 `Relay-Workers-2.1.0.zip`，完整解压到空目录（保留 `.agents` 等隐藏目录），直接双击根目录的 `打开子代理工作台.cmd` 即可启动。
+从 [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.1.1) 下载 `Relay-Workers-2.1.1.zip`，完整解压到空目录（保留 `.agents` 等隐藏目录），直接双击根目录的 `打开子代理工作台.cmd` 即可启动。
 
 <details>
 <summary>可选：解压后校验 SHA256SUMS / 解除下载标记 / 本地目录启动</summary>

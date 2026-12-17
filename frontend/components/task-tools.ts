@@ -35,8 +35,11 @@ function detail(s:State){
  const title=s.terminal==='desk'?'工作台托管':s.terminal==='standalone'?'独立终端':s.terminal==='legacy'?'旧版进程':'未连接'
  const stage=s.reload?.state
  return `<p>${title} · 授权 v${s.version} · 已开启 ${s.enabled.length} · 待生效 ${s.pending.length}</p>
+  ${s.native_exec?'<p><strong>'+t('Codex 原生命令已开启')+'</strong> · <code>exec_command</code> · <code>write_stdin</code></p>':''}
+  ${s.enabled.includes('apply_patch')?'<p>'+t('Codex 补丁引擎')+' · <code>apply_patch</code></p>':''}
+  ${s.connected&&s.effective.run==='allow'&&!s.native_exec?'<p>'+t('当前终端使用兼容命令。重载此任务可启用新版原生命令。')+'</p>':''}
   ${s.terminal==='legacy'?'<p class="alert">旧进程不会加载新代码。先在原终端回收成果，保留检查点和待发消息，用新版在原站恢复。</p>':''}
-  ${denial?`<p class="alert">${t('最近拒绝')} · ${e(t(denial.message))} (${e(denial.reason)})<br>${e(denial.tool)} · ${e(denial.stage)} · ${t(denial.executed===false?'未执行':'请先核对回执')}<br>${e(denial.alternative)}</p>`:''}
+  ${denial?`<p class="alert">${t('最近拒绝')} · ${e(t(denial.message))} (${e(denial.reason)})<br>${e(denial.tool)} · ${e(denial.stage)} · ${t(denial.executed===false?'未执行':'请先核对回执')}<br>${e(t(denial.alternative))}</p>`:''}
   ${stage?`<p role="status">${t('重载')} · ${e(t(s.reload?.message??({requested:'等待终端接收',preparing:'核对副本中',applied:'已生效',failed:'未完成，保留原现场'} as Record<string,string>)[stage]??stage))}</p>`:''}
   ${s.command_running?`<p class="alert">命令仍在运行。收紧授权只影响后续调用。${btn('stopToolCommand','中断这条命令',s.execution_id,'danger')}</p>`:''}
   <details><summary>本次副本 · ${s.files.length} 个输入文件</summary><p>更改工具不会添加文件，也不会将宿主目录挂载到沙箱。</p>${s.files.map(f=>`<small data-user-content>${e(f)}</small>`).join('')}</details>

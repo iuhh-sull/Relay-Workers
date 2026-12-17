@@ -6,10 +6,18 @@ outer boundary. The shell may not read the CLI home or use the relay socket.
 """
 import ctypes as c
 import errno
+import hashlib
 import json
 import os
+from pathlib import Path
+import runpy
+import signal
 import socket
+import subprocess
 import sys
+import tempfile
+import time
+import uuid
 
 # Ubuntu amd64, Linux uapi/linux/landlock.h and asm/unistd_64.h.
 CREATE_RULESET, ADD_RULE, RESTRICT_SELF = 444, 445, 446
@@ -147,8 +155,121 @@ def restrict_processes(lib, abi, loopback=False):
         lib.seccomp_release(context)
 
 
+def isolate(work):
+    global stage
+    stage = 'seccomp_unavailable'
+    lib = c.CDLL('libseccomp.so.2')
+    stage = 'landlock_unavailable'
+    loopback = os.environ.pop('RELAY_PRIVATE_LOOPBACK', '') == '1'
+    abi = restrict_files(work, os.environ['TMPDIR'], loopback)
+    stage = 'seccomp_unavailable'
+    restrict_processes(lib, abi, loopback)
+    stage = 'command_setup_failed'
+
+
+def native_child(root, parent, command):
+    """Keep the CLI's actual descriptors, including its controlling terminal."""
+    global stage
+    require(libc.prctl(1, signal.SIGKILL, 0, 0, 0))  # PR_SET_PDEATHSIG
+    if os.getppid() != int(parent):
+        raise RuntimeError('command supervisor exited')
+    if os.isatty(0):
+        old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTTOU})
+        try:
+            os.tcsetpgrp(0, os.getpgrp())
+        except OSError as exc:
+            if exc.errno != errno.ENOTTY:
+                raise
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, old)
+    isolate(root)
+    stage = 'exec_failed'
+    os.execve('/bin/bash', ['bash', '--noprofile', '--norc', '-c', command], os.environ)
+
+
+def native(event_id, channel, root, loopback, mode, command):
+    """A fixed shell for Codex unified_exec. No relay-side session or I/O proxy."""
+    global stage
+    stage = 'invalid_native_command'
+    if (mode not in ('-c', '-lc') or not command.strip() or loopback not in ('0', '1')
+            or not Path(root).is_absolute() or not Path(channel).is_absolute()):
+        raise ValueError('invalid native command')
+    cwd = str(Path.cwd().relative_to(Path(root).resolve(strict=True)))
+    args = dict(command=command, seconds=0)
+    if cwd != '.':
+        args['cwd'] = cwd
+    raw = json.dumps(args, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
+    bridge = runpy.run_path(str(Path(__file__).with_name('bridge.py')))
+    execution_id = uuid.uuid4().hex
+    identity = dict(execution_id=execution_id, arguments_sha256=hashlib.sha256(raw).hexdigest())
+    stage = 'native_command_not_permitted'
+    if not bridge['authorize'](channel, event_id,
+                               dict(tool='tool_permit', state='requested', method='run', **identity),
+                               native=True):
+        raise PermissionError()
+    event = dict(tool='run', native=True, command=command[:2000], **identity)
+    if cwd != '.':
+        event['cwd'] = cwd
+    stop = Path(channel).parent / ('stop-' + execution_id)
+    stage = 'command_setup_failed'
+    interrupted = False
+
+    def interrupt(*_):
+        nonlocal interrupted
+        interrupted = True
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, interrupt)
+    record = bridge['record']
+    record(event_id, dict(event, state='started'))
+    start = time.monotonic_ns()
+    child = None
+    try:
+        with tempfile.TemporaryDirectory(prefix='relay-native-') as scratch:
+            env = dict(HOME=scratch, TMPDIR=scratch, TMP=scratch, TEMP=scratch,
+                       PATH='/usr/local/bin:/usr/bin:/bin', LC_ALL='C', TERM='xterm-256color',
+                       COLORTERM='truecolor', OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='2',
+                       PYTHONDONTWRITEBYTECODE='1', PYTHONUTF8='1', GIT_CONFIG_NOSYSTEM='1',
+                       RELAY_PRIVATE_LOOPBACK=loopback)
+            child = subprocess.Popen(['/usr/bin/python3', '-I', '-B', __file__, '--native-child',
+                                      root, str(os.getpid()), command], env=env, process_group=0)
+            try:
+                while not interrupted:
+                    if stop.exists():
+                        interrupted = True
+                        break
+                    try:
+                        child.wait(timeout=.1)
+                        break
+                    except subprocess.TimeoutExpired:
+                        pass
+            finally:
+                # The child cannot start a separate process group after seccomp.
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                child.wait()
+                stop.unlink(missing_ok=True)
+    except Exception:
+        record(event_id, dict(event, state='failed', uncertain=child is not None))
+        raise
+    code = child.returncode
+    # Codex owns the output stream. Attest the exit receipt only, without
+    # treating it as a complete test report or proxying terminal output.
+    receipt = dict(code=code, interrupted=interrupted, timeout=False, truncated=True)
+    digest = hashlib.sha256(json.dumps(receipt, sort_keys=True).encode()).hexdigest()
+    record(event_id, dict(event, state='finished', result_sha256=digest, **receipt,
+                          duration_ms=(time.monotonic_ns()-start)//1_000_000))
+    sys.exit(code if code >= 0 else 128-code)
+
+
 def main():
     global stage
+    if sys.argv[1:2] == ['--native']:
+        return native(*sys.argv[2:])
+    if sys.argv[1:2] == ['--native-child']:
+        return native_child(*sys.argv[2:])
     # The bridge supplies a clean environment, an empty private scratch
     # directory and a dedicated, close-on-exec acknowledgement pipe.
     ack = int(sys.argv[1])
@@ -163,14 +284,7 @@ def main():
         command = sys.stdin.buffer.read().decode('utf-8')
     else:
         raise ValueError('unexpected command mode')
-    stage = 'seccomp_unavailable'
-    lib = c.CDLL('libseccomp.so.2')
-    stage = 'landlock_unavailable'
-    loopback = os.environ.pop('RELAY_PRIVATE_LOOPBACK', '') == '1'
-    abi = restrict_files(os.getcwd(), os.environ['TMPDIR'], loopback)
-    stage = 'seccomp_unavailable'
-    restrict_processes(lib, abi, loopback)
-    stage = 'command_setup_failed'
+    isolate(os.getcwd())
     folder = os.environ.pop('RELAY_COMMAND_CWD_FD', None)
     if folder is not None:
         # The bridge opened each directory component without following links.

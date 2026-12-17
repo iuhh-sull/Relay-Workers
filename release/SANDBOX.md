@@ -97,6 +97,8 @@ prefix_rule(pattern=["pwd"], decision="allow")
 
 ## 副本工具与隐私提示
 
+- 交互式任务选「副本内执行」后，命令隔离检查通过且允许直接执行时，自动启用 Codex CLI 官方的 `exec_command` 和 `write_stdin`。前者启动命令，后者用返回的 `session_id` 继续输入或读取输出。勾选「执行命令前逐条确认」后，命令改走 `box.run` 审批。原生命令输出由 Codex 终端接收，Relay 另存命令和退出回执。退出码 0 只能证明程序正常退出。需要核对完整测试摘要时可用 `box.run`。
+- 「读写副本」和「副本内执行」都可用 `apply_patch`。Relay 核对读写权限后，调用 Codex 官方补丁引擎，只把结果写回本次副本。只读副本不能打补丁。
 - 代码模式支持字面量、`const`、模板路径、字符串拼接和遍历固定数组的 `for…of`。对固定读取列表的 `Promise.all` 会按顺序逐项核验和读取。不能把工具返回值直接当作新工具的参数。请先收到结果，再独立发起下一步。
 - `list_files` 可传副本内的子目录 `path`。`read_file` 支持从 1 开始的 `start_line`、`end_line`（含末行）和 `start_column`。结果含分页信息时按 `next` 继续读取。
 - 同时拥有读写授权才能用 `edit_file`。提交 `path`、非空 `old_text` 与 `new_text`。匹配不到或匹配多处时保留原文件。

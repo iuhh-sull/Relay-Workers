@@ -23,6 +23,7 @@ import uuid
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 RUNTIME = ROOT / 'release/runtime/sandbox'
+CLI = ROOT / 'development/tools/cli-rehearsal/usr/local/bin/codex'
 
 
 def source(name):
@@ -270,6 +271,7 @@ class Bridge(Fixture):
                  ('read_file',{'path':'bad.bin'},'not_utf8_text'),
                  ('read_file',{'path':'not-there'},'not_found'),
                  ('write_file',{'path':'other','text':'private-marker'},'missing_write_permission'),
+                 ('apply_patch',{'patch':'private-marker'},'missing_write_permission'),
                  ('read_file',{'file':'private-marker'},'invalid_arguments')]
         calls = [dict(id=i,method='tools/call',params=dict(name=name,arguments=value))
                  for i,(name,value,_) in enumerate(cases+[
@@ -326,12 +328,62 @@ class Bridge(Fixture):
                 bridge.mcp('write',uuid.uuid4().hex)
             result = [json.loads(line)['result'] for line in out.getvalue().splitlines()]
             self.assertEqual(result[0]['protocolVersion'],'2025-11-25')
-            self.assertEqual({item['name'] for item in result[1]['tools']},{'list_files','read_file','write_file','edit_file'})
+            self.assertEqual({item['name'] for item in result[1]['tools']},{'list_files','read_file','write_file','edit_file','apply_patch'})
             self.assertEqual([item['state'] for item in records],['started','finished'])
             self.assertEqual(records[0]['execution_id'],records[1]['execution_id'])
             self.assertEqual(records[1]['result_sha256'],hashlib.sha256(result[2]['content'][0]['text'].encode()).hexdigest())
             files = dict(bridge.dispatch({'op':'list'})['files'])
             self.assertEqual(files, {'input.txt':6, 'output.txt':4})
+
+    @unittest.skipUnless(CLI.is_file(), 'requires the pinned project CLI')
+    def test_patch_uses_pinned_cli_and_existing_permits(self):
+        work = self.root / 'work'
+        work.mkdir()
+        (work/'file.txt').write_text('old\n')
+        (work/'gone').write_text('obsolete')
+        block = ('*** Begin Patch\n*** Update File: file.txt\n*** Move to: dir/新名字.txt\n'
+                 '@@\n-old\n+new\n*** Delete File: gone\n*** Add File: other\n+added\n*** End Patch')
+        args = dict(patch=block)
+        requests = [dict(id=i, method='tools/call', params=dict(name='apply_patch', arguments=args))
+                    for i in [1,2]]
+        stdin = types.SimpleNamespace(buffer=io.BytesIO(
+            ''.join(json.dumps(q)+'\n' for q in requests).encode()))
+        events = []
+        with patch.object(bridge, 'root', work), patch.object(bridge, 'CODEX', str(CLI)), \
+             patch.object(bridge.sys,'stdin',stdin), contextlib.redirect_stdout(io.StringIO()) as out, \
+             patch.object(bridge, 'record', lambda _id, event: events.append(dict(event))), \
+             patch.object(bridge, 'authorize', side_effect=[False, True]) as authorization:
+            bridge.mcp('write', uuid.uuid4().hex, None, 'fixture')
+        denied, allowed = [json.loads(row)['result'] for row in out.getvalue().splitlines()]
+        self.assertTrue(denied['isError'])
+        self.assertTrue(json.loads(allowed['content'][0]['text'])['ok'])
+        self.assertEqual([e['state'] for e in events], ['started', 'finished'])
+        self.assertEqual(authorization.call_count, 2)
+        self.assertEqual(authorization.call_args.args[2]['arguments_sha256'],
+                         hashlib.sha256(json.dumps(args, ensure_ascii=False, separators=(',',':')).encode()).hexdigest())
+        self.assertEqual((work/'dir/新名字.txt').read_text(), 'new\n')
+        self.assertEqual((work/'other').read_text(), 'added\n')
+        self.assertFalse((work/'file.txt').exists() or (work/'gone').exists())
+
+    @unittest.skipUnless(CLI.is_file(), 'requires the pinned project CLI')
+    def test_patch_rejects_outside_copy_and_discards_failed_hunks(self):
+        work = self.root / 'work'
+        work.mkdir()
+        marker = self.root/'marker'
+        marker.write_text('unchanged')
+        (work/'link').symlink_to(marker)
+        (work/'folder').symlink_to(self.root)
+        (work/'sample').write_text('old\n')
+        with patch.object(bridge, 'root', work), patch.object(bridge, 'CODEX', str(CLI)):
+            for name in ['../marker', str(marker), '.private', 'link', 'folder/marker']:
+                with self.subTest(name=name), self.assertRaises((ValueError, OSError)):
+                    bridge.patch_copy('*** Begin Patch\n*** Add File: '+name+'\n+replacement\n*** End Patch')
+            with self.assertRaisesRegex(ValueError, 'patch rejected'):
+                bridge.patch_copy('*** Begin Patch\n*** Add File: other\n+created\n'
+                                  '*** Update File: sample\n@@\n-missing\n+new\n*** End Patch')
+        self.assertFalse((work/'other').exists())
+        self.assertEqual((work/'sample').read_text(), 'old\n')
+        self.assertEqual(marker.read_text(), 'unchanged')
 
     def test_real_pty_synthetic_http_handoff_and_reply(self):
         executable = self.root/'offline.py'

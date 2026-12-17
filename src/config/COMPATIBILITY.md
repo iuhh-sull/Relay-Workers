@@ -7,10 +7,10 @@
 | 序号 | 名称 | 说明 | 类型 | CLI 默认值 | Relay 默认值 | 风险 | 交互式站点的适配情况 |
 |---:|---|---|---|---|---|---|---|
 | 1 | agents | 设置原生多助手的线程、角色与并发限制 | object | 规范未列出，需由客户端判定 | 未覆盖 | 高 | 当前运行适配器不装配此项 |
-| 2 | allow_login_shell | 允许 Shell 工具使用登录环境 | boolean | true | 未覆盖 | 高 | 当前运行适配器不装配此项 |
+| 2 | allow_login_shell | 允许 Shell 工具使用登录环境 | boolean | true | 原生命令关闭登录 Shell | 高 | 按沙箱启动策略固定 |
 | 3 | allow_symlinked_codex_home | 允许 macOS 沙箱通过符号链接写入配置根目录 | boolean | 规范未列出，需由客户端判定 | 未覆盖 | 高 | 当前运行适配器不装配此项 |
 | 4 | analytics | 控制客户端统计上报，独立于自定义遥测导出 | object | 规范未列出，需由客户端判定 | {"enabled":false} | 高 | 按沙箱启动策略固定 |
-| 5 | approval_policy | 决定命令执行前何时请求批准 | string\|object | 规范未列出，需由客户端判定 | on-request | 高 | 按沙箱启动策略固定 |
+| 5 | approval_policy | 决定命令执行前何时请求批准 | string\|object | 规范未列出，需由客户端判定 | 默认 on-request，原生命令由 Relay 检查权限，CLI 用 never | 高 | 按沙箱启动策略固定 |
 | 6 | approvals_reviewer | 指定升级审批请求的审核方 | string | 规范未列出，需由客户端判定 | 未覆盖 | 高 | 当前运行适配器不装配此项 |
 | 7 | apps | 按应用限制可用操作与授权方式 | object | null | 关闭 | 高 | 按沙箱启动策略固定 |
 | 8 | apps_mcp_product_sku | 指定宿主管理的应用 MCP 请求所用产品标识 | string | 规范未列出，需由客户端判定 | 未覆盖 | 高 | 当前运行适配器不装配此项 |
@@ -39,7 +39,7 @@
 | 31 | experimental_realtime_ws_startup_context | 替换实时 WebSocket 启动上下文 | string | 规范未列出，需由客户端判定 | 未覆盖 | 常规 | 当前运行适配器不装配此项 |
 | 32 | experimental_thread_store | 选择实验性线程存储方式 | object | 规范未列出，需由客户端判定 | 未覆盖 | 高 | 当前运行适配器不装配此项 |
 | 33 | experimental_use_unified_exec_tool | 切换实验性统一执行工具 | boolean | 规范未列出，需由客户端判定 | 未覆盖 | 常规 | 当前运行适配器不装配此项 |
-| 34 | features | 按名称开启或关闭客户端特性 | object | null | 关闭应用、插件、钩子、多助手、Shell、统一执行、目标、图像生成与记忆 | 高 | 按沙箱启动策略固定 |
+| 34 | features | 按名称开启或关闭客户端特性 | object | null | 允许直接执行时开启 Shell 和统一执行，关闭应用、插件、钩子、多助手、目标、图像生成与记忆 | 高 | 按沙箱启动策略固定 |
 | 35 | feedback | 允许收集和提交反馈 | object | {"enabled":true} | {"enabled":false} | 常规 | 按沙箱启动策略固定 |
 | 36 | file_opener | 选择终端中可点击文件链接的打开方式 | string | 规范未列出，需由客户端判定 | 未覆盖 | 常规 | 当前运行适配器不装配此项 |
 | 37 | forced_chatgpt_workspace_id | 限制可登录的 ChatGPT 工作区 | string\|array | null | 未覆盖 | 常规 | 当前运行适配器不装配此项 |
@@ -97,10 +97,10 @@
 | 89 | responses_api_metadata | 附加由产品管理的请求元数据 | object | 规范未列出，需由客户端判定 | 未覆盖 | 常规 | 当前运行适配器不装配此项 |
 | 90 | review_model | 选择代码审查使用的模型 | string | 规范未列出，需由客户端判定 | 未覆盖 | 常规 | 当前运行适配器不装配此项 |
 | 91 | rollout_trace | 限制会话追踪保存的内容 | object | 规范未列出，需由客户端判定 | 未覆盖 | 常规 | 当前运行适配器不装配此项 |
-| 92 | sandbox_mode | 选择命令执行沙箱隔离等级 | string | 规范未列出，需由客户端判定 | read-only | 高 | 按沙箱启动策略固定 |
+| 92 | sandbox_mode | 选择命令执行沙箱隔离等级 | string | 规范未列出，需由客户端判定 | 默认 read-only，原生命令在外层隔离容器内用 danger-full-access | 高 | 按沙箱启动策略固定 |
 | 93 | sandbox_workspace_write | 限定工作区写入沙箱的目录与网络访问 | object | 规范未列出，需由客户端判定 | 未覆盖 | 高 | 当前运行适配器不装配此项 |
 | 94 | service_tier | 请求指定的服务优先级 | string | 规范未列出，需由客户端判定 | 未覆盖 | 常规 | 当前运行适配器不装配此项 |
-| 95 | shell_environment_policy | 控制子进程环境变量的继承、过滤及覆盖 | object | {"exclude":null,"experimental_use_profile":null,"filters":null,"ignore_default_excludes":null,"include_only":null,"inherit":null,"set":null} | 未覆盖 | 高 | 当前运行适配器不装配此项 |
+| 95 | shell_environment_policy | 控制子进程环境变量的继承、过滤及覆盖 | object | {"exclude":null,"experimental_use_profile":null,"filters":null,"ignore_default_excludes":null,"include_only":null,"inherit":null,"set":null} | 原生命令使用本次任务的固定隔离入口 | 高 | 按沙箱启动策略固定 |
 | 96 | show_raw_agent_reasoning | 显示原始推理事件 | boolean | 规范未列出，需由客户端判定 | 未覆盖 | 常规 | 当前运行适配器不装配此项 |
 | 97 | skills | 按技能文件路径配置启用状态 | object | 规范未列出，需由客户端判定 | 跳过宿主技能发现 | 高 | 按沙箱启动策略固定 |
 | 98 | sqlite_home | 指定 SQLite 状态数据库目录 | string | 规范未列出，需由客户端判定 | 未覆盖 | 高 | 当前运行适配器不装配此项 |

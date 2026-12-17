@@ -24,14 +24,14 @@ def error_code(exc):
                 'method disabled':'tool_disabled','invalid arguments':'invalid_arguments',
                 'invalid argv size':'invalid_argv_32k',
                 'edit not found':'edit_not_found','edit ambiguous':'edit_ambiguous',
+                'patch rejected':'patch_rejected','patch conflict':'patch_conflict',
+                'patch incomplete':'patch_incomplete',
                 'invalid range':'invalid_range',
                 'invalid command decision':'invalid_poll'}.get(str(exc),'invalid_arguments')
     return 'invalid_arguments' if isinstance(exc,(TypeError, KeyError)) else 'bridge_error'
 
 
-@contextlib.contextmanager
-def parent(name, create=False):
-    """Walk only real directories beneath the mounted copy. Never follow a link."""
+def copy_parts(name):
     if not isinstance(name, str) or not name or len(name) > 200 or '\x00' in name:
         raise ValueError('invalid relative path')
     name = name.removeprefix(str(root) + '/')
@@ -42,6 +42,13 @@ def parent(name, create=False):
         raise ValueError('invalid relative path')
     if any(part.startswith('.') and part not in ('.gitignore','.editorconfig','.gitattributes') for part in parts):
         raise ValueError('hidden path')
+    return parts
+
+
+@contextlib.contextmanager
+def parent(name, create=False):
+    """Walk only real directories beneath the mounted copy. Never follow a link."""
+    parts = copy_parts(name)
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     fd = os.open(root, flags)
     try:
@@ -168,6 +175,95 @@ def write_copy(name, data):
         except BaseException:
             os.unlink(temp, dir_fd=fd)
             raise
+
+
+def patch_copy(patch):
+    """Let the pinned Codex binary apply hunks to private, link-free snapshots.
+
+    Only generated names reach its file directives. The ordinary copy API
+    still mediates every read, replacement and deletion, including moves.
+    """
+    if not isinstance(patch, str) or '\x00' in patch or len(patch.encode()) > 33554432:
+        raise ValueError('invalid arguments')
+    lines = patch.strip().replace('\r\n', '\n').split('\n')
+    if lines[0] != '*** Begin Patch' or lines[-1] != '*** End Patch':
+        raise ValueError('patch rejected')
+    targets = {}
+    headers = ('*** Add File: ', '*** Update File: ', '*** Delete File: ', '*** Move to: ')
+    for i in range(1, len(lines)-1):
+        line = lines[i]
+        if not line.lstrip().startswith('***') or line == '*** End of File':
+            continue
+        prefix = next((p for p in headers if line.startswith(p)), None)
+        if not prefix:
+            raise ValueError('patch rejected')
+        name = '/'.join(copy_parts(line[len(prefix):].strip()))
+        alias = targets.setdefault(name, 'file-' + str(len(targets)))
+        lines[i] = prefix + alias
+    if not 1 <= len(targets) <= 500:
+        raise ValueError('patch rejected')
+    # A regular file and one of its descendants cannot both be targets.
+    for name in targets:
+        if any(str(p) in targets for p in pathlib.PurePosixPath(name).parents):
+            raise ValueError('patch conflict')
+
+    def snapshot(name):
+        try:
+            return read_copy(name, 33554432)
+        except FileNotFoundError:
+            return None
+
+    def digest(data):
+        return hashlib.sha256(data).digest() if data is not None else None
+
+    with tempfile.TemporaryDirectory(prefix='relay-patch-') as scratch:
+        work = pathlib.Path(scratch)
+        before, changes = {}, {}
+        total = 0
+        for name, alias in targets.items():
+            data = snapshot(name)
+            before[name] = digest(data)
+            if data is not None:
+                total += len(data)
+                if total > 67108864:
+                    raise ValueError('file too large')
+                (work / alias).write_bytes(data)
+        # Codex dispatches its official apply_patch implementation by argv[0].
+        # Use stdin so patches are never interpreted by a shell or argv-limited.
+        result = subprocess.run(['apply_patch'], executable=CODEX, input='\n'.join(lines).encode(),
+                                cwd=work, env=dict(HOME=scratch, CODEX_HOME=scratch, TMPDIR=scratch,
+                                                   PATH='/usr/local/bin:/usr/bin:/bin', LC_ALL='C'),
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        if result.returncode:
+            raise ValueError('patch rejected')
+        total = 0
+        for name, alias in targets.items():
+            path = work / alias
+            data = path.read_bytes() if path.exists() else None
+            if data is not None:
+                total += len(data)
+                if len(data) > 33554432 or total > 67108864:
+                    raise ValueError('file too large')
+            if digest(data) != before[name]:
+                changes[name] = data
+        if any(digest(snapshot(name)) != original for name, original in before.items()):
+            raise ValueError('patch conflict')
+        # Commit new destinations before removing the source of a move.
+        committed = False
+        try:
+            for name, data in sorted(changes.items(), key=lambda entry: entry[1] is None):
+                if data is None:
+                    with parent(name) as (fd, leaf):
+                        regular(os.stat(leaf, dir_fd=fd, follow_symlinks=False))
+                        os.unlink(leaf, dir_fd=fd)
+                else:
+                    write_copy(name, data)
+                committed = True
+        except (ValueError, OSError):
+            if committed:
+                raise ValueError('patch incomplete')
+            raise
+        return dict(ok=True, changed=list(changes))
 
 
 def put_block(q):
@@ -396,7 +492,7 @@ def dispatch(q):
         for entry in components.values():tools.extend(entry['commands'])
         probe = run('true', 8)
         isolated = probe.get('isolated') and probe['code']==0
-        return dict(components=components,command_isolation=probe.get('isolated') and probe['code']==0,
+        return dict(components=components,command_isolation=isolated,native_exec=1 if isolated else 0,
                     memory_gib=int(os.environ.get('RELAY_MEMORY_GIB', '2')),
                     loopback_requested=PRIVATE_LOOPBACK,loopback=PRIVATE_LOOPBACK and isolated,
                     structured_commands=1,landlock_abi=abi if abi>0 else None,
@@ -498,7 +594,7 @@ def request_command(channel, event_id, execution_id, args):
     return authorize(channel, event_id, event)
 
 
-def authorize(channel, event_id, event):
+def authorize(channel, event_id, event, *, native=False):
     raw = json.dumps(event, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as peer:
         peer.settimeout(5)
@@ -509,13 +605,16 @@ def authorize(channel, event_id, event):
         # There is deliberately no timeout that grants permission.
         watch = select.poll()
         watch.register(peer, select.POLLIN)
-        watch.register(sys.stdin, select.POLLHUP | select.POLLERR)
+        # Native stdin belongs to the command. EOF is normal for non-PTY
+        # unified_exec calls and does not indicate a lost approval channel.
+        if not native:
+            watch.register(sys.stdin, select.POLLHUP | select.POLLERR)
         # The owner enforces the task-specific limit. This final bound also
         # closes a request if the PTY owner unexpectedly stops polling.
         ready = dict(watch.poll(3650000 if event['tool']=='command_policy' else 30000))
         if not ready:
             raise TimeoutError('approval')
-        if sys.stdin.fileno() in ready or peer.fileno() not in ready:
+        if (not native and sys.stdin.fileno() in ready) or peer.fileno() not in ready:
             return False
         reply=peer.recv(2)
         if reply==b'B':
@@ -535,6 +634,7 @@ def mcp(access, event_id, channel=None, tool_socket=None):
     if access in ('write','exec'):
         fields['write_file']={'path':'string','text':'string'}
         fields['edit_file']={'path':'string','old_text':'string','new_text':'string'}
+        fields['apply_patch']={'patch':'string'}
     if access=='exec':
         fields['run']={'argv':'array'} if structured else {'command':'string'}
         fields['run'].update(seconds='integer',timeout='integer',cwd='string')
@@ -545,6 +645,7 @@ def mcp(access, event_id, channel=None, tool_socket=None):
         'read_file':'Read UTF-8 text. Optional 1-based start_line, end_line inclusive, start_column. Follow next for more.',
         'write_file':'Write UTF-8 text to a relative path in this task.',
         'edit_file':'Replace exactly one occurrence of nonempty old_text with new_text in a UTF-8 file.',
+        'apply_patch':'Apply a Codex *** Begin Patch block. Use paths relative to /work.',
         'list_files':'List files recursively under an optional directory path relative to /work.'
     }
     def property_schema(name, kind):
@@ -587,7 +688,7 @@ def mcp(access, event_id, channel=None, tool_socket=None):
                 f = req['params']['name']
                 a = req['params'].get('arguments', {})
                 if f not in fields:
-                    raise ValueError('missing write permission' if f in ('write_file','edit_file') else 'method disabled')
+                    raise ValueError('missing write permission' if f in ('write_file','edit_file','apply_patch') else 'method disabled')
                 if (not isinstance(a, dict) or set(a)-set(fields[f]) or
                         set(required.get(f,fields[f]))-set(a)):
                     raise ValueError('invalid arguments')
@@ -667,6 +768,9 @@ def mcp(access, event_id, channel=None, tool_socket=None):
                 elif f == 'edit_file':
                     r = edit_copy(a['path'],a['old_text'],a['new_text'])
                     changed = True
+                elif f == 'apply_patch':
+                    r = patch_copy(a['patch'])
+                    changed = bool(r['changed'])
                 else:
                     write_copy(a['path'],a['text'].encode())
                     changed = True
@@ -686,12 +790,16 @@ def mcp(access, event_id, channel=None, tool_socket=None):
                 reason = 'approval_timeout' if isinstance(exc,TimeoutError) else error_code(exc)
                 if event is not None:
                     try:
-                        record(event_id, dict(event, state='failed', reason=reason, uncertain=f=='run' or changed))
+                        record(event_id, dict(event, state='failed', reason=reason,
+                                              uncertain=f=='run' or changed or reason=='patch_incomplete'))
                     except (OSError,ValueError):
                         reason = 'journal_full_result_unknown'
                 hint = {'not_found':'Check relative file names using list_files.',
                         'edit_not_found':'No change. Read the current text and provide an exact match.',
                         'edit_ambiguous':'No change. Include more surrounding context to match once.',
+                        'patch_rejected':'No change. Check Codex patch syntax and read the current file for exact context.',
+                        'patch_conflict':'No change. Check current file paths and contents before editing.',
+                        'patch_incomplete':'Some changes were written. Check the copy before continuing.',
                         'invalid_range':'Use 1-based lines and columns within the file.',
                         'approval_timeout':'Nothing ran. Continue without this command until the user approves a new one.',
                         'approval_pending':'Nothing ran. Wait for the previous request to be reviewed before sending another.',

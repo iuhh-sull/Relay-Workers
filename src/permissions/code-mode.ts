@@ -79,9 +79,10 @@ class Plan{
   if(callee.type!=='MemberExpression'||callee.optional||callee.computed||
      callee.object.type!=='Identifier'||callee.object.name!=='tools'||callee.property.type!=='Identifier'||args.length!==1)invalid();
   const name=callee.property.name;
-  if(!name.startsWith('mcp__box__')&&name!=='web__run')throw new CapabilityDenied('unavailable','identity','mapping',name);
+  if(!name.startsWith('mcp__box__')&&!['web__run','exec_command','write_stdin','apply_patch'].includes(name))throw new CapabilityDenied('unavailable','identity','mapping',name);
   if(readOnly&&name!=='mcp__box__list_files'&&name!=='mcp__box__read_file')invalid();
-  const arg=this.data(args[0],scope);
+  const value=this.data(args[0],scope);
+  const arg=name==='apply_patch'&&typeof value==='string'?{patch:value}:value;
   if(!arg||typeof arg!=='object'||Array.isArray(arg))invalid();
   this.charge(JSON.stringify(arg).length);
   this.calls.push({name,args:arg as Record<string,unknown>})
@@ -139,6 +140,13 @@ class Plan{
   if(print(expr)){
    const arg=expr.arguments[0];
    if(arg.type==='Identifier'&&scope.get(arg.name)===result)return;
+   // A common Codex idiom prints just the output field. Keep the complete
+   // receipt (including session_id) when emitting the checked call.
+   if(arg.type==='MemberExpression'&&!arg.computed&&!arg.optional&&arg.property.type==='Identifier'&&
+      ['output','session_id','exit_code'].includes(arg.property.name)){
+    if(arg.object.type==='Identifier'&&scope.get(arg.object.name)===result)return;
+    if(arg.object.type==='AwaitExpression'){this.tool(arg.object,scope);return}
+   }
    if(arg.type==='SpreadElement')invalid();
    this.tool(arg,scope);
   }else this.tool(expr,scope);

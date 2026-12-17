@@ -37,6 +37,7 @@ description: 在用户授权下调度 Relay Workers 外部助手，管理任务�
 - 已有工作区时用 `worker_spawn` 的 `op="project"`，只传 `bundle`、`task` 和写操作编号。站点、助手和权限自动沿用。例如 `{"op":"project","bundle":"artwork","task":"检查导出脚本","operation_id":"新的唯一编号","expected_version":0}`。
 - 新项目由主端用同一操作传入用户指定的本机 `folder`、`provider` 和 `task`。可附 `bundle` 起名、`assistant_id` 选助手、`access` 选 read、write 或 exec，`mode` 选 auto、commands 或 confirm。首次仅预填目录，返回工作台链接供用户在原草稿确认。未授权前不读取目录。不要用未核准的数据猜路径。
 - auto 自动开始，commands 在执行命令时核对，confirm 逐单核对。`auto_start_requested=true` 表示已申请，继续查看任务状态，不重复派单。用户可从首页「管理工作区」调整或撤销授权。任务始终使用隔离副本。
+- 交互式「副本内执行」允许直接执行且隔离检查通过时，自动提供 Codex CLI 官方 `exec_command` 和 `write_stdin`。逐条确认模式用 `box.run` 提交 `argv`。读写和执行任务可用 `apply_patch`，由 Relay 核对权限后调用 Codex 官方补丁引擎。只读任务不可用。
 - `bundles` 还含固定文件副本。自定义任务用 `op="spawn"`，设置 `workspace="isolated-copy"` 和 `classification="approved-copy"`。没有预登记 bundle 时不要传 `selected_files` 或 `file_access`。单独使用文件工具时可选 read 或 write。执行命令时选择 filesystem 与 shell，省略 file_access。按 `issues[].fields` 与 `issues[].allowed` 修正冲突。
 - 「独立助手 → 技能与 AGENTS.md」可以导入、勾选并迁移说明。迁移包是纯文本，不含原站点授权。打开「任务设置 → 本次设置」可只改当次模型、档位、说明、预算或空闲时间。终端用 `/skills` 或 `$` 调用已加载技能，模型仍受站点和任务约束。
 - 已答复且可安全恢复的终端默认空闲 10 分钟后休眠，独立于额外接续策略。休眠记录可正常 close。结束会话前保留所需成果。

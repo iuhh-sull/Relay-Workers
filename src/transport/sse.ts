@@ -133,7 +133,7 @@ export async function readEvents(res:Response,opts:Options):Promise<Completed>{
     permits.push(...change.permits);
    }
   }
-  checkOutput(changes.size?output.map((it:any)=>changes.get(it)??it):output,opts.job,opts.tools);
+  checkOutput(changes.size?output.map((it:any)=>changes.get(it)??it):output,opts.job,opts.tools,opts.live?.nativeExec);
   const byId=new Map<string,any>(),byCall=new Map<string,any>();
   for(const it of output){
    if(it.id)byId.set(it.id,it);
