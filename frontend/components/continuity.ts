@@ -1,5 +1,6 @@
 import {isRecord,type Data} from './protocol.js'
 import {e} from './view.js'
+import {t} from './i18n.js'
 
 const switches={
  enabled:'Relay 自动压缩',interactions:'按交互项触发',tokens:'按上下文占用触发',provider:'按站点剩余轮次触发',
@@ -88,9 +89,9 @@ export function updateContinuity(form:HTMLFormElement,inherited?:unknown){
  const layer=root.dataset.continuity==='site'?'site':'task',base=setting(inherited)
  for(const key of [...keys(switches),'native','native_scope']){
   const select=root.querySelector<HTMLSelectElement>('[name="'+prefix+key+'"]')!
-  select.options[0].textContent=follows(layer,key,base)
+  select.options[0].textContent=t(follows(layer,key,base))
  }
- for(const key of keys(limits))root.querySelector<HTMLInputElement>('[name="'+key+'"]')!.placeholder=placeholder(key,base)
+ for(const key of keys(limits))root.querySelector<HTMLInputElement>('[name="'+key+'"]')!.placeholder=t(placeholder(key,base))
  const preset=root.querySelector<HTMLSelectElement>('[data-preset]')
  if(preset)preset.onchange=()=>{
   const selected=preset.value

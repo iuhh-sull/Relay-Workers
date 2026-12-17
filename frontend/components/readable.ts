@@ -11,6 +11,7 @@ import css from 'highlight.js/lib/languages/css'
 import xml from 'highlight.js/lib/languages/xml'
 import sql from 'highlight.js/lib/languages/sql'
 import {html,parse} from 'diff2html'
+import {t} from './i18n.js'
 
 export const escapeHTML=(value:unknown)=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]!)
 const e=escapeHTML
@@ -47,7 +48,7 @@ function remember(text:string,value:string){
   return value
 }
 export function answerText(text:string,source:string){
-  const plain=()=>'<div class="copyBlock"><pre>'+e(text)+'</pre><button type="button" data-do="copyBlock">复制</button></div>'
+  const plain=()=>'<div class="copyBlock"><pre>'+e(text)+'</pre><button type="button" data-do="copyBlock">'+e(t('复制'))+'</button></div>'
   if(!DOMPurify.isSupported||text.length>160000)return plain()
   const previous=rendered.get(text)
   const wrap=(body:string)=>body+'<button type="button" class="copyAnswer" data-do="copyAnswer" data-arg="'+e(source)+'">复制答复</button>'
@@ -65,7 +66,7 @@ export function answerText(text:string,source:string){
         const copy=document.createElement('button')
         copy.type='button'
         copy.dataset.do='copyBlock'
-        copy.textContent='复制代码'
+        copy.textContent=t('复制代码')
         block.append(copy)
       }
     }
@@ -91,7 +92,7 @@ export function numberedDiff(patch:string,layout:Layout){
     const labels:Record<string,string>={CHANGED:'修改',ADDED:'新增',DELETED:'删除',RENAMED:'改名'}
     for(const tag of out.querySelectorAll('.d2h-tag')){
       const name=tag.textContent?.trim()??''
-      if(Object.hasOwn(labels,name))tag.textContent=labels[name]
+      if(Object.hasOwn(labels,name))tag.textContent=t(labels[name])
     }
     if(!out.querySelector('tr'))return
     const markup=out.outerHTML

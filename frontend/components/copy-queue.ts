@@ -2,6 +2,7 @@ import {blockedCopyPath} from '../../shared/copy-path.js'
 import {CopyIgnore} from '../../shared/copy-ignore.js'
 import {pickedFiles,droppedFiles,localRules,type Candidate} from './copy-sources.js'
 import {e} from './view.js'
+import {localize,t} from './i18n.js'
 
 type Queue={read:()=>{f:File,relative_path?:string}[]}
 const queues=new WeakMap<HTMLInputElement,Queue>()
@@ -46,23 +47,23 @@ export function copyQueue(form:HTMLFormElement,update:()=>void){
  }
  const count=()=>{
   const n=visible.filter(x=>x.checked)
-  summary.textContent=`已选 ${n.length} 个 · ${n.reduce((s,x)=>s+x.file.size,0).toLocaleString()} 字节 · 已忽略 ${hidden+all.length-visible.length} 个 · 已载入 ${loaded+Number(!!imported)} 份规则`+
+  summary.textContent=t(`已选 ${n.length} 个 · ${n.reduce((s,x)=>s+x.file.size,0).toLocaleString()} 字节 · 已忽略 ${hidden+all.length-visible.length} 个 · 已载入 ${loaded+Number(!!imported)} 份规则`+
    (loose.length?' · 单独追加的规则用于整份清单，清空选择后移除':'')+
-   (pending||loading?' · 正在读取本机规则':'')
+   (pending||loading?' · 正在读取本机规则':''))
  }
  const draw=()=>{
   save()
   try{
    visible=filter()
    failed=false
-   error.textContent=visible.length>500?'符合条件的文件超过 500 个，请先补充忽略规则或分批选择。':''
+   error.textContent=visible.length>500?t('符合条件的文件超过 500 个，请先补充忽略规则或分批选择。'):''
   }catch{
    failed=true
-   error.textContent='请核对忽略规则、目录前缀和副本相对路径'
+   error.textContent=t('请核对忽略规则、目录前缀和副本相对路径')
    return
   }
-  names.innerHTML=visible.slice(0,500).map(({file:f,checked,path},i)=>`<div class="copyEntry"><label class="ack"><input type="checkbox" ${checked?'checked':''} data-copy="${i}"><span>${e(f.name)} · ${f.size} 字节</span></label>
-    <input data-copy-path="${i}" aria-label="副本相对路径" maxlength="200" placeholder="${e(f.name)}" value="${e(path)}"><button type="button" data-remove-copy="${i}">移除</button></div>`).join('')
+  names.innerHTML=localize(visible.slice(0,500).map(({file:f,checked,path},i)=>`<div class="copyEntry"><label class="ack"><input type="checkbox" ${checked?'checked':''} data-copy="${i}"><span>${e(f.name)} · ${f.size} 字节</span></label>
+    <input data-copy-path="${i}" aria-label="副本相对路径" maxlength="200" placeholder="${e(f.name)}" value="${e(path)}"><button type="button" data-remove-copy="${i}">移除</button></div>`).join(''))
   update()
   count()
   names.dispatchEvent(new Event('change',{bubbles:true}))
@@ -90,7 +91,7 @@ export function copyQueue(form:HTMLFormElement,update:()=>void){
    hidden+=result.excluded
    draw()
   }catch{
-   if(version===revision)error.textContent='本批没有添加。请检查相对路径和忽略文件，规则文件应为 1 MiB 以内的 UTF-8 文本。'
+   if(version===revision)error.textContent=t('本批没有添加。请检查相对路径和忽略文件，规则文件应为 1 MiB 以内的 UTF-8 文本。')
   }finally{
    if(version===revision){pending--;count()}
   }
@@ -117,13 +118,13 @@ export function copyQueue(form:HTMLFormElement,update:()=>void){
    const policy=new CopyIgnore(await localRules(file))
    if(!form.contains(rules))return
    imported={policy,name:file.name.normalize('NFC').toLowerCase()}
-   status.textContent='已启用 '+file.name+'，仅本机解析，同名文件也不交付'
+   status.textContent=t('已启用 '+file.name+'，仅本机解析，同名文件也不交付')
    resetRuleError()
    draw()
   }catch{
    ruleError=true
    status.classList.add('bad')
-   status.textContent='忽略文件加载失败，暂不提交。请重新选择 1 MiB 以内的 UTF-8 文件，或移除这份规则。'
+   status.textContent=t('忽略文件加载失败，暂不提交。请重新选择 1 MiB 以内的 UTF-8 文件，或移除这份规则。')
   }finally{
    rules.disabled=remove.disabled=loading=false
    remove.hidden=false

@@ -1,5 +1,6 @@
 import {action} from './protocol.js'
 import {btn,e,icon,pairs} from './view.js'
+import {t} from './i18n.js'
 
 const presets=[
   {id:'search',name:'公开检索',scope:'仅文字 · 开启搜索',icon:'search',level:'text',role:'researcher',
@@ -37,9 +38,9 @@ export function applyPreset(form:HTMLFormElement,key:string){
   access.dispatchEvent(new Event('change'))
   if(search)search.checked=key==='search'&&!search.disabled
   if(!allowed||key==='search'&&!search?.checked){
-    form.querySelector<HTMLElement>('#ceilingHint')!.textContent+='。此预设超出当前助手的权限，请核对本次范围。'
+    form.querySelector<HTMLElement>('#ceilingHint')!.textContent+=t('。此预设超出当前助手的权限，请核对本次范围。')
   }
-  task.placeholder=preset.hint
+  task.placeholder=t(preset.hint)
   task.focus()
 }
 

@@ -1,5 +1,6 @@
 import {post} from './protocol.js'
 import {btn,e,pairs,pre} from './view.js'
+import {t} from './i18n.js'
 
 type Dialog=(name:string,fields:string,action?:string,submit?:(v:Record<string,string>)=>Promise<void>)=>void
 type Settings={folder:string;version:number;distro:string;effective_distro:string;windows:boolean;distros:string[]
@@ -46,7 +47,7 @@ export async function storageDialog(dialog:Dialog,refresh:()=>void){
      '<p>确认后请等待校验完成。迁移期间暂停修改任务与收件目录，原数据保留。不会移动或新建任何发行版。</p><p id="storageProgress" role="status"></p>'+
      btn('storage','返回设置'),plan.move?'复制并切换':'保存发行版',async()=>{
       const progress=document.getElementById('storageProgress')!
-      progress.textContent=plan.move?'正在复制并校验文件，请保持当前页面打开。':'正在保存…'
+      progress.textContent=t(plan.move?'正在复制并校验文件，请保持当前页面打开。':'正在保存…')
       try{
         const done=await post<{folder:string}>('storage',{op:'apply',...args,preview:plan.preview})
         dialog('保存位置已更新',pairs([['生效目录',done.folder]])+
@@ -68,7 +69,7 @@ export async function storageDialog(dialog:Dialog,refresh:()=>void){
       const value=install.value.trim().replaceAll('/','\\')
       const usable=/^[a-z]:\\.+/i.test(value)&&!/[<>:"|?*'\u2018\u2019\u201a\u201b\x00-\x1f]/.test(value.slice(2))&&
         !value.slice(3).split('\\').some(p=>!p||/[. ]$/.test(p))
-      output.textContent=usable?"wsl.exe --install -d Ubuntu-24.04 --name RelayWorkers --location '"+value+"'":'请输入本机盘符和新的独立目录。'
+      output.textContent=usable?"wsl.exe --install -d Ubuntu-24.04 --name RelayWorkers --location '"+value+"'":t('请输入本机盘符和新的独立目录。')
     }
     install.oninput=()=>{custom=!!install.value;update()}
     input.oninput=update

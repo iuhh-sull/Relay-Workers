@@ -198,7 +198,7 @@ function controls() {
   button('terminalEffort').disabled=blocked||!controlled||d.status!=='answered'||!!paused||!!d.retry
   button('terminalEffort').hidden=!!d.demo
   button('terminalEffort').title=t('答复后接管终端，授权下一轮使用指定档位')
-  $('queueCount').textContent=`消息队列 · ${queue(d).length}${queue(d)[0]?.delivery_state==='uncertain'?' · 待核对':queue(d)[0]?.delivery_state?' · 等待回执':''}`
+  $('queueCount').textContent=t(`消息队列 · ${queue(d).length}${queue(d)[0]?.delivery_state==='uncertain'?' · 待核对':queue(d)[0]?.delivery_state?' · 等待回执':''}`)
   $('outbox').hidden=!queue(d).length
 }
 function saveScroll() {
@@ -232,12 +232,12 @@ function clock() {
   // keyboard focus or resetting scroll position once a second.
   if(retry){
     const seconds=waited(retry,now)
-    document.querySelectorAll('[data-wait-time]').forEach(el=>el.textContent=waitTime(retry,now))
-    if(seconds!==undefined)content.querySelectorAll('[data-wait-elapsed]').forEach(el=>el.textContent='已等 '+seconds+' 秒')
+    document.querySelectorAll('[data-wait-time]').forEach(el=>el.textContent=t(waitTime(retry,now)))
+    if(seconds!==undefined)content.querySelectorAll('[data-wait-elapsed]').forEach(el=>el.textContent=t('已等 '+seconds+' 秒'))
   }
   content.querySelectorAll<HTMLElement>('[data-recheck]').forEach(el=>{
     const at=Number(el.dataset.recheck)
-    el.textContent=at>now?remaining(at,now):'已到复查时间，请刷新'
+    el.textContent=t(at>now?remaining(at,now):'已到复查时间，请刷新')
   })
   const related=retry?'retry/'+(retry.since??retry.attempt):
     ['handoff','recovering'].includes(current.status)?current.status:''
@@ -399,7 +399,7 @@ async function refreshList(append=false) {
   $('connection').textContent=t(connected?'● 实时':'定时刷新')
     navigation()
   } catch(err) {
-    $('connection').textContent='连接异常 · 重试'
+    $('connection').textContent=t('连接异常 · 重试')
     if(!metadata||view!=='main')warn(String(err))
     if(!metadata)render(list,blank('暂时无法读取会话'))
   } finally {
@@ -516,7 +516,7 @@ async function run(fn:()=>Promise<void>) {
   try {await fn()}
   catch(err) {
     const text=String(err)+'。请核对当前状态，未自动重试。'
-    if(modal.open) $('formError').textContent=text
+    if(modal.open) $('formError').textContent=t(text)
     else warn(text)
     void refreshDetail()
   } finally {working=false;button('submit').disabled=false;controls()}
@@ -633,7 +633,7 @@ async function newTask(chosen='default',sample=false,preset='',clone?:Detail) {
     const p=providers.find(v=>v.id===field('provider').value)
     updateContinuity(form,p?.effective_continuity)
     const backups=providers.filter(v=>v.id!==p?.id&&(!allowed||allowed.includes(v.id)))
-    field('backup').innerHTML='<option value="">无 · 固定本站</option>'+providerOptions(backups)
+    field('backup').innerHTML=localize('<option value="">无 · 固定本站</option>'+providerOptions(backups))
     const candidates=backups.filter(v=>!v.paused&&!v.upstream_gateway&&!v.strict_destination)
     const canSwitch=!demo&&!!p&&!p.strict_destination&&!p.upstream_gateway&&!!candidates.length
     $('directChoices').hidden=!canSwitch
@@ -650,20 +650,20 @@ async function newTask(chosen='default',sample=false,preset='',clone?:Detail) {
      targets.hidden=targets.disabled=!toggle.checked
      field('backup').disabled=toggle.checked
      if(toggle.checked)field('backup').value=''
-     if(!demo)$('routeSummary').textContent=toggle.checked?
+     if(!demo)$('routeSummary').textContent=t(toggle.checked?
        '本单已开启自动切站，请先核对上方备用站点和允许发送的材料。':
        p?.upstream_gateway?'本单由聚合网关转发，请核对网关路由和允许发送的材料。':
-       '本单不会自动切站。创建后请核对实际发送内容和所选站点。'
+       '本单不会自动切站。创建后请核对实际发送内容和所选站点。')
     }
     toggle.onchange=reflect
     reflect()
     refreshNotes()
     $('siteModels').innerHTML=(p?.models??(p?[p.model]:[])).map(id=>`<option value="${e(id)}"></option>`).join('')
-    $('siteModelHint').textContent=p?.paused?'该站已暂停，请恢复后再启动。':p?.models?.length?'本站仅允许 '+p.models.join('、'):''
+    $('siteModelHint').textContent=t(p?.paused?'该站已暂停，请恢复后再启动。':p?.models?.length?'本站仅允许 '+p.models.join('、'):'')
     if(!p)return
     field('model').value=''
-    field('model').setAttribute('placeholder','继承助手或 '+p.model)
-    field('effort').innerHTML='<option value="">跟随配置</option>'+opts(p.efforts??['none','minimal','low','medium','high','xhigh','max','ultra','persistent'])
+    field('model').setAttribute('placeholder',t('继承助手或 '+p.model))
+    field('effort').innerHTML=localize('<option value="">跟随配置</option>'+opts(p.efforts??['none','minimal','low','medium','high','xhigh','max','ultra','persistent']))
   }
   field('provider').onchange=update
   if(roles.includes('general')) field('role').value='general'
@@ -1109,7 +1109,7 @@ async function handle(op:string,arg:string) {
           $('rememberRule').hidden=!toggle.checked
           length.disabled=!toggle.checked
           length.required=toggle.checked
-          button('submit').textContent=toggle.checked?'允许并保存本单规则':'仅允许这一次'
+          button('submit').textContent=t(toggle.checked?'允许并保存本单规则':'仅允许这一次')
           $('rulePreview').textContent='prefix_rule(pattern='+JSON.stringify(item.argv.slice(0,Number(length.value)))+', decision="allow")'
         }
         length.oninput=toggle.onchange=update
@@ -1224,7 +1224,7 @@ $<HTMLSelectElement>('language').onchange=()=>{
   setLocale($<HTMLSelectElement>('language').value as Locale)
   $<HTMLSelectElement>('language').value=locale()
   localizePage(body)
-  document.title=t('Relay Workers · 助手工作台')
+  document.title=t(metadata?.demo?'Relay Workers · 本地演练':'Relay Workers · 助手工作台')
   if(lastNotice)$('notice').querySelector('span')!.textContent=t(lastNotice)
   markup=new WeakMap<Element,string>()
   navigation()
@@ -1246,7 +1246,7 @@ document.addEventListener('click',ev=>{
   }
   if(op==='copyBlock'){
     const pre=target.closest('.copyBlock')?.querySelector('pre')
-    if(pre)void copyText(pre.textContent??'').then(()=>{const prior=target.textContent;target.textContent='已复制';setTimeout(()=>target.textContent=prior,1600)}).catch(()=>warn('复制失败，请手动选择文本'))
+    if(pre)void copyText(pre.textContent??'').then(()=>{const prior=target.textContent;target.textContent=t('已复制');setTimeout(()=>target.textContent=prior,1600)}).catch(()=>warn('复制失败，请手动选择文本'))
     return
   }
   if(op==='hide') {$('notice').hidden=true;return}
@@ -1331,7 +1331,7 @@ function connect() {
   })
   events.onerror=()=>{
     connected=false
-    $('connection').textContent='重连中 · 定时刷新'
+    $('connection').textContent=t('重连中 · 定时刷新')
   }
   events.onmessage=ev=>onUpdate(ev.data,(job,event)=>{
     if(!pendingList) pendingList=window.setTimeout(()=>{pendingList=0;void refreshList()},500)

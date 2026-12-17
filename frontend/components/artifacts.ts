@@ -1,5 +1,6 @@
 import {isRecord,action,type Detail} from './protocol.js'
 import {btn,e,label,excludedNotice} from './view.js'
+import {t} from './i18n.js'
 
 type Artifact=NonNullable<Detail['files']>[number]
 export async function readArtifact(d:Detail,f:Artifact) {
@@ -112,10 +113,10 @@ export async function recoveryCopies(d:Detail,valid:()=>boolean,dialog:(title:st
     event.preventDefault()
     event.stopPropagation()
     zip.disabled=true
-    notice.textContent='正在核对中断副本…'
+    notice.textContent=t('正在核对中断副本…')
     try{
       await downloadArchive(d,()=>root.isConnected&&valid(),true)
-      notice.textContent='变更包校验通过，已请求浏览器下载。请解压到新目录后审阅。'
+      notice.textContent=t('变更包校验通过，已请求浏览器下载。请解压到新目录后审阅。')
     }catch(err){notice.textContent=String(err)}
     finally{zip.disabled=false}
   }
@@ -124,15 +125,15 @@ export async function recoveryCopies(d:Detail,valid:()=>boolean,dialog:(title:st
     button.onclick=async event=>{
       event.preventDefault()
       event.stopPropagation()
-      if(!valid()){notice.textContent='任务已变化，请重新核对清单';return}
+      if(!valid()){notice.textContent=t('任务已变化，请重新核对清单');return}
       button.disabled=true
-      notice.textContent='正在核对文件…'
+      notice.textContent=t('正在核对文件…')
       try{
         const result=await checkedFile('recovery-file',stamp,file)
         if(!root.isConnected)return
         if(!valid())throw Error('任务已变化，请重新核对清单')
         saveFile(result)
-        notice.textContent='文件校验通过，已请求浏览器下载。'
+        notice.textContent=t('文件校验通过，已请求浏览器下载。')
       }catch(err){notice.textContent=String(err)}
       finally{button.disabled=false}
     }

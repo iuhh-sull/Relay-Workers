@@ -129,7 +129,7 @@ export class ConsoleView {
     this.stop()
     this.stopping=false
     if (!window.Terminal || !window.FitAddon) {
-      this.status.textContent='本地终端组件不可用，无法接管'
+      this.status.textContent=t('本地终端组件不可用，无法接管')
       return
     }
     this.id=id

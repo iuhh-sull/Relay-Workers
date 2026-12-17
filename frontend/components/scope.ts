@@ -1,5 +1,6 @@
 import {action,type Detail} from './protocol.js'
 import {e,pre} from './view.js'
+import {t} from './i18n.js'
 
 type Dialog=(title:string,html:string,caption?:string,submit?:(fields:Record<string,string>)=>Promise<void>)=>void
 import {copyQueue} from './copy-queue.js'
@@ -91,7 +92,7 @@ export function wireScope(form:HTMLFormElement,demo=false){
   form.querySelector<HTMLElement>('#copyPicker')!.hidden=!files
   picker.disabled=folder.disabled=!files
   const hint=form.querySelector<HTMLElement>('#scopeHint')!
-  hint.textContent=demo?(access.value==='text'||access.value==='read'?'仅统计文字和数字。':'本机生成 summary.md，不运行命令。'):modes.find(o=>o[0]===access.value)![2]
+  hint.textContent=t(demo?(access.value==='text'||access.value==='read'?'仅统计文字和数字。':'本机生成 summary.md，不运行命令。'):modes.find(o=>o[0]===access.value)![2])
   hint.classList.toggle('alert',access.value==='exec'&&!demo)
  }
  const visible=copyQueue(form,update)

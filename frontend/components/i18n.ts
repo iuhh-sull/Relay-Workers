@@ -367,7 +367,785 @@ const words:Record<string,string>={'助手工作台':'Workbench',
 '用示例数据派单，试试追问、接管终端和下载文件。':'Try a sample task, send a follow-up, take control of the terminal, and download a file.',
 '示例数据':'Sample data',
 '今日完成数量':'Completed today',
-'预计生成文件':'Expected output'
+'预计生成文件':'Expected output',
+'会话列表':'Session list',
+'黑白主题':'Black and white theme',
+'收起面板':'Close panel',
+'已加载的项目会话':'Loaded project sessions',
+'工作台概览':'Workbench overview',
+'收起任务设置':'Close task settings',
+'并排对话':'Side-by-side chat',
+'会话内容':'Session content',
+'在当前终端内查找 (Ctrl+Shift+F)':'Find in terminal (Ctrl+Shift+F)',
+'终端内查找':'Find in terminal',
+'搜索终端内容':'Search terminal output',
+'历史终端画面':'Historical terminal screen',
+'当前终端不支持单独停止本轮':'This terminal cannot stop a single turn',
+'任务进度与会话操作':'Task progress and session actions',
+'关闭通知':'Close notification',
+'本地演练':'Local demo',
+'· 离线':'· Offline',
+'本地演练 · 规则统计 · 未调用模型':'Local demo · local rules · no model called',
+'按当前筛选显示已加载的会话':'Showing loaded sessions for the current filter',
+'试用示例任务':'Try sample task',
+'自定义任务':'Custom task',
+'设计':'Design',
+'开发':'Dev',
+'日志':'Logs',
+'配置':'Config',
+'扩展':'Extensions',
+'当前视图分区':'Current view sections',
+'启动中':'Starting',
+'恢复中':'Recovering',
+'交接中':'Handing off',
+'审查员':'Reviewer',
+'素材创作':'Creator',
+'渠道':'Provider',
+'测试记录':'Test records',
+'已核验':'Verified',
+'用户接受':'Accepted by user',
+'测试通过':'Tests passed',
+'冲突':'Conflicts',
+'未验证':'Unverified',
+'助手编号':'Assistant ID',
+'暂停状态':'Paused state',
+'排队消息':'Queued messages',
+'支持能力':'Capabilities',
+'已投递':'Delivered',
+'正文':'Text',
+'来源':'Source',
+'生效值':'Effective value',
+'历史':'History',
+'类型':'Type',
+'需要重启':'Restart required',
+'默认值':'Default value',
+'类别':'Kind',
+'条目':'Entries',
+'配置值':'Values',
+'创建时间':'Created',
+'修改时间':'Updated',
+'共享范围':'Sharing scope',
+'字节':'Bytes',
+'基线':'Baseline',
+'超时':'Timeout',
+'已应用':'Applied',
+'测试命令':'Test commands',
+'基线摘要':'Baseline digest',
+'优先级':'Priority',
+'依赖任务':'Dependencies',
+'调度信息':'Schedule',
+'调度组':'Schedule group',
+'截止时间':'Deadline',
+'已登记':'Registered',
+'世代':'Generation',
+'已禁用':'Disabled',
+'隔离执行':'Isolated exec',
+'只读':'Read-only',
+'可写':'Writable',
+'修改':'Modified',
+'已删除':'Deleted',
+'本人决定':'Your decision',
+'比对来源':'Comparison source',
+'依据摘要':'Proof digest',
+'答复编号':'Reply #',
+'事件序号':'Event #',
+'记录时间':'Recorded at',
+'未返回字段':'No fields returned',
+'归档或删除':'Archive or delete',
+'取消归档或删除':'Unarchive or delete',
+'恢复或永久删除':'Restore or delete permanently',
+'推理档位':'Reasoning effort',
+'访问':'Access',
+'仅文字':'Text only',
+'本次范围':'Task scope',
+'可执行命令':'Commands',
+'原项目目录':'Original project folder',
+'启动资源':'Sandbox resources',
+'本机项目':'Local project',
+'输入副本':'Input copies',
+'接力候选':'Handoff candidate',
+'自动切站范围':'Auto-failover sites',
+'任务预算':'Task budget',
+'只发文字':'Text only',
+'只读副本':'Read-only copy',
+'读写副本':'Editable copy',
+'副本内执行':'Run in isolated copy',
+'读写副本，不执行':'Editable copy, no execution',
+'不允许':'Not allowed',
+'允许':'Allowed',
+'逐条确认':'Confirm each',
+'允许 · 仅限隔离环境':'Allowed · sandbox only',
+'不挂载':'Not mounted',
+'无':'None',
+'核对并启动':'Review and start',
+'缩小权限':'Narrow access',
+'预览副本':'Preview copy',
+'未收到发送预览':'Outgoing preview unavailable',
+'未收到演练预览':'Demo preview unavailable',
+'查看完整演练输入':'View full demo input',
+'仅在本机运行。输入按规则统计，终端只接收文字，不执行命令。':'Runs on this device only. Inputs are counted by local rules; the terminal receives text only and runs no commands.',
+'缺少预览或版本':'Missing preview or revision',
+'前置任务已变化':'Prerequisite tasks changed',
+'仅本机使用的规则':'Local-only rules',
+'成果需另行审查和采用。':'Review and apply results separately.',
+'允许隔离环境内的通用命令。成果需另行审查和采用。':'General commands are allowed inside the sandbox. Review and apply results separately.',
+'所选文件的内容和工具输出可能发往该站。成果需另行审查和采用。':'Selected file contents and tool output may be sent to this site. Review and apply results separately.',
+'允许隔离环境内的通用命令。所选文件的内容和工具输出可能发往该站。成果需另行审查和采用。':'General commands are allowed inside the sandbox. Selected file contents and tool output may be sent to this site. Review and apply results separately.',
+'已允许自动切站。上列站点都可能收到本单副本内容、后续消息和工具输出。仅在可安全重发的临时故障时切换，保留当前模型和隔离环境。':'Auto-failover is enabled. Any listed site may receive this task’s copies, messages, and tool outputs. Switches occur only on safe-to-retry transient errors while keeping the current model and sandbox.',
+'去向 · 经本机聚合网关转发，模型路由、故障转移与计费由上游网关管理。':'Destination · Routed via local gateway; model routing, failover, and billing are managed upstream.',
+'去向 · 经公开聚合网关转发，模型路由、故障转移与计费由上游网关管理。':'Destination · Routed via public gateway; model routing, failover, and billing are managed upstream.',
+'去向 · 本机回环服务。请核对服务是否会继续转发请求。':'Destination · Local loopback service. Verify whether it forwards requests further.',
+'当前已开启严格去向核对。提交本地副本前，请确认该模型在上游网关中已绑定到允许接收此材料的固定路由分组。':'Strict destination check is on. Before submitting local copies, confirm this model is bound to an approved fixed routing group on the upstream gateway.',
+'当前已开启严格去向核对。请确认所选站点是允许接收本次副本的固定去向。':'Strict destination check is on. Confirm the selected site is an approved fixed destination for these copies.',
+'新建本地演练任务':'New local demo task',
+'先登记交互站点':'Register an interactive site first',
+'请在站点与限额中登记公开 HTTPS 站点或本机回环网关，并指定默认模型。':'Register a public HTTPS site or local loopback gateway under Sites and limits and set a default model.',
+'登记站点':'Register site',
+'任务要求 · 仅限公开或已批准的材料':'Task prompt · public or approved material only',
+'输入需要统计的示例文字和数字':'Enter sample text and numbers to count',
+'沿用助手、站点、模型、权限和预算。请重新输入任务并选择副本。不会复制旧正文、命令规则或消息。':'Reuses assistant, site, model, access, and budget. Re-enter the task prompt and select copies. Previous prompts, command rules, and messages are not copied.',
+'绑定助手':'Assistant',
+'默认助手':'Default assistant',
+'请选择交互站点':'Select an interactive site',
+'模型覆盖':'Model override',
+'跟随配置':'Follow settings',
+'本次权限':'Task access',
+'演练范围':'Demo scope',
+'副本内执行 · 测试或建模':'Run in isolated copy · test or model',
+'只读副本 · 审阅':'Read-only copy · review',
+'读写副本 · 写代码':'Editable copy · write code',
+'统计结果与 summary.md':'Summary stats & summary.md',
+'不提供文件副本和命令权限。':'No file copies or command execution.',
+'可读写本次全部副本，在断网环境执行命令。命令有独立临时目录，不能连接本地终端服务。原项目不挂载。':'Read and write all selected copies and run commands offline. Commands use an isolated temp directory and cannot reach local terminal services. The original project is not mounted.',
+'只列出和读取选定副本。不能写文件或执行命令。':'List and read selected copies only. Cannot write files or run commands.',
+'可以从空目录开始写代码或修改所选副本。不能执行命令。':'Write code from an empty folder or edit selected copies. Cannot run commands.',
+'仅统计文字和数字。':'Counts text and numbers only.',
+'本机生成 summary.md，不运行命令。':'Generates summary.md locally without running commands.',
+'执行命令前逐条确认':'Confirm each command before running',
+'没有规则时每条命令都问你。拒绝后助手可继续其他工作。读写副本仍按本次权限执行。':'Without rules, every command asks for approval. After a denial, the assistant can continue other work. File access still follows this task’s scope.',
+'可选 · 为本任务粘贴 Codex .rules':'Optional · Paste Codex .rules for this task',
+'查看当前目录':'Print working directory',
+'列出文件':'List files',
+'运行 pytest 测试':'Run pytest',
+'模板按程序前缀批准，pytest 会运行副本中的代码。':'Templates approve by command prefix; pytest runs code inside the copy.',
+'本机规则':'Local rules',
+'allow 自动允许，forbidden 禁止，prompt 或未匹配时询问。规则按参数前缀匹配，不会分析脚本内容。解析失败时仅拒绝本条。规则不发给站点。':'allow approves automatically, forbidden blocks, and prompt or unmatched rules ask you. Rules match argument prefixes and do not inspect script contents. Parse errors deny only that command. Rules are never sent to the site.',
+'允许公开搜索':'Allow web search',
+'允许公开检索':'Allow web search',
+'由所选站点检索公开网页。不连接本机浏览器、登录账号或私有网盘，工具环境保持断网。站点自身的检索范围由其控制。':'The selected site searches public web pages. It never connects to your local browser, accounts, or private drives, and the tool environment stays offline. Search coverage is controlled by the site.',
+'拖入文件或文件夹，可分多次追加':'Drop files or folders here (you can add multiple batches)',
+'选择文件夹':'Choose folder',
+'追加文件':'Add files',
+'清空选择':'Clear selection',
+'过滤后最多 500 个文件，单个 32 MiB，合计 64 MiB':'Up to 500 files after filtering, 32 MiB each, 64 MiB total',
+'统一加目录前缀':'Add folder prefix',
+'例如 src 或 samples/data':'e.g. src or samples/data',
+'从项目根目录选择文件夹，自动应用各级 .gitignore、.relayignore 和 .relayprivacy。单独选文件时不会读取未选中的规则。':'Choose a folder from the project root to apply nested .gitignore, .relayignore, and .relayprivacy rules automatically. Picking individual files does not load unselected rule files.',
+'导入忽略文件':'Import ignore file',
+'移除导入规则':'Remove imported rules',
+'本次额外忽略 · 每行一条':'Extra ignore patterns · one per line',
+'支持 Git 忽略语法。规则仅在本机解析，排除项不读正文、不交付。请核对已载入的规则份数和下方清单。':'Supports Git ignore syntax. Rules are evaluated locally; excluded files are neither read nor shared. Check the loaded rule count and file list below.',
+'仅本单遮蔽副本里的邮箱、电话和身份号码':'Mask emails, phone numbers, and ID numbers in copies for this task only',
+'用占位符替换命中的文字后再交给助手，原文件不变。密钥、私钥和用户目录仍会阻止提交。':'Replaces matched text with placeholders before sharing with the assistant; original files stay untouched. Keys, private keys, and user home paths still block submission.',
+'只交付勾选的副本。助手能读到其中的内容，工具结果可能发往模型站点。成果留待主端审核。':'Only checked copies are shared. The assistant can read them, and tool results may be sent to the model site. Results await your review.',
+'请只使用合成示例。演练只在本机处理文字和数字。':'Use synthetic samples only. The demo processes text and numbers locally.',
+'符合条件的文件超过 500 个，请先补充忽略规则或分批选择。':'More than 500 eligible files. Add ignore rules or select in smaller batches.',
+'请核对忽略规则、目录前缀和副本相对路径':'Check ignore rules, folder prefix, and relative paths.',
+'本批没有添加。请检查相对路径和忽略文件，规则文件应为 1 MiB 以内的 UTF-8 文本。':'Nothing added in this batch. Check relative paths and ignore files (UTF-8 text up to 1 MiB).',
+'忽略文件加载失败，暂不提交。请重新选择 1 MiB 以内的 UTF-8 文件，或移除这份规则。':'Failed to load ignore file; submission paused. Choose a UTF-8 file up to 1 MiB or remove this rule.',
+'副本相对路径':'Copy relative path',
+'项目归组与说明（可选）':'Project grouping & instructions (optional)',
+'本地项目编号':'Local project ID',
+'例如 example':'e.g. example',
+'编号用于归组，并应用这位助手在该项目中的配置。不会读取项目目录或自动加入说明。':'Groups tasks and applies this assistant’s project settings. Does not read the project folder or attach instructions automatically.',
+'查找可用说明':'Find available instructions',
+'只查找当前助手、项目和站点已获读取授权的说明。':'Searches only instructions already authorized for this assistant, project, and site.',
+'如需加入说明，请先填写项目编号。':'Enter a project ID first to attach instructions.',
+'请先选择站点。':'Select a site first.',
+'加入说明需选择可读取文件副本的权限。':'Choose a file-reading access level to attach instructions.',
+'正在核对已启用说明与读取授权…':'Checking enabled instructions and read grants…',
+'勾选要作为说明的条目，并在上方勾选对应副本。相对路径和文件摘要须一致。说明正文可随任务发送到所选站点。':'Check instructions to attach and select matching copies above. Relative paths and digests must match. Instruction text may be sent to the selected site.',
+'暂无可用说明。请在该助手的扩展管理中登记、启用并申请读取，再到权限中心批准。':'No available instructions. Register, enable, and request read access under Extensions, then approve in Access.',
+'可选预算与接力':'Optional budget & handoff',
+'任务秒数':'Timeout (sec)',
+'模型轮数':'Max turns',
+'Token 预算':'Token budget',
+'不限':'Unlimited',
+'手动接力候选':'Manual handoff candidate',
+'无 · 固定本站':'None · stay on this site',
+'手动接力时另选材料并确认站点。Token 按已回报的用量检查，单次响应可能超过剩余预算。':'Manual handoff lets you re-select materials and confirm the target site. Token budgets use reported usage; a single response may exceed the remaining budget.',
+'允许本单在下列直连站点之间自动切换':'Allow automatic failover across the direct sites below',
+'备用直连站点':'Backup direct sites',
+'最多另选 7 个。主站与勾选站点均可收到副本内容、对话和工具结果。模型名保持不变，按列表顺序切换。使用按站授权的项目说明时仅能手动接力。':'Select up to 7 additional sites. Both the primary and checked sites may receive copies, messages, and tool outputs. The model name stays the same and failover follows list order. Tasks with site-scoped project instructions support manual handoff only.',
+'可在「独立助手 → 权限上限」设置自动切站默认值。':'Set default auto-failover sites under Assistants → Access limits.',
+'调度与依赖':'Scheduling & dependencies',
+'加入调度队列，满足条件后再由本人确认':'Add to scheduling queue; confirm after conditions are met',
+'下列设置仅在勾选排队后生效。优先级数字越大越优先，等待时间也会影响顺序。':'These settings apply only when queued. Higher priority numbers run earlier; wait time also affects order.',
+'优先级（0 至 9）':'Priority (0–9)',
+'排队截止时间（本机时区，可留空）':'Queue deadline (local time, optional)',
+'前置任务（可选）':'Prerequisite tasks (optional)',
+'前置任务只影响何时进入待确认状态，不会自动共享答复、文件或权限。':'Prerequisites only control when this task enters confirmation; replies, files, and permissions are never shared automatically.',
+'未加载可选任务，可以粘贴已有任务的编号。':'No loaded tasks available; paste existing task IDs below.',
+'粘贴任务编号，多个用逗号或换行分隔':'Paste task IDs (comma or newline separated)',
+'可填写未加载的任务编号':'You can enter unloaded task IDs',
+'勾选和粘贴的编号将合并去重，最多 100 项。':'Checked and pasted IDs are merged and deduplicated (up to 100).',
+'全部前置任务都需要达到':'All prerequisites must reach',
+'收到完整答复（默认）':'Complete reply (default)',
+'核验通过':'Verified',
+'本人接受答复':'Accepted by you',
+'当前没有排队任务':'No queued tasks',
+'打开任务':'Open task',
+'打开前置任务':'Open prerequisite',
+'等待下一轮调度，暂未报告阻塞原因。':'Waiting for the next scheduling cycle; no blockers reported.',
+'自动接续参数 · Relay 与 Codex 压缩':'Auto-continuity · Relay & Codex compaction',
+'只调整本次任务。未指定的项目跟随所选站点。关闭 Relay 不影响手动 Compact，也不会关闭 Codex 原生自动压缩。':'Applies to this task only. Unspecified items follow the selected site. Disabling Relay does not affect manual Compact or Codex native auto-compaction.',
+'未指定的项目沿用本站默认值。关闭 Relay 不影响手动 Compact，也不会关闭 Codex 原生自动压缩。':'Unspecified items inherit site defaults. Disabling Relay does not affect manual Compact or Codex native auto-compaction.',
+'常用预设':'Presets',
+'逐项调整':'Customize individually',
+'仅原生自动压缩':'Native auto-compaction only',
+'90 项与 80% 上下文':'90 interactions & 80% context',
+'仅按 80% 上下文':'80% context only',
+'Relay 自动压缩':'Relay auto-compaction',
+'压缩失败后同站接续':'Same-site continuation on compaction failure',
+'每种触发条件可单独开关。保留数字后关闭对应条件，该条件不触发压缩。占用比例 0.8 表示 80%。':'Each trigger can be toggled independently. Turning off a trigger disables it while keeping its number. A ratio of 0.8 means 80%.',
+'按交互项触发':'Trigger by interactions',
+'交互项阈值':'Interaction threshold',
+'按上下文占用触发':'Trigger by context usage',
+'占用比例':'Context ratio',
+'按站点剩余轮次触发':'Trigger by remaining site turns',
+'预留站点轮次':'Reserved site turns',
+'交接准备与提醒':'Handoff prep & reminders',
+'可分别指定交互项数。未设定时，依次在交互项阈值前 15、10、5 项处理。':'Optionally set interaction counts. When unset, triggers at 15, 10, and 5 interactions before the threshold.',
+'准备交接材料':'Prepare handoff notes',
+'准备时的交互项数':'Prepare at interactions',
+'提醒接续':'Remind continuation',
+'提醒时的交互项数':'Remind at interactions',
+'核对交接材料':'Verify handoff notes',
+'核对时的交互项数':'Verify at interactions',
+'重试、休眠与检查点':'Retries, sleep & checkpoints',
+'安全自动重试':'Safe auto-retry',
+'最多额外尝试次数':'Max extra attempts',
+'0 表示只发首次请求。每次重试都可能消耗额度。站点冷却、任务预算和不能安全重发的情况仍优先。':'0 sends only the initial request. Each retry may consume quota. Site cooldowns, task budgets, and non-retryable states still take precedence.',
+'独立于压缩。关闭定期保存后，答复、工具结果和关键状态仍会保存。':'Independent of compaction. Turning off periodic saves still persists replies, tool results, and key states.',
+'空闲自动休眠':'Auto-sleep when idle',
+'空闲分钟数':'Idle minutes',
+'定期保存检查点':'Periodic checkpoints',
+'每隔多少交互项保存':'Save every N interactions',
+'Codex 原生自动压缩':'Codex native auto-compaction',
+'自定义 Token 阈值':'Custom token threshold',
+'Codex 默认阈值':'Codex default threshold',
+'自定义阈值':'Custom threshold',
+'原生阈值还受模型上下文 90% 的上限约束。设为 0 不能关闭原生自动压缩。':'Native threshold is also capped at 90% of model context. Setting 0 does not disable native auto-compaction.',
+'原生计数范围与答复后压缩':'Native scope & post-turn compaction',
+'原生计数范围':'Native counting scope',
+'全部上下文':'Full context',
+'前缀之后的正文':'Body after prefix',
+'答复后压缩比例（%）':'Post-turn compaction ratio (%)',
+'答复后压缩比例可填 0 至 100。0 只关闭答复后压缩，留空继承。':'Enter 0–100. 0 disables post-turn compaction; leave empty to inherit.',
+'交互项阈值 − 15':'Threshold − 15',
+'交互项阈值 − 10':'Threshold − 10',
+'交互项阈值 − 5':'Threshold − 5',
+'1 至 100000000':'1 to 100000000',
+'0 至 100':'0 to 100',
+'0.01 至 1':'0.01 to 1',
+'0 至 10000':'0 to 10000',
+'1 至 10000':'1 to 10000',
+'在这里核对并启动，免去跳转确认':'Review and start right here without jumping to the chat',
+'创建后需核对实际发送内容和所选站点并确认启动。':'Review the outgoing content and selected site after creation before starting.',
+'本单不会自动切站。创建后请核对实际发送内容和所选站点。':'This task will not auto-switch sites. Review the outgoing content and selected site after creation.',
+'本单已开启自动切站，请先核对上方备用站点和允许发送的材料。':'Auto-failover is enabled for this task. Review the backup sites and allowed materials above.',
+'本单由聚合网关转发，请核对网关路由和允许发送的材料。':'This task routes through an upstream gateway. Review gateway routing and allowed materials.',
+'本机按规则统计，不联网、不执行命令。创建后请核对内容并确认启动。':'Counts locally by rules with no network or command execution. Review and confirm after creation.',
+'创建并核对':'Create and review',
+'任务已在本机创建。返回后仍可在对话中核对启动。':'Task created locally. You can still review and start it in the chat if you go back.',
+'本单命令规则':'Task command rules',
+'实际发送预览':'Outgoing preview',
+'该站已暂停，请恢复后再启动。':'This site is paused. Resume it before starting.',
+'每单单独选择权限':'Choose access per task',
+'说明公开问题、时间范围和需要的出处。':'Describe the public question, time range, and required sources.',
+'选择已脱敏的副本，说明希望重点核对的部分。':'Select sanitized copies and note what to review closely.',
+'描述接口、预期输出和文件名。可从空目录开始。':'Describe the interface, expected output, and file names. You can start from an empty folder.',
+'提供公开样本和测试标准，列明希望取回的文件。':'Provide public samples and test criteria, and list the files you want back.',
+'登记新站点':'Register new site',
+'需要支持 OpenAI /v1/responses 流式接口。登记只保存在本机，不连接站点，不切换已有任务。':'Requires an OpenAI /v1/responses streaming endpoint. Registration is saved locally only; it does not connect to the site or switch existing tasks.',
+'站点编号':'Site ID',
+'如 lab-work':'e.g. lab-work',
+'2 至 31 位，首位为小写字母，可用数字、下划线和短横线。编号与地址绑定。':'2–31 characters, starting with a lowercase letter; digits, underscores, and hyphens allowed. The ID is bound to the endpoint.',
+'接入类型':'Endpoint type',
+'公开 HTTPS 站点':'Public HTTPS site',
+'本机回环网关（Magpie / LiteLLM / Ollama）':'Local loopback gateway (Magpie / LiteLLM / Ollama)',
+'API 基础地址':'API base URL',
+'本机回环服务':'Local loopback service',
+'填入 Magpie 默认地址':'Fill Magpie default URL',
+'仅限 http://127.0.0.1:端口 或 http://[::1]:端口，附上 /v1 等基础路径。登记不发起请求。':'Only http://127.0.0.1:port or http://[::1]:port with a base path such as /v1. Registration sends no requests.',
+'本机无需独立密钥，发送占位 Bearer':'No local API key needed; send placeholder Bearer token',
+'使用本机 DPAPI 密钥（如 Gateway Key）':'Use local DPAPI credential (e.g. Gateway Key)',
+'我确认该地址为本机回环服务':'I confirm this address is a local loopback service',
+'上游为聚合网关，账号轮换和故障转移交给网关':'Upstream is an aggregator gateway (delegate rotation and failover)',
+'聚合网关默认安全补试 1 次，按模型隔离冷却。可在站点限额中调整重试次数。':'Aggregator gateways default to 1 safe retry with per-model cooldown isolation. Adjust retry count under site limits.',
+'严格单站去向提醒，提交副本前核对固定路由':'Strict single-site destination reminder (verify fixed routing before sending copies)',
+'严格模式禁止 Relay 自动切站。Relay 无法验证网关内部路由，需要你在上游设置固定分组。':'Strict mode disables Relay auto-failover. Relay cannot verify internal gateway routing; configure a fixed group upstream.',
+'默认模型':'Default model',
+'填写站点支持的模型名称':'Enter a model name supported by this site',
+'站点没有模型目录，启动时直接使用我确认的模型':'Site has no model catalog; use my confirmed model directly at startup',
+'为本站开启 Relay 自动压缩':'Enable Relay auto-compaction for this site',
+'新站点默认关闭。登记后可逐项设置触发条件。手动 Compact 和 Codex 原生自动压缩独立生效。':'Off by default for new sites. Configure triggers after registration. Manual Compact and Codex native auto-compaction remain independent.',
+'此处只登记站点资料。请勿填写密钥、账号或带签名的网址。只有你核对并启动的交互任务才会发送任务内容。':'Only site metadata is stored here. Never enter API keys, accounts, or signed URLs. Task content is sent only when you review and start an interactive task.',
+'保存到本机':'Save locally',
+'登记和调整均在本机完成。限额影响共用该数据目录的助手。':'Registration and limits are stored locally and apply to all assistants sharing this data directory.',
+'查看与调整':'View & adjust',
+'测试目录连通':'Test catalog',
+'客户端配置':'Client config',
+'编辑站点':'Edit site',
+'注销':'Unregister',
+'已暂停新请求':'New requests paused',
+'自动压缩':'Auto-compaction',
+'可用名额 / 插件上限':'Available slots / plugin limit',
+'并发池':'Concurrency pool',
+'其他站点共享':'Shared with other sites',
+'本站独立':'Dedicated to this site',
+'请求 / Token':'Requests / tokens',
+'暂无数据':'No data',
+'基础地址':'Base URL',
+'启动时核对模型':'Startup model check',
+'直接使用确认的模型':'Use confirmed model directly',
+'查询站点目录':'Query site catalog',
+'本地占位，发送固定 Bearer，无需配置本机密钥。':'Local placeholder; sends a fixed Bearer token without a local key.',
+'在本机设置凭据 · SetKey':'Set local credential · SetKey',
+'在 PowerShell 7 中运行下方命令。只在本机安全提示中输入本站专用凭据。':'Run the command below in PowerShell 7. Enter this site’s dedicated credential only at the local secure prompt.',
+'受限客户端授权预览命令':'Restricted client authorization preview command',
+'在 PowerShell 7 中运行。仅预览公开文字派单范围，需另行确认授权。':'Run in PowerShell 7. Previews public text-only dispatch scope only; separate authorization is required.',
+'暂停本站的新请求和任务输入':'Pause new requests and task inputs for this site',
+'已发送的内容无法撤回。保留排队任务和已保存的成果，恢复后仍需核对中断的操作。':'Already-sent requests cannot be recalled. Queued tasks and saved results are preserved; review interrupted operations after resuming.',
+'本站允许的模型':'Allowed models for this site',
+'每行一个，留空不另作限制':'One per line; leave empty for no extra restriction',
+'可用逗号或换行分隔。模型名称须精确匹配，超出范围时不会自动改用其他模型。':'Separate with commas or newlines. Model names must match exactly; out-of-range models will not be substituted automatically.',
+'站点并发上限':'Site concurrency limit',
+'预留给主端':'Reserved for host',
+'其他未统计的占用':'Other untracked usage',
+'留空沿用默认':'Leave empty for default',
+'预留两项都留空时沿用原设置。手填时只计入尚未由插件统计的占用。新站点默认各有 2 席，填写并发上限后按本站单独计数。全局资源和原有插件上限仍生效。':'Leave both reservation fields empty to keep existing settings. Manual entries count only usage not tracked by the plugin. New sites default to 2 slots each and count independently once a concurrency limit is set. Global resources and plugin limits still apply.',
+'网关兼容与请求大小':'Gateway compatibility & request size',
+'单次请求上限（MiB）':'Max single request size (MiB)',
+'默认 8，可设 1 至 32':'Default 8, range 1–32',
+'严格核对站点返回的推理档位':'Strictly verify returned reasoning effort',
+'默认保留完整答复并告警。开启后，档位冲突时停止交付，站点仍可能计费。发送前始终核对本单批准的档位。':'By default, full replies are kept with a warning. When enabled, effort mismatches halt delivery (the site may still bill). Approved effort is always verified before sending.',
+'请求次数上限':'Request limit',
+'Token 上限':'Token limit',
+'滚动窗口（秒）':'Rolling window (sec)',
+'次数和 Token 可以分开设限。留空表示该项不设窗口上限。超限后等待释放，计入原任务时限。':'Request and token limits can be configured separately. Leave empty for no window limit. Waiting for window release counts toward the task timeout.',
+'移除本站独立设置并恢复原配置':'Remove site overrides and restore defaults',
+'保存本站设置':'Save site settings',
+'本站滚动用量':'Site rolling usage',
+'暂时无法读取本站窗口。请检查调度配置和用量记录。':'Unable to read this site’s rolling window. Check scheduling settings and usage records.',
+'站点上报 / 本机估算':'Site reported / local estimate',
+'站方上报 / 本机估算':'Site reported / local estimate',
+'缓存已含在上报内':'Cached (included in reported)',
+'未知 / 等待回报':'Unknown / pending',
+'未知 / 待结算':'Unknown / unsettled',
+'统计同一数据目录内的所有入口。估算只包含输入，收到实际用量后更新。未设限的项目展示最近一分钟。':'Counts all entrypoints sharing this data directory. Estimates cover inputs only and update when actual usage arrives. Unlimited items show the last minute.',
+'查询目录':'Query catalog',
+'设置站点限额':'Configure site limits',
+'返回站点列表':'Back to sites',
+'注销自定义站点':'Unregister custom site',
+'确认注销':'Confirm unregister',
+'跳过目录查询，使用确认的模型':'Skip catalog lookup and use confirmed model',
+'有任务绑定时不能修改。更换地址不会沿用原站凭据。旧授权需按实际绑定重新核对。':'Cannot be modified while bound to active tasks. Changing the URL does not reuse previous credentials. Review prior authorizations against the new binding.',
+'Enter 发送或排队 · Shift + Enter 换行 · Ctrl K 搜索 · Esc 退出专注或全屏。会话草稿仅保存在此页面内存，刷新前请先排队。':'Enter to send/queue · Shift+Enter for newline · Ctrl+K to search · Esc to exit focus/fullscreen. Drafts stay in this tab; queue before refreshing.',
+'用户消息':'User message',
+'复制答复':'Copy reply',
+'复制代码':'Copy code',
+'答复已复制':'Reply copied',
+'复制失败，请手动选择文本':'Copy failed; please select the text manually',
+'比较方案':'Compare',
+'独立审查':'Peer review',
+'交给下一位':'Hand off',
+'派发返工':'Send rework',
+'本人验收':'Review & decide',
+'查看或更改决定':'View or change decision',
+'后续任务':'Next stages',
+'下一步':'Next step',
+'核对内容后，在对话中确认启动。':'Review the details, then confirm and start in the chat.',
+'投递结果未知，请核对队首消息。':'Delivery status is unknown; check the first queued message.',
+'任务已暂停。':'Task is paused.',
+'答复后展开消息队列，发送队首消息。':'After the reply, expand the message queue to send the first message.',
+'输入数字继续统计，或接管终端手动输入。':'Enter numbers to keep counting, or take control of the terminal to type manually.',
+'按交互项压缩已关闭':'Interaction-based compaction is off',
+'本地统计':'Local runs',
+'查看队列':'View queue',
+'查看变更与下载':'View changes & download',
+'中断片段 · 未完成':'Interrupted fragment · incomplete',
+'实时预览 · 尚未提交':'Live preview · not finalized',
+'排队中 · 轮到后仍需本人确认':'Queued · confirmation required when ready',
+'查看等待原因':'View wait reason',
+'返回前一步':'Back to previous step',
+'返回原任务':'Back to original task',
+'独立终端 · 请在原终端确认续作，工作台可调整权限和管理队列。':'Standalone terminal · confirm continuation in the original terminal; you can manage access and queue here.',
+'隔离命令正在运行，打开工具可单独中断。':'An isolated command is running; open Tools to interrupt it.',
+'旧版归档 · 只读查看':'Legacy archive · read-only',
+'正在恢复工作现场':'Recovering workspace',
+'正在压缩上下文':'Compacting context',
+'任务已暂停。恢复后请核对中断记录。':'Task is paused. Review interrupted records after resuming.',
+'投递结果未知，请核对队首。':'Delivery status unknown; check the head of the queue.',
+'一条隔离命令在等你确认。暂未执行。':'An isolated command is awaiting your approval and has not run yet.',
+'查看命令':'Inspect command',
+'拒绝这条':'Reject',
+'取回中断副本':'Recover interrupted copy',
+'核对同站恢复':'Review same-site recovery',
+'检查工具':'Inspect tools',
+'调整工具':'Adjust tools',
+'重试未执行步骤':'Retry unstarted step',
+'继续文字工作':'Continue text-only',
+'发起模型请求':'Model request sent',
+'已核对响应':'Response verified',
+'已收到答复，等待验收':'Reply received · awaiting review',
+'生成会话标题':'Session title generated',
+'已确认启动':'Start confirmed',
+'已核对工具回执':'Tool receipt verified',
+'核对同站恢复进度':'Checking same-site recovery',
+'已切换同站会话':'Switched same-site session',
+'已保存中断副本':'Interrupted copy saved',
+'已解除暂停':'Resumed',
+'已停止等待':'Wait stopped',
+'查询模型目录':'Model catalog queried',
+'已执行本机检查':'Local check completed',
+'按要求在原会话重试':'Retried in original session',
+'待本人在原终端确认。按顺序复制到原终端提交，收到匹配回执后才显示已送达。旧版进程可能需要手动核对。':'Awaiting your confirmation in the original terminal. Copy and submit in order; messages show as delivered once a matching receipt arrives.',
+'核对投递结果':'Verify delivery',
+'刷新回执':'Refresh receipt',
+'复制续作指令':'Copy continuation command',
+'同站恢复并发送':'Restore & send',
+'在线答复后可发送队首消息':'Head message can be sent after an online reply',
+'撤回':'Withdraw',
+'上移':'Move up',
+'下移':'Move down',
+'等待队首回执':'Waiting for head receipt',
+'已在开头':'Already first',
+'已在末尾':'Already last',
+'投递结果未知 · 请勿重发':'Delivery unknown · do not resend',
+'等待客户端回执':'Waiting for client receipt',
+'待发草稿':'Pending draft',
+'清空队列':'Clear queue',
+'请先核对投递结果':'Verify delivery result first',
+'上一份':'Previous file',
+'下一份':'Next file',
+'已是第一份':'First file',
+'已是最后一份':'Last file',
+'补丁文件':'Patch files',
+'定位补丁文件':'Jump to patch file',
+'单栏':'Unified',
+'双栏':'Split',
+'预览已脱敏，应用时请核对下载的原始补丁。':'Preview is sanitized; verify the downloaded raw patch before applying.',
+'大补丁 · 展开纯文本':'Large patch · expand plain text',
+'下载 changes.patch':'Download changes.patch',
+'复制检查命令':'Copy check command',
+'复制应用命令':'Copy apply command',
+'在项目根目录核对下载的 changes.patch。先运行检查命令，确认内容后再应用。':'Inspect changes.patch in your project root. Run the check command before applying.',
+'在项目根目录核对下载的 changes.patch。先运行检查命令，确认内容后再应用。补丁未覆盖全部变更。':'Inspect changes.patch in your project root. Run the check command before applying. The patch does not cover all changes.',
+'中断时的工作副本，尚未完成或验收。请先检查再使用。':'Interrupted working copy (incomplete and unreviewed). Inspect before use.',
+'下载中断变更 ZIP':'Download interrupted changes ZIP',
+'下载本轮变更 ZIP':'Download changes ZIP',
+'保留目录结构。只打包新增和修改的副本，删除项仅列入清单。':'Preserves folder structure. Includes added and modified copies only; deletions are listed in the manifest.',
+'下载中断副本':'Download interrupted copy',
+'下载副本':'Download copy',
+'缺少文件校验信息':'Missing file checksum',
+'详情尚无产物清单':'No artifact manifest yet',
+'补丁较大，请下载后查看':'Patch is large; download to view',
+'无可显示的文本补丁':'No text patch to display',
+'副本比对 · 只读':'Copy diff · read-only',
+'存在成功退出记录':'Successful exit recorded',
+'查看已记录的核验':'View recorded check',
+'退出码仅是执行证据。请核对测试命令、范围和验收结论。':'Exit codes are execution evidence only. Verify test commands, scope, and acceptance criteria.',
+'按命令与范围核验':'Verify by command & scope',
+'查看任务事件':'View task events',
+'回收文件时出现问题，请在变更页核对。':'File collection encountered an issue; check the Changes tab.',
+'尚无工具执行回执':'No tool execution receipts yet',
+'请先核对执行现场和保存状态，避免重复执行。':'Check the execution state and saved progress first to avoid duplicate runs.',
+'来源会话':'Source session',
+'后续会话':'Follow-up session',
+'本人核对接力':'Review handoff',
+'保存检查点':'Save checkpoint',
+'交接预览':'Handoff preview',
+'运行时未允许重试':'Runtime does not allow retry',
+'恢复核对':'Recovery check',
+'手动 Compact':'Manual Compact',
+'运行时未声明该能力':'Capability not declared by runtime',
+'本次任务配置':'Task configuration',
+'后端':'Backend',
+'修改本次档位':'Change task effort',
+'CLI 启动参数':'CLI launch options',
+'配置覆盖关系':'Configuration overrides',
+'推理档位记录':'Reasoning effort log',
+'客户端原生 Persistent。请求字段为 disabled，无法据此判断实际推理强度。':'Native client Persistent mode. Request field is disabled, so actual reasoning effort cannot be inferred from it.',
+'官方客户端的轮次记录为 ultra，实际请求字段为 xhigh。上游强度以回执为准。':'Official client logs ultra while the request field is xhigh. Refer to the receipt for upstream effort.',
+'请求或上报档位冲突，请核对记录':'Requested and reported reasoning effort mismatch; check logs.',
+'助手当前设置':'Current assistant settings',
+'在下方修改默认值会影响新任务，本次任务保留上方配置。':'Changing defaults below affects new tasks; this task keeps the configuration above.',
+'助手配置版本已变化。在下方修改默认值会影响新任务，本次任务保留上方配置。':'Assistant configuration version changed. Changing defaults below affects new tasks; this task keeps the configuration above.',
+'分类':'Category',
+'缩小本次权限':'Narrow task access',
+'移除的权限和副本无法在此任务重新加入。缩小范围后需要再次核对。':'Removed permissions and copies cannot be re-added to this task. Narrowing scope requires re-confirmation.',
+'保留的权限':'Retained access',
+'保留本人另行确认的接力选项':'Keep manual handoff option',
+'保留本人选择的自动切站范围':'Keep selected auto-failover sites',
+'已取消勾选项目说明文件。保存前请核对保留的材料。':'Project instruction files were unchecked. Verify retained materials before saving.',
+'保存并重新核对':'Save and re-review',
+'当前决定':'Current decision',
+'本人已接受':'Accepted',
+'本人要求修改':'Changes requested',
+'未决定':'Undecided',
+'文件变更':'File changes',
+'材料包当前副本':'Current inbox copy',
+'提交时的副本':'Copy at submission',
+'指定测试':'Specified tests',
+'成果核验':'Result verification',
+'未确认':'Not confirmed',
+'已记录的测试与范围':'Recorded tests & scope',
+'本次答复尚无已记录的核验。可先在「测试」页核对并记录。':'No recorded verification for this reply yet. You can verify and record it in the Tests tab.',
+'查看本轮答复':'View this reply',
+'只记录你的决定，不改写测试结论、不合并文件、不通知助手。需要返工时可继续追问。':'Records your decision only; does not alter test results, merge files, or notify the assistant. Send a follow-up for rework.',
+'本轮决定':'Decision for this reply',
+'接受本轮成果':'Accept results',
+'需要修改':'Request changes',
+'记录决定':'Record decision',
+'比较两个方案':'Compare two solutions',
+'只在本机查看已完成答复、证据和文件差异。不会发送材料、执行代码或合并文件。':'View completed replies, evidence, and file diffs locally only. Sends no data, runs no code, and merges no files.',
+'方案 B · 已加载的会话':'Solution B · loaded sessions',
+'请选择另一份答复':'Select another reply',
+'请先完成另一个任务，或加载更多会话':'Complete another task or load more sessions first',
+'在本机比较':'Compare locally',
+'方案比较 · 本机只读':'Solution comparison · local read-only',
+'按文件对照':'File-by-file comparison',
+'没有记录到文件变更。':'No file changes recorded.',
+'核对两份摘要':'Compare digests',
+'查看 A 与 B 的文本差异':'View text diff between A and B',
+'起始 SHA-256':'Baseline SHA-256',
+'成果 SHA-256':'Result SHA-256',
+'累计 Token':'Total tokens',
+'请求尝试':'Request attempts',
+'上次核验':'Last verification',
+'有待核对项':'Needs review',
+'正在重新核对文件…':'Re-checking file…',
+'发起独立审查':'Start peer review',
+'创建单独的只读会话。审查者只能看到你选中的材料和本次要求，不能执行命令或联网搜索。':'Creates an isolated read-only session. The reviewer sees only selected materials and instructions, with no command execution or web search.',
+'为下一步创建独立会话。只交付你选择的材料。重新指定工作范围，关闭联网搜索。':'Creates an isolated session for the next stage with only selected materials. Re-specify scope; web search is off.',
+'审查助手':'Reviewer assistant',
+'接手助手':'Next assistant',
+'目标站点':'Target site',
+'本次角色':'Stage role',
+'有文件时只读，否则仅文字':'Read-only if files selected, otherwise text-only',
+'本次审查要求':'Review instructions',
+'下一步要求':'Next-stage instructions',
+'说明目标、允许的改动与验收办法':'Describe the goal, allowed changes, and acceptance criteria',
+'附上本轮答复正文':'Attach this reply text',
+'可以只选答复或变更后的文本文件。原输入、聊天、待发消息和日志不会自动附带。':'Select the reply and/or changed text files. Original inputs, chat history, queued messages, and logs are not attached automatically.',
+'先排队，资源可用时再由我确认':'Queue first; confirm when resources are available',
+'预览审查材料':'Preview review materials',
+'预览交付材料':'Preview handoff materials',
+'核对独立审查':'Review peer review',
+'核对下一步':'Review next stage',
+'模型与档位':'Model & effort',
+'变更文件':'Changed files',
+'目标站点与原站不同。启动后，该站点可以读取下列内容。':'Target site differs from the original. Once started, this site can read the content below.',
+'本次要求与所选答复':'Instructions & selected reply',
+'我已检查所选材料，允许助手在隔离副本内执行命令。命令可以修改全部所选副本。':'I have inspected the selected materials and allow isolated command execution, which may modify all selected copies.',
+'只创建本机任务。启动时需再次确认。不会自动合并或替你验收。':'Creates a local task only. Confirmation is required to start. Nothing is merged or accepted automatically.',
+'创建待确认审查':'Create review task',
+'加入审查队列':'Queue review task',
+'创建待确认任务':'Create pending task',
+'加入后续队列':'Queue next stage',
+'本机环境':'Local environment',
+'正在检查本机隔离环境与终端。不会查询模型站点或读取项目文件。':'Checking local sandbox and terminal. No model sites are queried and no project files are read.',
+'服务平台':'Platform',
+'断网沙箱':'Offline sandbox',
+'官方 CLI 组件':'Official CLI',
+'交互终端':'Interactive terminal',
+'命令隔离':'Command isolation',
+'沙箱内存':'Sandbox memory',
+'命令私有回环':'Command loopback',
+'可用':'Available',
+'未就绪':'Not ready',
+'未检查':'Not checked',
+'检查阶段':'Check stage',
+'WSL 状态':'WSL status',
+'缺少的组件':'Missing components',
+'镜像中的工具':'Tools in image',
+'只检查本机，不读取项目文件或凭据。站点连通性、模型支持和余额仍需另行确认。':'Checks this device only; never reads project files or credentials. Verify site connectivity, model support, and balance separately.',
+'重新检查':'Re-check',
+'本机终端与命令隔离均已就绪。派单时仍需单独选择站点和权限。':'Local terminal and command isolation are ready. You still choose site and access per task.',
+'设置适用于下一次启动或重载的沙箱。运行中的任务保留原设置。':'Applies to the next sandbox launch or reload. Running tasks keep their current settings.',
+'每个沙箱的内存上限':'Memory limit per sandbox',
+'轻量 · 2 GiB · 128 个进程或线程 · 512 个文件描述符':'Light · 2 GiB · 128 processes/threads · 512 file descriptors',
+'开发 · 4 GiB · 512 个进程或线程 · 4096 个文件描述符':'Dev · 4 GiB · 512 processes/threads · 4096 file descriptors',
+'构建 · 8 GiB · 512 个进程或线程 · 4096 个文件描述符':'Build · 8 GiB · 512 processes/threads · 4096 file descriptors',
+'允许在各自的沙箱内运行回环测试':'Allow loopback testing inside each sandbox',
+'已保存沙箱设置':'Sandbox settings saved',
+'每个沙箱':'Per sandbox',
+'进程与线程上限':'Process/thread limit',
+'文件描述符上限':'File descriptor limit',
+'私有回环':'Private loopback',
+'已开启':'Enabled',
+'下次启动或重载沙箱时生效。可以先检查本机环境。':'Takes effect on next sandbox launch or reload. You can check this device now.',
+'当前目录':'Current folder',
+'可用空间':'Free space',
+'任务数据目录':'Task data folder',
+'选择磁盘或文件夹':'Choose drive or folder',
+'WSL 镜像和下载缓存':'WSL image & download cache',
+'使用的发行版':'WSL distro',
+'跟随 WSL 默认发行版':'Follow WSL default distro',
+'在其他盘新建专用 WSL 发行版':'Create dedicated WSL distro on another drive',
+'新发行版安装路径':'New distro install path',
+'保留在原位置的内容':'Kept in original location',
+'控制目录':'Control folder',
+'工作台运行目录':'Workbench runtime folder',
+'预览更改':'Preview changes',
+'核对保存位置':'Review storage location',
+'新目录':'New folder',
+'目标盘可用':'Target free space',
+'预计复制':'Estimated copy',
+'仅更改发行版':'Change distro only',
+'生效发行版':'Effective distro',
+'跟随 WSL 默认':'Follow WSL default',
+'返回设置':'Back to settings',
+'复制并切换':'Copy & switch',
+'保存发行版':'Save distro',
+'正在复制并校验文件，请保持当前页面打开。':'Copying and verifying files. Keep this page open.',
+'正在保存…':'Saving…',
+'请输入本机盘符和新的独立目录。':'Enter a local drive letter and a new standalone folder.',
+'保存位置已更新':'Storage location updated',
+'生效目录':'Active folder',
+'查看保存位置':'View storage location',
+'监测已开启':'Monitoring on',
+'监测已关闭':'Monitoring off',
+'每次使用 Relay 时自动监测':'Auto-monitor whenever using Relay',
+'同时进行公网对照':'Include public internet control checks',
+'保留天数（1–30）':'Retention days (1–30)',
+'条数上限（100–50,000）':'Max events (100–50,000)',
+'公网对照间隔（30–3,600 秒）':'Control check interval (30–3,600s)',
+'刷新记录':'Refresh records',
+'导出 JSON':'Export JSON',
+'清空记录':'Clear records',
+'保存监测设置':'Save monitor settings',
+'修改尚未保存':'Unsaved changes',
+'手动标记其他窗口的故障':'Manually mark an outage from another window',
+'只记当前时间和类型，不计入请求统计。':'Records only timestamp and type; excluded from request stats.',
+'断流':'Stream drop',
+'已恢复':'Restored',
+'重试成功':'Recovered on retry',
+'最近记录 · 本机时间':'Recent records · local time',
+'暂无记录。开启后，已结束的请求尝试会出现在这里。':'No records yet. Completed request attempts will appear here once enabled.',
+'清空连接监测记录':'Clear connection monitor records',
+'返回监测':'Back to monitor',
+'确认清空':'Confirm clear',
+'本次工具':'Task tools',
+'应用到当前任务':'Apply to this task',
+'列目录':'List files',
+'读文件':'Read files',
+'写文件':'Write files',
+'隔离命令':'Isolated commands',
+'模型公开搜索':'Model web search',
+'未连接':'Disconnected',
+'隔离区内允许':'Allowed in sandbox',
+'当前有效':'Effective',
+'准备更改':'Pending',
+'何时生效':'Takes effect',
+'下次启动':'Next start',
+'需重载':'Reload needed',
+'已生效':'Active',
+'下次调用':'Next call',
+'当前没有未应用的更改':'No unapplied changes',
+'人工审批等待秒数':'Approval wait timeout (sec)',
+'撤销未应用更改':'Discard unapplied changes',
+'恢复上次配置':'Restore previous settings',
+'确认重载此任务':'Reload this task',
+'清除助手工具默认值':'Clear assistant tool defaults',
+'我已核对本次新增权限及影响':'I have reviewed the added permissions and their impact',
+'执行环境、MCP 与组件':'Runtime, MCP & components',
+'刷新检查':'Refresh check',
+'查看组件登记':'View component registry',
+'中断这条命令':'Interrupt command',
+'已定位':'Found',
+'未找到':'Not found',
+'允许并保存本单规则':'Allow & save task rule',
+'仅允许这一次':'Allow once',
+'已到复查时间，请刷新':'Recheck time reached; please refresh',
+'正在复查':'Rechecking',
+'等待中的请求完成':'Waiting for in-flight request',
+'时间未知':'Time unknown',
+'暂停任务':'Pause task',
+'查看片段':'View fragment',
+'查看终端':'View terminal',
+'本任务最近的请求':'Recent requests for this task',
+'按本机时间倒序，含目录和标题。仅展示已结束的尝试。':'Newest first (local time), including catalog and title calls. Completed attempts only.',
+'共享冷却':'Shared cooldown',
+'本站和当前模型均无共享冷却记录。':'No shared cooldown active for this site or model.',
+'当前进程的站点统计':'Site stats (current process)',
+'成功 / 失败':'Success / failure',
+'错误率':'Error rate',
+'尝试 / 重试':'Attempts / retries',
+'最近失败':'Last failure',
+'最近成功耗时':'Last success latency',
+'站方上报剩余请求':'Reported remaining requests',
+'站方上报 · 本任务':'Provider reported · this task',
+'输入 Token':'Input tokens',
+'输出 Token':'Output tokens',
+'缓存 Token':'Cached tokens',
+'任务 Token 预算':'Task token budget',
+'余额':'Balance',
+'分组余额':'Group balance',
+'估算费用 / 依据':'Estimated cost / basis',
+'本任务 · 本地统计':'This task · local stats',
+'用户 / 助手消息':'User / assistant messages',
+'累计交互项':'Total interactions',
+'当前窗口交互项':'Window interactions',
+'逻辑轮 / 标题':'Logical turns / titles',
+'压缩 / 交接':'Compactions / handoffs',
+'本地计时':'Local timing',
+'排队时间':'Queue wait',
+'收到响应头':'Response headers',
+'首个流式事件':'First stream event',
+'完整响应':'Full response',
+'累计等待':'Total wait',
+'累计工具耗时':'Total tool time',
+'已计时的工具':'Timed tools',
+'近 60 秒尝试':'Attempts (last 60s)',
+'重试总数（含手动）':'Total retries (incl. manual)',
+'自动重试':'Auto retries',
+'剩余任务预算':'Remaining task budget',
+'未设限':'Unlimited',
+'本机调度诊断':'Local scheduling diagnostics',
+'站点可用名额':'Available site slots',
+'站点总额 / 外部预留':'Site capacity / external reserved',
+'插件可用上限':'Plugin slot limit',
+'全局占用 / 可用':'Global used / free',
+'进程 CPU':'Process CPU',
+'进程内存':'Process memory',
+'磁盘可用':'Disk free',
+'正在核对中断副本…':'Checking interrupted copy…',
+'变更包校验通过，已请求浏览器下载。请解压到新目录后审阅。':'Archive verified and download requested. Extract to a new folder to review.',
+'任务已变化，请重新核对清单':'Task changed; re-check the manifest.',
+'正在核对文件…':'Verifying file…',
+'文件校验通过，已请求浏览器下载。':'File verified and download requested.',
+'本地最高权限':'Max local access',
+'可按任务开放公开搜索':'Allow web search per task',
+'允许可信主进程交付整个材料包':'Allow trusted host to pass full bundle',
+'允许的站点':'Allowed sites',
+'新建任务时默认开启自动切站':'Enable auto-failover by default for new tasks',
+'清除额外上限，恢复逐单选择':'Clear extra limits and restore per-task selection',
+'保存上限':'Save limits',
+'已保存权限上限':'Access limits saved',
+'开始对话':'Start chat',
+'保存位置没有变化':'Storage location unchanged',
+'无独立凭据':'No dedicated key',
+'本机回环':'Local loopback',
+'公开 HTTPS':'Public HTTPS',
+'聚合网关（灵活路由）':'Aggregator gateway (flexible routing)',
+'聚合网关 · 严格去向提醒':'Aggregator gateway · strict destination reminder',
+'严格去向提醒':'Strict destination reminder',
+'会话':'Session',
+'改名':'Renamed',
+'。此预设超出当前助手的权限，请核对本次范围。':' This preset exceeds this assistant’s access limit; check the scope.',
+'调整审批超时':'Update approval timeout'
 }
 export function locale():Locale{return current}
 export function setLocale(next:Locale){
@@ -381,8 +1159,23 @@ export function initializeLocale(){
  const device=typeof navigator==='undefined'?'zh':navigator.language.toLowerCase()
  setLocale(saved==='zh'||saved==='en'?saved:device.startsWith('zh')?'zh':'en')
 }
-export function t(value:string){
+function translateAccessSummary(value:string){
+ const parts=value.split(' · ')
+ if(parts.length<2)return
+ const map:Record<string,string>={
+  '本机回环':'Local loopback','公开 HTTPS':'Public HTTPS',
+  '聚合网关（灵活路由）':'Aggregator gateway (flexible routing)',
+  '聚合网关 · 严格去向提醒':'Aggregator gateway · strict destination reminder',
+  '聚合网关':'Aggregator gateway','严格去向提醒':'Strict destination reminder',
+  '严格去向':'Strict destination','无独立凭据':'No dedicated key',
+  '交互确认':'Interactive confirm','自动执行':'Auto-run'
+ }
+ if(!parts.some(p=>Object.hasOwn(map,p)))return
+ return parts.map(p=>map[p]??p).join(' · ')
+}
+export function t(value:string):string{
  if(current==='zh')return value
+ if(Object.hasOwn(words,value))return words[value]
  const loaded=/^当前筛选 · 已加载 (\d+) 个会话$/.exec(value)
  if(loaded)return 'Current filter · '+loaded[1]+' sessions loaded'
  const count=/^(\d+) \/ 已加载 (\d+)$/.exec(value)
@@ -401,6 +1194,172 @@ export function t(value:string){
  if(snapshot)return `History · generation ${snapshot[1]} · sequence ${snapshot[2]}`
  const frame=/^(输出有缺帧 · )?序号 (\d+)( · 实时| · 兼容模式)$/.exec(value)
  if(frame)return `${frame[1]?'Output frames missing · ':''}Sequence ${frame[2]}${frame[3]===' · 实时'?' · Live':' · Compatibility mode'}`
+ const confirmHead=/^请核对(发送|演练)内容 · 版本 (\d+)$/.exec(value)
+ if(confirmHead)return `Review ${confirmHead[1]==='演练'?'demo':'outgoing'} content · v${confirmHead[2]}`
+ const replyState=/^第 (\d+) 次答复 · (待本人验收|本人已接受|本人要求修改|选择材料)$/.exec(value)
+ if(replyState){
+  const st:Record<string,string>={'待本人验收':'Awaiting your review','本人已接受':'Accepted','本人要求修改':'Changes requested','选择材料':'Select materials'}
+  return `Reply #${replyState[1]} · ${st[replyState[2]]}`
+ }
+ const decideTitle=/^本人验收 · 第 (\d+) 次答复$/.exec(value)
+ if(decideTitle)return `Review & decide · Reply #${decideTitle[1]}`
+ const prevStage=/^前一步第 (\d+) 次答复$/.exec(value)
+ if(prevStage)return `Previous stage · Reply #${prevStage[1]}`
+ const reviewOf=/^独立审查 · 原任务第 (\d+) 次答复$/.exec(value)
+ if(reviewOf)return `Peer review · Original reply #${reviewOf[1]}`
+ const toolCall=/^工具调用 · (.+)$/.exec(value)
+ if(toolCall)return `Tool call · ${toolCall[1]}`
+ const divider=/^已接续到世代 (\d+)$/.exec(value)
+ if(divider)return `Continued to generation ${divider[1]}`
+ const fileChanges=/^本轮文件变更 · (\d+) 项$/.exec(value)
+ if(fileChanges)return `File changes this turn · ${fileChanges[1]}`
+ const fileManifest=/^变更文件与单独下载 · (\d+) 项$/.exec(value)
+ if(fileManifest)return `Changed files & individual downloads · ${fileManifest[1]}`
+ const countUnit=/^(\d+) 个$/.exec(value)
+ if(countUnit)return countUnit[1]==='0'?'0':countUnit[1]==='1'?'1 file':`${countUnit[1]} files`
+ const fileBytes=/^(.+?) · (\d+) 字节( · 项目说明)?$/.exec(value)
+ if(fileBytes)return `${fileBytes[1]} · ${fileBytes[2]} bytes${fileBytes[3]?' · project note':''}`
+ const copyCount=/^已选 (\d+) 个 · ([\d,]+) 字节 · 已忽略 (\d+) 个 · 已载入 (\d+) 份规则( · 单独追加的规则用于整份清单，清空选择后移除)?( · 正在读取本机规则)?$/.exec(value)
+ if(copyCount)return `Selected ${copyCount[1]} · ${copyCount[2]} bytes · Ignored ${copyCount[3]} · ${copyCount[4]} rule file(s) loaded${copyCount[5]?' · Loose rules apply to all files until cleared':''}${copyCount[6]?' · Loading local rules':''}`
+ const ruleLoaded=/^已启用 (.+?)，仅本机解析，同名文件也不交付$/.exec(value)
+ if(ruleLoaded)return `Enabled ${ruleLoaded[1]} (parsed locally; files with the same name are not shared)`
+ const inheritModel=/^继承助手或 (.+)$/.exec(value)
+ if(inheritModel)return `Inherit assistant or ${inheritModel[1]}`
+ const siteModels=/^本站仅允许 (.+)$/.exec(value)
+ if(siteModels)return `Allowed on this site: ${siteModels[1].replaceAll('、',', ')}`
+ const queueHead=/^消息队列 · (\d+)( · 待核对| · 等待回执)?$/.exec(value)
+ if(queueHead)return `Message queue · ${queueHead[1]}${queueHead[2]===' · 待核对'?' · Needs review':queueHead[2]===' · 等待回执'?' · Awaiting receipt':''}`
+ const queueIdx=/^排队 (\d+)$/.exec(value)
+ if(queueIdx)return `Queued #${queueIdx[1]}`
+ const patchIdx=/^补丁 (\d+) \/ (\d+)$/.exec(value)
+ if(patchIdx)return `Patch ${patchIdx[1]} / ${patchIdx[2]}`
+ const waitedSec=/^已等 (\d+) 秒$/.exec(value)
+ if(waitedSec)return `Waited ${waitedSec[1]}s`
+ const recheckIn=/^(?:(\d+) 小时 )?(?:(\d+) 分 )?(\d+) 秒后复查$/.exec(value)
+ if(recheckIn)return `Recheck in ${recheckIn[1]?recheckIn[1]+'h ':''}${recheckIn[2]?recheckIn[2]+'m ':''}${recheckIn[3]}s`
+ const autoRetryCnt=/^自动重试 (\d+)(?: \/ (\d+))?$/.exec(value)
+ if(autoRetryCnt)return `Auto-retry ${autoRetryCnt[1]}${autoRetryCnt[2]?' / '+autoRetryCnt[2]:''}`
+ if(value==='连接失败')return 'Connection failed'
+ if(value.startsWith('↻ ')&&value.includes(' · '))return '↻ '+value.slice(2).split(' · ').map(part=>t(part)).join(' · ')
+ const sandboxRes=/^(\d+) GiB · (命令断网|仅沙箱 TCP 回环)$/.exec(value)
+ if(sandboxRes)return `${sandboxRes[1]} GiB · ${sandboxRes[2]==='命令断网'?'offline commands':'sandbox TCP loopback only'}`
+ const backupConfirm=/^(.+?) · 需另行确认$/.exec(value)
+ if(backupConfirm)return `${t(backupConfirm[1])} · requires confirmation`
+ const siteCred=/^本机凭据 · (本地占位（无需 SetKey）|需在 Windows 检查|已配置|未配置)$/.exec(value)
+ if(siteCred){
+  const m:Record<string,string>={'本地占位（无需 SetKey）':'Local placeholder (no SetKey needed)','需在 Windows 检查':'Check on Windows','已配置':'Configured','未配置':'Not configured'}
+  return `Local credential · ${m[siteCred[1]]}`
+ }
+ const allowedModels=/^允许模型 · (.+)$/.exec(value)
+ if(allowedModels)return `Allowed models · ${allowedModels[1].replaceAll('、',', ')}`
+ const siteTitle=/^(.+?) · 站点限额$/.exec(value)
+ if(siteTitle)return `${t(siteTitle[1])} · Site limits`
+ const siteAction=/^(已登记|已更新|编辑站点|目录连通|权限上限|本机预览) · (.+)$/.exec(value)
+ if(siteAction){
+  const m:Record<string,string>={'已登记':'Registered','已更新':'Updated','编辑站点':'Edit site','目录连通':'Catalog connected','权限上限':'Access limits','本机预览':'Local preview'}
+  return `${m[siteAction[1]]} · ${t(siteAction[2])}`
+ }
+ const catalogLatency=/^耗时 (\d+) 毫秒。目录可用仍需支持 \/v1\/responses 流式接口，仅提供 Chat Completions 无法运行交互任务。$/.exec(value)
+ if(catalogLatency)return `Latency ${catalogLatency[1]} ms. Interactive tasks still require the /v1/responses streaming API; Chat Completions alone is not supported.`
+ const registeredMsg=/^尚未连接站点。默认模型为 (.+?)，新建任务时可手动选择本站。$/.exec(value)
+ if(registeredMsg)return `Not connected yet. Default model is ${registeredMsg[1]}; you can select this site when creating a task.`
+ const catalogPrompt=/^向 (.+?) 请求可用模型目录，(使用本地占位 Bearer|使用本机已配置的本站凭据)。不发送任务和文件，不发起模型生成。$/.exec(value)
+ if(catalogPrompt)return `Request the available model catalog from ${catalogPrompt[1]} using ${catalogPrompt[2]==='使用本地占位 Bearer'?'a local placeholder Bearer token':'your configured local credential'}. No tasks, files, or generations are sent.`
+ const unregisterMsg=/^从站点列表移除 (.+?) · (.+?)。保留历史任务、限额和本机凭据。有未完成任务时无法注销。$/.exec(value)
+ if(unregisterMsg)return `Remove ${unregisterMsg[1]} · ${unregisterMsg[2]} from the site list. Past tasks, limits, and local credentials are kept. Cannot unregister while tasks are active.`
+ const siteSlots=/^当前并发上限 (\d+)，已预留 (\d+)，插件最多 (\d+) 席。尚可分配 (\d+) 席。$/.exec(value)
+ if(siteSlots)return `Concurrency limit ${siteSlots[1]}, reserved ${siteSlots[2]}, plugin max ${siteSlots[3]} slots. ${siteSlots[4]} available.`
+ const curCont=/^当前自动压缩 · (.+)$/.exec(value)
+ if(curCont)return `Current auto-compaction · ${t(curCont[1])}`
+ const contSum=/^Relay (开启|关闭|沿用默认) · Codex (默认阈值|(\d+) Token)$/.exec(value)
+ if(contSum){
+  const r:Record<string,string>={'开启':'On','关闭':'Off','沿用默认':'Default'}
+  return `Relay ${r[contSum[1]]} · Codex ${contSum[3]?contSum[3]+' tokens':'default'}`
+ }
+ const followOpt=/^(沿用默认|跟随站点)(?: · (开启|关闭|Codex 默认阈值|自定义阈值|全部上下文|前缀之后的正文))?$/.exec(value)
+ if(followOpt){
+  const base=followOpt[1]==='沿用默认'?'Use default':'Follow site'
+  return followOpt[2]?`${base} · ${t(followOpt[2])}`:base
+ }
+ const assistantOpt=/^(默认助手|.+?) · 版本 (\d+)( · .*)?$/.exec(value)
+ if(assistantOpt)return `${t(assistantOpt[1])} · v${assistantOpt[2]}${assistantOpt[3]??''}`
+ const pausedOpt=/^(.+?) · 已暂停$/.exec(value)
+ if(pausedOpt)return `${pausedOpt[1]} · Paused`
+ const ceilingSum=/^上限 · (仅文字|只读副本|读写副本|副本内执行) · (可选公开搜索|关闭搜索) · (.+?)( · 新建时默认自动切站)?(。请另选允许的交互站点。)?(。此预设超出当前助手的权限，请核对本次范围。)?$/.exec(value)
+ if(ceilingSum){
+  const search=ceilingSum[2]==='可选公开搜索'?'web search optional':'web search off'
+  const sites=ceilingSum[3]==='每次选站'?'choose site per task':ceilingSum[3].replaceAll('、',', ')
+  return `Limit · ${t(ceilingSum[1])} · ${search} · ${sites}${ceilingSum[4]?' · auto-failover default':''}${ceilingSum[5]?' Select an allowed interactive site.':''}${ceilingSum[6]?' This preset exceeds the assistant’s limit; check the scope.':''}`
+ }
+ const reqWin=/^(请求|Token) · 最近 (.+)$/.exec(value)
+ if(reqWin)return `${reqWin[1]==='请求'?'Requests':'Tokens'} · last ${t(reqWin[2])}`
+ const unlimitedVal=/^(.+?) · 未设限$/.exec(value)
+ if(unlimitedVal)return `${unlimitedVal[1]} · unlimited`
+ const secVal=/^(\d+(?:\.\d+)?) 秒$/.exec(value)
+ if(secVal)return `${secVal[1]}s`
+ const msVal=/^(\d+) 毫秒$/.exec(value)
+ if(msVal)return `${msVal[1]} ms`
+ const turnsVal=/^(\d+) 轮$/.exec(value)
+ if(turnsVal)return `${turnsVal[1]} turns`
+ const tokVal=/^(\d+) Token$/.exec(value)
+ if(tokVal)return `${tokVal[1]} tokens`
+ const pairCount=/^(.+?) 次 \/ (.+?) 次$/.exec(value)
+ if(pairCount)return `${pairCount[1]} / ${pairCount[2]}`
+ const taskUsageHead=/^本任务 · (.+)$/.exec(value)
+ if(taskUsageHead)return `This task · ${taskUsageHead[1]}`
+ const recentAuto=/^近 (\d+) 次中的自动重试$/.exec(value)
+ if(recentAuto)return `Auto retries in last ${recentAuto[1]}`
+ const lastCheck=/^最近核验 · (已通过|有待核对项)$/.exec(value)
+ if(lastCheck)return `Last verification · ${lastCheck[1]==='已通过'?'Passed':'Needs review'}`
+ const ignoredCfg=/^本次未应用的配置项 · (.+)$/.exec(value)
+ if(ignoredCfg)return `Unapplied settings · ${ignoredCfg[1].replaceAll('、',', ')}`
+ const notesSel=/^(已选项目说明|已失效的说明) · (.+)$/.exec(value)
+ if(notesSel)return `${notesSel[1]==='已失效的说明'?'Invalidated instructions':'Selected instructions'} · ${notesSel[2].replaceAll('、',', ')}`
+ const lastDenial=/^最近拒绝 · (.+)$/.exec(value)
+ if(lastDenial)return `Last denial · ${lastDenial[1]}`
+ const cmdReview=/^命令确认已开启 · (按本单规则处理，未匹配时询问。|每条命令都需本人确认。)$/.exec(value)
+ if(cmdReview)return `Command approval is on · ${cmdReview[1]==='每条命令都需本人确认。'?'every command requires your approval.':'matched by task rules; unmatched commands ask you.'}`
+ const depSummary=/^(\d+) 个前置任务 · (等待条件|启动条件)为全部(.+)$/.exec(value)
+ if(depSummary)return `${depSummary[1]} prerequisite(s) · ${depSummary[2]==='等待条件'?'waiting for all':'start requires all'}: ${t(depSummary[3])}`
+ const depItem=/^前置任务 (\d+)$/.exec(value)
+ if(depItem)return `Prerequisite #${depItem[1]}`
+ const depNeed=/^(\d+) 个前置任务均需(.+)$/.exec(value)
+ if(depNeed)return `All ${depNeed[1]} prerequisite(s) must reach: ${t(depNeed[2])}`
+ const pickLoaded=/^从已加载任务中勾选 · (?:第 (\d+) 至 (\d+) 项|(\d+) 项)$/.exec(value)
+ if(pickLoaded)return pickLoaded[3]?`Choose from loaded tasks · ${pickLoaded[3]}`:`Choose from loaded tasks · ${pickLoaded[1]}–${pickLoaded[2]}`
+ const toolHeader=/^(工作台托管|独立终端|旧版进程|未连接) · 授权 v(\d+) · 已开启 (\d+) · 待生效 (\d+)$/.exec(value)
+ if(toolHeader){
+  const m:Record<string,string>={'工作台托管':'Managed terminal','独立终端':'Standalone terminal','旧版进程':'Legacy process','未连接':'Disconnected'}
+  return `${m[toolHeader[1]]} · grant v${toolHeader[2]} · ${toolHeader[3]} enabled · ${toolHeader[4]} pending`
+ }
+ const toolCopies=/^本次副本 · (\d+) 个输入文件$/.exec(value)
+ if(toolCopies)return `Task copies · ${toolCopies[1]} input file(s)`
+ const saveDefault=/^也保存为 (.+?) 后续任务默认值$/.exec(value)
+ if(saveDefault)return `Also save as default for future ${saveDefault[1]} tasks`
+ const monKeep=/^采样与保留 · (\d+) 天，最多 (\d+) 条$/.exec(value)
+ if(monKeep)return `Sampling & retention · ${monKeep[1]} days, up to ${monKeep[2]} events`
+ const monTotal=/^共 (\d+) 条，显示最近 40 条，导出最近 2,000 条和全部保留记录的汇总。导出用代号替代站点名。$/.exec(value)
+ if(monTotal)return `${monTotal[1]} total events (showing latest 40; export includes latest 2,000 and full summary with anonymized site IDs).`
+ const cmpSummary=/^共 (\d+) 个变更路径，(\d+) 个需要人工核对。相同文件名会先比对起始副本，再比较结果。核验和本人决定分别保留。$/.exec(value)
+ if(cmpSummary)return `${cmpSummary[1]} changed path(s), ${cmpSummary[2]} need manual review. Matching filenames compare baselines first, then results. Verifications and decisions are kept separately.`
+ const planA=/^方案 A · (.+)$/.exec(value)
+ if(planA)return `Solution A · ${t(planA[1])}`
+ const sideAns=/^([AB]) 的答复$/.exec(value)
+ if(sideAns)return `Reply ${sideAns[1]}`
+ const sideHead=/^([AB]) · (.+?) · 第 (\d+) 次答复$/.exec(value)
+ if(sideHead)return `${sideHead[1]} · ${t(sideHead[2])} · Reply #${sideHead[3]}`
+ const copyFiles=/^(\d+) 个文件 · (.+)$/.exec(value)
+ if(copyFiles)return `${copyFiles[1]} file(s) · ${copyFiles[2]}`
+ const grantExp=/^授权至 (.+)$/.exec(value)
+ if(grantExp)return `Authorized until ${grantExp[1]}`
+ const compactWait=/^正在压缩上下文 · 已等待 (\d+) 秒，等待压缩回执$/.exec(value)
+ if(compactWait)return `Compacting context · waited ${compactWait[1]}s for compaction receipt`
+ const menuTitle=/^会话操作 · (.+)$/.exec(value)
+ if(menuTitle)return `Session actions · ${menuTitle[1]}`
+ const legacySuffix=/^(.+?) · 旧版$/.exec(value)
+ if(legacySuffix)return `${t(legacySuffix[1])} · Legacy`
+ const access=translateAccessSummary(value)
+ if(access)return access
  return words[value]??value
 }
 export function localize(html:string){

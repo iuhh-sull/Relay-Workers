@@ -1,5 +1,6 @@
 import {action,isRecord} from './protocol.js'
 import {e} from './view.js'
+import {localize,t} from './i18n.js'
 import {matchesNoteScope,noteDigest,noteScope} from './extension-notes.js'
 
 type Context={assistant_id:string,provider:string,project_id:string,access:string}
@@ -67,7 +68,7 @@ export function wireTaskNotes(form:HTMLFormElement):()=>void{
    const issue=!project_id?'如需加入说明，请先填写项目编号。':!projectPattern.test(project_id)?projectHint:
      !provider?'请先选择站点。':!['read','write','exec'].includes(access)?'加入说明需选择可读取文件副本的权限。':''
    lookup.disabled=!!issue
-   hint.textContent=issue||'只查找当前助手、项目和站点已获读取授权的说明。'
+   hint.textContent=t(issue||'只查找当前助手、项目和站点已获读取授权的说明。')
  }
  project.oninput=clear
  control(form,'access').addEventListener('change',clear)
@@ -78,16 +79,16 @@ export function wireTaskNotes(form:HTMLFormElement):()=>void{
    const seq=request,ctx=context(form,project)
    const current=()=>seq===request&&project.isConnected&&same(ctx,context(form,project))
    lookup.disabled=true
-   hint.textContent='正在核对已启用说明与读取授权…'
+   hint.textContent=t('正在核对已启用说明与读取授权…')
    try{
      const choices=await available(ctx)
      if(!current())return
      issued.set(project,{context:ctx,choices})
-     hint.textContent=choices.length?'勾选要作为说明的条目，并在上方勾选对应副本。相对路径和文件摘要须一致。说明正文可随任务发送到所选站点。':
-       '暂无可用说明。请在该助手的扩展管理中登记、启用并申请读取，再到权限中心批准。'
-     panel.innerHTML=choices.map(item=>`<div class="entry">
+     hint.textContent=t(choices.length?'勾选要作为说明的条目，并在上方勾选对应副本。相对路径和文件摘要须一致。说明正文可随任务发送到所选站点。':
+       '暂无可用说明。请在该助手的扩展管理中登记、启用并申请读取，再到权限中心批准。')
+     panel.innerHTML=localize(choices.map(item=>`<div class="entry">
        <label class="ack"><input type="checkbox" data-task-note="${e(item.id)}"><span>${e(item.id)} · ${e(item.version)} · ${e(item.path)}</span></label>
-       <small>文件 SHA-256　${e(item.sha256)}<br>授权至 ${e(new Date(item.expires).toLocaleString('zh-CN',{hour12:false}))}</small></div>`).join('')
+       <small>文件 SHA-256　${e(item.sha256)}<br>授权至 ${e(new Date(item.expires).toLocaleString('zh-CN',{hour12:false}))}</small></div>`).join(''))
    }catch(err){
      if(current())hint.textContent=String(err)
    }finally{if(current())lookup.disabled=false}

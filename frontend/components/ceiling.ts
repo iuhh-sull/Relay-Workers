@@ -1,5 +1,6 @@
 import {action,isRecord,type Data} from './protocol.js'
 import {btn,e,label} from './view.js'
+import {t} from './i18n.js'
 
 type Dialog=(title:string,html:string,caption?:string,submit?:(fields:Record<string,string>)=>Promise<void>)=>void
 const names:Record<string,string>={text:'仅文字',read:'只读副本',write:'读写副本',exec:'副本内执行'}
@@ -56,8 +57,8 @@ export function applyCeiling(form:HTMLFormElement,assistant:Data,initial:boolean
   provider.value=initial&&first?first.value:''
  }
  const hint=form.querySelector<HTMLElement>('#ceilingHint')!
- hint.textContent=ceilingSummary(assistant.ceiling)
- if(!provider.value)hint.textContent+='。请另选允许的交互站点。'
+ const summary=ceilingSummary(assistant.ceiling)+(!provider.value?'。请另选允许的交互站点。':'')
+ hint.textContent=t(summary)
  const search=form.elements.namedItem('public_search') as HTMLInputElement|null
  if(search){
   search.disabled=rule?.public_search===false

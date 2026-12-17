@@ -1,4 +1,5 @@
 import type {ConsoleView} from './terminal.js'
+import {t} from './i18n.js'
 
 // Search only the active terminal buffer or the displayed historical screen.
 // Neither the query nor navigation is sent through the PTY or stored.
@@ -36,12 +37,12 @@ export function terminalSearch(terminal:ConsoleView){
   const text=input.value
   if(!text)return clear()
   if(saved===undefined){
-   status.textContent=terminal.find(text,previous,changed)?'已定位':'未找到'
+   status.textContent=t(terminal.find(text,previous,changed)?'已定位':'未找到')
    return
   }
   // Use literal matching and text nodes even for untrusted terminal output.
   const matches=Array.from(saved.matchAll(new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'giu')),m=>m.index)
-  if(!matches.length){clear();status.textContent='未找到';return}
+  if(!matches.length){clear();status.textContent=t('未找到');return}
   cursor=changed?0:(cursor+(previous?-1:1)+matches.length)%matches.length
   const index=matches[cursor],mark=document.createElement('mark')
   mark.textContent=saved.slice(index,index+text.length)

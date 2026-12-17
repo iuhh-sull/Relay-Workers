@@ -1,5 +1,6 @@
 import {action,isRecord,type Data} from './protocol.js'
 import {btn,e,label,pairs} from './view.js'
+import {t} from './i18n.js'
 import {monitorAttempt} from './gateway-view.js'
 
 type Dialog=(title:string,html:string,button?:string,submit?:(v:Record<string,string>)=>Promise<void>)=>void
@@ -82,7 +83,7 @@ function show(dialog:Dialog,data:Data,notice=''){
   form.oninput=()=>{
     controls.disabled=!enabled.checked
     if(!enabled.checked)controls.checked=false
-    form.querySelector('[role=status]')!.textContent='修改尚未保存'
+    form.querySelector('[role=status]')!.textContent=t('修改尚未保存')
     document.querySelectorAll<HTMLButtonElement>('#monitorActions button').forEach(b=>b.disabled=true)
   }
 }

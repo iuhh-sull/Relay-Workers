@@ -1,5 +1,6 @@
 import {action,type Data,type Detail} from './protocol.js'
 import {btn,e,pairs} from './view.js'
+import {t} from './i18n.js'
 
 type Dialog=(title:string,html:string,caption?:string,submit?:(fields:Record<string,string>)=>Promise<void>)=>void
 const names={list_files:'列目录',read_file:'读文件',write_file:'写文件',run:'隔离命令',web_search:'模型公开搜索'}
@@ -79,10 +80,10 @@ function update(s:State){
    if(c[k]&&c[k]!=='off'&&(k!=='run'||c.run==='allow'||s.requested.run==='off'))added.push(names[k])
   }
   const reload=k!=='web_search'&&!!c[k]&&c[k]!=='off'&&(!s.declared.includes(k)||k==='run'&&((c.run==='confirm')!==s.structured||!s.execution))
-  form().querySelector<HTMLElement>('[data-when="'+k+'"]')!.textContent=!s.connected?'下次启动':reload?'需重载':c[k]===configured(s)[k]?'已生效':'下次调用'
+  form().querySelector<HTMLElement>('[data-when="'+k+'"]')!.textContent=t(!s.connected?'下次启动':reload?'需重载':c[k]===configured(s)[k]?'已生效':'下次调用')
  }
- if(Number(read('review_seconds').value)!==s.review_seconds)changes.push('调整审批超时')
- document.getElementById('toolDelta')!.textContent=changes.join('，')||'当前没有未应用的更改'
+ if(Number(read('review_seconds').value)!==s.review_seconds)changes.push(t('调整审批超时'))
+ document.getElementById('toolDelta')!.textContent=changes.join('，')||t('当前没有未应用的更改')
  const consent=document.getElementById('toolConsent')
  if(consent){
   consent.hidden=!added.length
