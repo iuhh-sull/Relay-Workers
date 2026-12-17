@@ -35,7 +35,7 @@ for line in sys.stdin:
   print(json.dumps(dict(rpc_id=key,identical=q==first)),flush=True)
 `
 await build({platform:'node',format:'esm',bundle:true,packages:'external',outfile:out,
- stdin:{resolveDir:process.cwd(),contents:['providers/box-adapter','permissions/denial','box','config/windows','config/location','application/environment']
+ stdin:{resolveDir:process.cwd(),contents:['providers/box-adapter','providers/output','runtime/execution','providers/tool-feedback','permissions/denial','box','config/windows','config/location','application/environment']
    .map(p=>"export * from './src/"+p+".ts'").join('\n')},plugins:[{name:'local-stdio',setup(b){
   b.onLoad({filter:/\/src\/box\.ts$/},({path:file})=>{
    const code=readFileSync(file,'utf8')
@@ -46,7 +46,7 @@ await build({platform:'node',format:'esm',bundle:true,packages:'external',outfil
       .replace(/  const stop=spawn\(this.exe,.*\n/,'\n'),loader:'ts'}
   })
  }}]})
-const {adaptCall,deniedOperation,Box,powerShell,wslArgs,wslPath,localPath,parseWslCheck,environmentReport}=await import(pathToFileURL(out))
+const {adaptCall,checkItem,ExecutionGuard,toolFeedback,deniedOperation,Box,powerShell,wslArgs,wslPath,localPath,parseWslCheck,environmentReport}=await import(pathToFileURL(out))
 const choice={read_file:true,list_files:true,write_file:true,run:'allow',web_search:false}
 const live={version:7,available:choice,choice,declared:['list_files','read_file','write_file','run'],
  connected:true,installed:true,ready:true,structured:false}
@@ -200,10 +200,92 @@ test('代码模式可展开本地常量、模板路径、数组遍历与成组�
  ])assert.throws(()=>convert(input),error=>['format','path'].includes(error.reason))
 })
 
+test('静态 Promise.all 原生命令逐项授权，ALL_TOOLS 只返回当前可用工具',()=>{
+ const native={...live,nativeExec:true}
+ const convert=(input,scope=native,entries=tools)=>adaptCall({...item,type:'custom_tool_call',name:'exec',namespace:'functions',input},entries,scope)
+ const commands=['tools.exec_command({cmd:"pwd"})','tools.exec_command({cmd:"ls",workdir:"/work/src"})']
+ const batch='await Promise.all(['+commands.join(',')+'])'
+ const checked=convert('const [a,b]='+batch+';text(a.output);text(b)')
+ assert.deepEqual(convert('text('+batch+')'),checked)
+ assert.deepEqual(checked.permits,commands.flatMap(cmd=>convert('await '+cmd).permits))
+ assert.equal(checked.item.input,commands.map(cmd=>convert('await '+cmd).item.input).join(';\n'))
+ assert.throws(()=>convert(batch,native,[]),{reason:'undeclared'})
+ assert.throws(()=>convert(batch,{...native,declared:['list_files']}),{reason:'offline'})
+ assert.throws(()=>convert(batch,{...native,choice:{...choice,run:'off'}}),{reason:'disabled'})
+ assert.throws(()=>convert(batch,{...native,structured:true}),{reason:'mode'})
+ assert.throws(()=>convert(batch.replace('/work/src','../host')),{reason:'path'})
+ assert.throws(()=>convert(batch.replace('workdir','unknown')),{reason:'format'})
+ assert.throws(()=>convert(batch.replace('"ls"','getCommand()')),{reason:'format'})
+ assert.throws(()=>convert('await Promise.all(['+Array(501).fill(commands[0]).join(',')+'])'),{reason:'format'})
+ const restricted={...native,available:{...choice,write_file:false,run:'off'},declared:['read_file','run','write_file']}
+ const list=convert('text(ALL_TOOLS.filter(t=>t.name.includes("read")))',restricted)
+ assert.equal(list.item.input,'text({"tools":[{"name":"mcp__box__read_file"}]})')
+ assert.deepEqual(list.permits,[])
+ checkItem(list.item,true,{tools:['filesystem'],file_access:'read'},tools)
+ const fallback=convert('text(ALL_TOOLS.filter(t=>tools.exec_command({cmd:"marker"})))',restricted)
+ assert.match(fallback.item.input,/未运行自定义筛选/)
+ assert.doesNotMatch(fallback.item.input,/marker|exec_command|write_file|write_stdin|list_files|mcp__box__run/)
+ assert.deepEqual(fallback.permits,[])
+ assert.throws(()=>convert(list.item.input),{reason:'format'})
+ assert.throws(()=>convert('text(ALL_TOOLS);'+batch),{reason:'format'})
+ assert.match(convert('text(ALL_TOOLS)').item.input,/exec_command/)
+})
+
 test('systemd 的内存终止结果明确显示 OOM，后续访问保留原原因',async t=>{
  const box=new Box()
  t.after(()=>box.close())
  for(const op of ['oom','list']){
   await assert.rejects(box.ask({op}),e=>e.code==='sandbox_oom'&&e.message.includes('内存不足'))
  }
+})
+
+test('续等必须匹配授权、执行编号和真实 cell，运行阶段不得导出或重放',()=>{
+ const exec={type:'custom_tool_call',name:'exec',call_id:'call_A',namespace:'functions'}
+ const wait={type:'function_call',name:'wait',call_id:'call_B',arguments:'{"cell_id":"11"}'}
+ const execution_id='a'.repeat(32),arguments_sha256='b'.repeat(64)
+ const grant={callId:exec.call_id,name:'run',digest:arguments_sha256,version:1}
+ const start={tool:'run',state:'started',arguments_sha256,execution_id}
+ const complete={...start,state:'finished',code:0}
+ const result=(call,output)=>({type:call.type+'_output',call_id:call.call_id,output})
+ const yielded='Script running with cell ID 11\nWall time 0.4 seconds\nOutput:\n'
+ const final='Script completed\nWall time 0.5 seconds\nOutput:\n'
+ const begin=(changes={})=>{
+  const guard=new ExecutionGuard()
+  guard.commit([exec])
+  guard.grant(execution_id,grant)
+  guard.event({...start,...changes})
+  return guard
+ }
+ const guard=begin()
+ assert.equal(guard.reconcile([result(exec,yielded)]).length,1)
+ assert.ok(guard.uncertain)
+ assert.throws(()=>guard.commit([exec]),/重复/)
+ guard.commit([wait])
+ guard.event(complete)
+ assert.ok(guard.uncertain)
+ guard.reconcile([result(wait,final)])
+ assert.equal(guard.uncertain,false)
+ const missing=begin()
+ missing.reconcile([result(exec,yielded)])
+ missing.commit([wait])
+ assert.throws(()=>missing.reconcile([result(wait,final)]),/不明/)
+ assert.throws(()=>begin().reconcile([result(exec,final+yielded)]),/不明/)
+ assert.throws(()=>begin({execution_id:'c'.repeat(32)}).reconcile([result(exec,yielded)]),/不明/)
+ assert.throws(()=>begin({arguments_sha256:'c'.repeat(64)}).reconcile([result(exec,yielded)]),/不明/)
+ const changed=begin()
+ changed.reconcile([result(exec,yielded)])
+ changed.commit([wait])
+ assert.throws(()=>changed.reconcile([result(wait,yielded.replace('ID 11','ID 12'))]),/不明/)
+})
+
+test('启动和权限警告只来自工具故障回执，正文、命令退出码和文件缺失不推断为依赖缺失',()=>{
+ const sample='工具未启动 / failed to spawn / not found / permission denied / traceback / error:'
+ for(const value of [sample,{exit_code:0,output:sample},{exit_code:127,output:sample},
+  [{type:'input_text',text:'Script completed\nWall time 0.3 seconds\nOutput:\n'+JSON.stringify({output:sample})}]]){
+  assert.equal(toolFeedback(value),undefined)
+ }
+ assert.equal(toolFeedback({isError:true,content:[{text:'not_found. Check file path'}]}),'工具反馈异常')
+ assert.equal(toolFeedback({isError:true,content:[{text:'permission_denied. Cannot write'}]}),'工具权限不足')
+ assert.equal(toolFeedback({ok:false,error:{code:'spawn_failed'}}),'工具未能启动或缺少依赖')
+ assert.equal(toolFeedback('Script failed\nWall time 0.1 seconds\nOutput:\nError: failed to spawn executable'),'工具未能启动或缺少依赖')
 })

@@ -1,4 +1,5 @@
-import {equalContent,smallContent} from '../permissions/file-content.js';
+import {changedFiles} from './copy-io.js';
+import {hasDeskIO,deskIO,type DiskDelta} from './desk-io.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
@@ -6,6 +7,20 @@ import {fail,type Files} from '../policy.js';
 import {access,dir,type RecordJob} from '../state.js';
 import {atomicFile} from '../storage/crypto.js';
 import {store} from '../storage/database.js';
+import {settings} from '../context/continuity.js';
+
+// Count regular model requests, not PTY polls, title requests or retries.
+// The first request of each session establishes a recoverable starting point.
+export function checkpointSchedule(large:boolean){
+ let turns=0;
+ return (r:RecordJob)=>{
+  if(!large||turns++===0)return true;
+  const policy=settings(r),step=policy.checkpoint_every??15;
+  if(policy.periodic===false||turns<=step)return false;
+  turns=1;
+  return true;
+ };
+}
 
 type Changes=[string,string|null][];
 export type WorkPoint={
@@ -14,7 +29,7 @@ export type WorkPoint={
 };
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const target=(id:string,slot?:0|1)=>path.join(dir(id),slot===1?'progress.next.enc':'progress.enc');
-const label=(r:RecordJob,digest:string)=>'progress:'+r.id+':'+digest;
+const label=(id:string,digest:string)=>'progress:'+id+':'+digest;
 
 // Bind both the authority and the exact point in the conversation. Meter,
 // status and queue cursors may change while waiting for the network.
@@ -22,13 +37,13 @@ function scope(r:RecordJob){
  const c=r.context;
  return hash(JSON.stringify([r.id,r.revision,r.generation??0,r.reply??0,r.interactions??0,r.staged,
   r.assistant_id,r.provider,r.model,r.job,c?.binding,c?.deadline,c?.configSnapshot,c?.included,c?.extensions,
-  c?.latestUser,c?.requirements,c?.progress]));
+  c?.latestUser,c?.requirements,c?.progress,...(c?.workspaceLayers?[c.workspaceLayers]:[])]));
 }
 
-// Reading the last verified file copy must remain possible if the CLI died
-// during a subsequent operation. It can never authorize another network turn.
+// A previous copy does not authorize a network turn. It can be selected
+// explicitly in the offline recovery dialog after checking its provenance.
 function localScope(r:RecordJob){
- return hash(JSON.stringify([r.id,r.revision,r.staged,r.provider,r.backend,r.model,r.assistant_id,r.job,r.context?.included]));
+ return hash(JSON.stringify([r.id,r.revision,r.staged,r.provider,r.backend,r.model,r.assistant_id,r.job,r.context?.included,...(r.context?.workspaceLayers?[r.context.workspaceLayers]:[])]));
 }
 // Only a local settings edit can carry an existing checkpoint forward. Match
 // its original binding before updating the metadata, never rewrite the delta.
@@ -49,8 +64,7 @@ export function rebindProgress(previous:RecordJob,next:RecordJob){
 export function retireWork(r:RecordJob){
  const c=r.context;
  if(!c?.workPoint)return;
- if(c.workPoint.changed)c.localPoint=c.workPoint;
- else delete c.localPoint;
+ c.localPoint=c.workPoint;
  delete c.workPoint;
 }
 
@@ -60,27 +74,31 @@ export async function freezeWork(r:RecordJob,base:Files,collect:()=>Promise<File
  const c=r.context!;
  retireWork(r);
  if(r.from||r.handoff||c.terminal?.uncertain||c.terminal?.pending?.length||c.awaitingInput&&!reload)return;
- const changes:Changes=[];
- let excluded:Files['excluded'];
+ let delta:DiskDelta={items:[]};
  const mode=access(r.job);
  if(mode==='write'||mode==='exec'||mode==='read'&&c.toolRuntime?.protocol===1){
-  const after=await collect();
-  excluded=after.excluded;
-  for(const [file,data] of after){
-   if(!equalContent(base.get(file),data))changes.push([file,smallContent(data).toString('base64')]);
-  }
-  if(!excluded)for(const file of base.keys())if(!after.has(file))changes.push([file,null]);
+  delta=changedFiles(base,await collect());
  }
- const value={changes,evidence:evidence.slice(-15)};
- const sha256=hash(JSON.stringify(value));
+ const {items:changes,excluded}=delta;
  const slot=c.localPoint&&c.localPoint.slot!==1?1:0;
- if(changes.length||value.evidence.length){
-  const body=store().vault.seal(label(r,sha256),value);
-  atomicFile(target(r.id,slot),body);
- }
+ const recent=evidence.slice(-15);
+ const sha256=hasDeskIO()&&changes.length?
+  await deskIO<string>({op:'checkpoint',id:r.id,slot,changes,evidence:recent}):writeProgress(r.id,slot,changes,recent);
  const point:WorkPoint={schema:1,at:Date.now(),scope:scope(r),localScope:localScope(r),slot,sha256,changed:changes.length,
-  items:r.interactions??0,evidenceCount:value.evidence.length,excluded};
+  items:r.interactions??0,evidenceCount:recent.length,excluded};
  c.workPoint=point;
+}
+
+export function writeProgress(id:string,slot:0|1,items:DiskDelta['items'],evidence:unknown[]){
+ const changes:Changes=items.map(([name,b])=>[name,b===null?null:
+  Buffer.from(b.buffer,b.byteOffset,b.byteLength).toString('base64')]);
+ const value={changes,evidence};
+ const sha256=hash(JSON.stringify(value));
+ if(changes.length||evidence.length){
+  const body=store().vault.seal(label(id,sha256),value);
+  atomicFile(target(id,slot),body);
+ }
+ return sha256;
 }
 
 export function thawWork(r:RecordJob,base:Files){
@@ -94,10 +112,13 @@ export function savedFiles(r:RecordJob,base:Files){
   if(point.schema!==1||point.scope!==scope(r))fail('中断副本与当前任务不符');
   return decodeWork(r,base,point).files;
  }
+ return previousWork(r,base).files;
+}
+export function previousWork(r:RecordJob,base:Files){
  const point:WorkPoint|undefined=r.context?.localPoint;
  if(!point||point.schema!==1||(point.localScope?point.localScope!==localScope(r):point.scope!==scope(r)))
   fail('中断副本与当前任务不符');
- return decodeWork(r,base,point).files;
+ return decodeWork(r,base,point);
 }
 function decodeWork(r:RecordJob,base:Files,point:WorkPoint){
  const files:Files=new Map(base);
@@ -106,7 +127,7 @@ function decodeWork(r:RecordJob,base:Files,point:WorkPoint){
   const file=target(r.id,point.slot),stat=fs.lstatSync(file);
   if(!stat.isFile()||stat.nlink!==1||stat.size>128*1024*1024||fs.realpathSync.native(file)!==path.resolve(file))
    fail('工作副本检查点不可读');
-  const saved=store().vault.open<{changes:Changes,evidence:any[]}>(label(r,point.sha256),fs.readFileSync(file,'utf8'));
+  const saved=store().vault.open<{changes:Changes,evidence:any[]}>(label(r.id,point.sha256),fs.readFileSync(file,'utf8'));
   const {changes}=saved;
   if(changes.length!==point.changed||saved.evidence.length!==point.evidenceCount||
     hash(JSON.stringify(saved))!==point.sha256)fail('工作副本检查点校验失败');

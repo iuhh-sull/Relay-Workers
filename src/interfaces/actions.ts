@@ -17,6 +17,7 @@ import {messageReceipt} from '../sessions/queue.js';
 import {taskScope} from '../permissions/task.js';
 import {toolSummary} from '../permissions/live-tools.js';
 import {rehearsal} from '../core/variant.js';
+import {syncAuthorizedProject,workspaceSyncSummary} from '../runtime/workspace-sync.js';
 
 const uuid=z.string().regex(UUID);
 const job={job_id:uuid};
@@ -40,7 +41,7 @@ export const actions={
   ...write,job_id:uuid.optional(),message:message.optional(),job:jobInput.optional(),
   ...planFields})),
  worker_queue:entry('查看消息、编辑、撤回、清空或按完整 ids 排序。op=jobs 查看调度队列。',z.strictObject({
-  job_id:uuid.optional(),...optionalWrite,op:z.enum(['list','edit','remove','reorder','clear','jobs']).default('list'),
+  job_id:uuid.optional(),...optionalWrite,op:z.enum(['list','receipt','edit','remove','reorder','clear','jobs']).default('list'),
   message_id:uuid.optional(),message:message.optional(),ids:z.array(uuid).max(1000).optional()})),
  worker_pause:entry('请求暂停排队或交互任务，保留 FIFO。',mutation),
  worker_resume:entry('解除暂停，已中断的请求需另行核对。',mutation),
@@ -56,7 +57,10 @@ export const actions={
  worker_permissions:entry('查询、检查或申请权限，禁止自行批准。',permissions),
  worker_extensions:entry('列出、检查或预览组件。',extensions),
  worker_memory:entry('在精确授权范围内管理私有记忆。写入需操作编号及版本。',memory),
- worker_control:entry('查看任务控制状态。接管与按键仅限本人工作台。',z.strictObject({...job,op:z.literal('status').default('status')}))
+ worker_control:entry('查看任务控制状态。op=sync 将自动工作区新增文件加入原任务，保留同名内容。',z.union([
+  z.strictObject({...job,op:z.literal('status').default('status')}),
+  mutation.extend({op:z.literal('sync')})
+ ]))
 };
 
 export function normalizeAction(name:string,input:any){
@@ -117,6 +121,7 @@ export async function action(name:string,input:any,signal?:AbortSignal):Promise<
    return messageReceipt(id,operation);
   }
   case 'worker_queue':{
+   if(v.op==='receipt')return messageReceipt(id,write.operation_id.parse(operation));
    if(v.op!=='list')mutationKeys(v);
    if(v.op==='clear')clearMessages(id,expected,operation);
    if(v.op==='edit')editMessage(id,uuid.parse(v.message_id),message.parse(v.message),expected,operation);
@@ -165,7 +170,9 @@ export async function action(name:string,input:any,signal?:AbortSignal):Promise<
     status:r.status,task_scope:taskScope(r.job),tool_status:toolSummary(r),destination:r.context?.destination,
     awaiting_input:r.status==='interrupted'&&!!r.pid&&r.context?.awaitingInput===true,...usageDetails(r)};
   case 'worker_control':case 'worker_diagnostics':
+   if(name==='worker_control'&&v.op==='sync')return syncAuthorizedProject(r,operation,expected);
    return {...base,...(rehearsal?{demo:true}:{}),status:r.status,provider:r.provider,model:r.model,paused:paused(id),retry:r.retry,
+    workspace_sync:workspaceSyncSummary(r),
     backend:r.backend,task_scope:taskScope(r.job),tool_status:toolSummary(r),destination:r.context?.destination,
     awaiting_input:r.status==='interrupted'&&!!r.pid&&r.context?.awaitingInput===true,
     ...(name==='worker_diagnostics'?{...routeDetails(r),...scheduling(r),channel:channelStats(r),limit:r.limit,recent_attempts:r.timing?.recent}:{}),

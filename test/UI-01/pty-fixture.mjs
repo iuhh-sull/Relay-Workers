@@ -85,16 +85,16 @@ function isolatedBridge(root,env,work){
       return {contents,loader:'ts'}
     })
   }}
-  const pid=()=>{
+  const pid=(expected=1,index=expected-1)=>{
     const rows=fs.readFileSync(pids,'utf8').trim().split('\n')
-    assert.equal(rows.length,1,'出现第二次启动')
-    assert.match(rows[0],/^[1-9]\d* True$/,'CLI 未连接伪终端')
-    return Number(rows[0].split(' ')[0])
+    assert.equal(rows.length,expected,'CLI 启动次数不符')
+    assert.match(rows[index],/^[1-9]\d* True$/,'CLI 未连接伪终端')
+    return Number(rows[index].split(' ')[0])
   }
   return {plugin,version,pid}
 }
 
-export async function ptyFixture(t,review=false,respond){
+export async function ptyFixture(t,review=false,respond,adapters=[],expectedStarts=1){
   const root=testTemp('isolated-pty-')
   const tmp=path.join(root,'tmp'),work=path.join(root,'workspace'),panel=path.join(root,'panel')
   for(const folder of [tmp,work,panel,path.join(root,'host-profile')])fs.mkdirSync(folder)
@@ -115,10 +115,12 @@ export async function ptyFixture(t,review=false,respond){
         await until(()=>!api.store().db.prepare('SELECT 1 FROM leases WHERE job=?').get(id),7000,'运行租约未按期释放')
       }
       if(fs.existsSync(path.join(tmp,'pty-pids'))){
-        const childPid=pid()
-        await until(()=>{
-          try{process.kill(childPid,0);return false}catch(e){if(e.code!=='ESRCH')throw e;return true}
-        },5000,'测试的 CLI 未按期退出')
+        for(let i=0;i<expectedStarts;i++){
+          const childPid=pid(expectedStarts,i)
+          await until(()=>{
+            try{process.kill(childPid,0);return false}catch(e){if(e.code!=='ESRCH')throw e;return true}
+          },5000,'测试的 CLI 未按期退出')
+        }
       }
     }finally{
       if(server?.listening){server.close();server.closeAllConnections()}
@@ -136,7 +138,7 @@ export async function ptyFixture(t,review=false,respond){
   const fixture=path.join(root,'api.mjs')
   await build({stdin:{resolveDir:process.cwd(),contents:[
     "export {submitDesk} from './src/application/submissions.ts'",
-    "export {serveDesk} from './src/panel.ts'",
+    "export {serveDesk,followProject} from './src/panel.ts'",
     "export {requestStop} from './src/orchestration/control.ts'",
     "export {scheduling} from './src/orchestration/scheduler.ts'",
     "export {store} from './src/storage/database.ts'",
@@ -146,7 +148,7 @@ export async function ptyFixture(t,review=false,respond){
     "export {projectIntent} from './src/application/project-intent.ts'",
     "export {pendingAutoStart,requestAutoStart} from './src/permissions/auto-start.ts'",
     "export {state,jobInput,inputs} from './src/policy.ts'"
-  ].join('\n')},outfile:fixture,bundle:true,format:'esm',platform:'node',packages:'external',plugins:[plugin]})
+  ].join('\n')},outfile:fixture,bundle:true,format:'esm',platform:'node',packages:'external',plugins:[plugin,...adapters]})
   const requests=[],errors=[]
   t.mock.method(globalThis,'fetch',async()=>{errors.push('非预期 fetch');throw Error('拒绝网络访问')})
   globalThis.ptySimulate=async(url,init)=>{

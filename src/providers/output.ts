@@ -76,7 +76,8 @@ function authorize(job:Job,item:any,nativeExec=false):void{
  if(isBox&&mode&&item.type==='function_call'){
   if(key==='list_files')return;
   if(key==='apply_patch'&&(name!=='apply_patch'||namespace!=null)&&(mode==='write'||mode==='exec'))return;
-  if(key==='read_file'||(key==='write_file'||key==='edit_file')&&(mode==='write'||mode==='exec')){
+  if(key==='read_file'||key==='view_image'&&(name!=='view_image'||namespace!=null)||
+     (key==='write_file'||key==='edit_file')&&(mode==='write'||mode==='exec')){
    let args;
    try{args=JSON.parse(item.arguments)}catch{incomplete('工具参数截断')}
    if(typeof args?.path!=='string')throw new CapabilityDenied('format');

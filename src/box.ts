@@ -1,4 +1,5 @@
-import {blocks} from './permissions/file-content.js';
+import {stageCopy} from './runtime/copy-io.js';
+import type {RecordJob} from './state.js';
 import {collectCopy} from './artifacts/collect.js';
 import {spawn,ChildProcessWithoutNullStreams} from 'node:child_process';
 import path from 'node:path';
@@ -7,7 +8,7 @@ import {diagnoseWsl,wslArgs,wslPath} from './config/windows.js';
 import {sandboxSettings} from './application/sandbox.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {safeEnv} from './gateway.js';
-import {type Files,root,fail,safeName,WorkerError} from './policy.js';
+import {type Files,root,fail,WorkerError} from './policy.js';
 
 export type Relay=(r:{body:string,headers:Record<string,string>},emit?:(data:string)=>void)=>Promise<{code:number,data:string}>
 import {bridgeErrors,BridgeError} from './runtime/bridge-error.js';
@@ -78,7 +79,7 @@ export class Box {
   const id=randomUUID(),data=JSON.stringify({...q,rpc_id:id})+'\n';
   if(Buffer.byteLength(data)>48000000)fail('容器请求过大');
   const timeout=q.op==='exec'?Number(q.seconds)?Number(q.seconds)*1000+30000:0:
-    ['get','put','list','put_block','digest'].includes(String(q.op))?120000:q.op==='poll'?5000:30000;
+    ['get','put','list','put_block','digest','sync_put','sync_block'].includes(String(q.op))?120000:q.op==='poll'?5000:30000;
   // Only poll is repeatable. The Python bridge caches the completed reply
   // under this exact ID, including frames, key acknowledgements and decisions.
   for(let n=0;;n++){
@@ -117,27 +118,20 @@ export class Box {
  private originals=new Set<string>();
  private baseline?:Files;
  private checkpointId?:string;
- async stage(files:Files){
+ async stage(files:Files,source?:{r:RecordJob,base:Files}){
   this.originals=new Set(files.keys());
   let bytes=0;
   const expanded=files.size>500||[...files.keys()].some(name=>/\.pyd$/i.test(name))||[...files.values()].some(b=>!Buffer.isBuffer(b)||(bytes+=b.length)>67108864);
   this.baseline=expanded?new Map(files):undefined;
   this.checkpointId=expanded?randomUUID():undefined;
-  const marker=expanded?{checkpoint_id:this.checkpointId}:{};
-  for(const [name,b] of files){
-   safeName(name);
-   if(b.length<=2*1024**2&&Buffer.isBuffer(b)){
-    await this.ask({op:'put',name,data:b.toString('base64'),...marker});
-    continue;
-   }
-   let offset=0;
-   for(const block of blocks(b)){
-    const res=await this.ask({op:'put_block',name,size:b.length,offset,data:block.toString('base64'),
-     ...(offset+block.length===b.length?marker:{})});
-    offset+=block.length;
-    if(res.next!==offset)fail('副本写入位置不一致');
-   }
-   if(offset!==b.length)fail('副本写入不完整');
+  await stageCopy(files,this.checkpointId,q=>this.ask(q),source);
+ }
+ get syncCheckpoint(){return this.checkpointId??=randomUUID()}
+ addInputs(inputs:Files,original:Files){
+  this.baseline??=new Map(original);
+  for(const [name,data] of inputs){
+   this.originals.add(name);
+   this.baseline.set(name,data);
   }
  }
  async collect(mode?:'checkpoint'):Promise<Files>{

@@ -1,3 +1,4 @@
+import {applyWorkspaceSync} from './runtime/workspace-sync.js';
 import {diskSize} from './permissions/file-content.js';
 import {automaticDestinations,advanceRoute,transientCatalog} from './runtime/direct-route.js';
 import {nativeTaskSkills} from './extensions/native-skills.js';
@@ -26,23 +27,24 @@ import {titleRequest} from './privacy.js';
 import {connect,catalog} from './gateway.js';
 import {type RecordJob,read,saveTerminalSnapshot,dir,persist,persistPreview,cancelled,snapshot,note,access,instructions,checkExtensions,lease,sleepJob,messages,claimMessage,settleMessage} from './state.js';
 import {interactiveRelay,StreamInterrupted} from './relay.js';
-import {config,fail,save,validate,reason,jobInput,clean} from './policy.js';
+import {saveTurn} from './runtime/copy-io.js';
+import {config,fail,validate,reason,jobInput,clean} from './policy.js';
 import {choice,inspectCommand,rememberPrefix,type Review} from './runtime/command-review.js';
 import {CompactInput} from './runtime/cli-compact.js';
 import {nativeRequest,boundary} from './context/native.js';
 import {automaticHandoff,settings,idleDelay} from './context/continuity.js';
 import {recordInteractions,shouldRollover,canRollover,handoffText,completeRollover} from './context/index.js';
-import {bindingFingerprint,verifiedCopy,matchWorkspace,wakePlan} from './runtime/idle.js';
+import {bindingFingerprint,verifySessionCopy,matchWorkspace,prepareWake,type wakePlan} from './runtime/idle.js';
 import {ExecutionGuard,evidenceRow,handoffPrompt,payload,type Request} from './runtime/execution.js';
 import {recordTiming,toolTime} from './transport/timing.js';
 import {prepareSession} from './runtime/rollover.js';
-import {freezeWork,retireWork} from './runtime/progress.js';
+import {checkpointSchedule,freezeWork,retireWork} from './runtime/progress.js';
 import {confirmEffort,type EffortChoice} from './runtime/effort.js';
 import {Frames} from './runtime/frames.js';
 import {KeyBuffer,TerminalFilter,type ControlLease} from './terminal/index.js';
 const safe=(s:string)=>stripVTControlCharacters(s).replace(/[\x00-\x09\x0b-\x1f\u202a-\u202e\u2066-\u2069]/g,'');
 export function preview(r:RecordJob){
- const files=snapshot(r);
+ const files=snapshot(r,{lazy:true});
  const resources=!rehearsal?sandboxSettings():undefined;
  const automatic=automaticDestinations(r);
  if(!rehearsal)r={...r,job:scopedJob(r.job,toolPolicy(r).choice)};
@@ -73,7 +75,7 @@ async function confirm(r:RecordJob){
  })
 }
 export type View={
- rows:number,cols:number,revision:number,lease?:ControlLease,keys?:(b:Buffer)=>void,
+ rows:number,cols:number,revision:number,deliverNext?:()=>boolean,canSteer?:()=>boolean,lease?:ControlLease,keys?:(b:Buffer)=>void,
  write:(b:Buffer,grid?:{rows:number,cols:number},replay?:boolean)=>void|Promise<string>,controlled?:()=>boolean,received?:(input:any[])=>void,consumeEffort?:()=>EffortChoice|undefined
 };
 type Exchange={
@@ -113,17 +115,19 @@ export async function attend(id:string,view?:View){
  }finally{release()}
 }
 
-type Wake=ReturnType<typeof wakePlan>&{accept:()=>void,uncertain:()=>void,rebuild?:true,evidence?:any[]};
+type Wake=ReturnType<typeof wakePlan>&{base?:ReturnType<typeof snapshot>,accept:()=>void,uncertain:()=>void,rebuild?:true,evidence?:any[]};
 export function rebuildAttend(r:RecordJob,view:View,plan:Pick<Wake,'files'|'prompt'|'evidence'>){
  return run(r,view,{...plan,message:'',accept(){},uncertain(){},rebuild:true});
 }
-export async function resumeAttend(id:string,view:View,messageId:string,deliveryId?:string){
+export async function resumeAttend(id:string,view:View,messageId:string,deliveryId?:string,expectedMessage?:string){
  const release=lease(id);
  let pending:string|undefined,received=false,requestMayHaveStarted=false;
  try{
   const r=read(id),head=messages(id)[0];
-  if(!head||head.id!==messageId||head.delivery_id||view.controlled?.())fail('请核对待恢复的队首消息');
-  const plan=wakePlan(r,view.revision,head.message);
+  if(!head||head.id!==messageId||head.delivery_id||view.controlled?.()||
+     expectedMessage!==undefined&&head.message!==expectedMessage)fail('请核对待恢复的队首消息');
+  const plan=await prepareWake(r,view.revision,head.message);
+  if(view.controlled?.()||view.revision!==r.revision)fail('任务已变化，请重新核对');
   const claim=claimMessage(id,r.generation??0,r.event,deliveryId);
   if(!claim)fail('队列正在投递或需要人工核对');
   pending=claim.delivery_id;
@@ -239,7 +243,9 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
  try{
   checkExtensions(r);
   r.pid=process.pid;r.status='running';note(r,wake?'核对检查点后重建工作副本':rehearsal?'已确认，正在启动本地演练':'用户已确认，正在启动官方终端');
-  const files=snapshot(r);
+  const files=wake?.base??snapshot(r,{lazyLarge:true});
+  const diskBytes=diskSize(wake?.files??files);
+  const due=checkpointSchedule(!!diskBytes||!!wake&&!!diskSize(files));
   const freeze=async()=>{
    try{
     await freezeWork(r,files,()=>box!.collect('checkpoint'),evidence);
@@ -250,7 +256,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     note(r,'暂未保存本次恢复副本，当前终端继续运行');
    }
   };
-  box=new Box(deadline?Math.max(1,Math.ceil((deadline-Date.now())/1000)):0,ctrl.signal,diskSize(wake?.files??files));
+  box=new Box(deadline?Math.max(1,Math.ceil((deadline-Date.now())/1000)):0,ctrl.signal,diskBytes);
   const desired=intersect(toolPolicy(r).choice,maximum(r));
   const info=await box.info(desired.run!=='off');
   if(!['codex','codex-code-mode-host'].every(k=>info.available.includes(k)))fail('请先修复官方 CLI 和执行组件');
@@ -293,7 +299,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
   };
   let {client,row}=await readyClient(ctrl.signal,authorizeScope);
   stage='启动隔离终端';
-  await box.stage(wake?.files??files);
+  await box.stage(wake?.files??files,{r,base:files});
   if(r.from&&!wake)transferPreview(r,files,true);
   // A writable copy may predeclare the unstructured run method when
   // the ceiling and image support it. The relay and the per-call gate
@@ -308,7 +314,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    search:desired.web_search,access:declaredAccess(desired,info),confirmedPrompt:wake?.prompt??instructions(rehearsal?r:{...r,job:scopedJob(r.job,desired)},files)};
   if(!rehearsal){
    const old=inventory(r);
-   r.context.toolRuntime={...toolInventory(info,launch.structured,!!view),nativeExec:launch.native_exec,applied:toolPolicy(r).version,
+   r.context.toolRuntime={...toolInventory(info,launch.structured,!!view),workspaceSync:1,nativeExec:launch.native_exec,applied:toolPolicy(r).version,
     reload:old?.reload?.state==='preparing'?{...old.reload,state:'failed',message:'上次重载未确认，沿用当前授权'}:old?.reload};
   }
   const declarations=(methods:unknown)=>{
@@ -334,18 +340,21 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    completeRollover(r,launch.confirmedPrompt);
    if(!wake.rebuild)c.stalls=0;
    c.lastHandoff={...c.lastHandoff,reason:wake.rebuild?'rebuild':'wake'};
-   if(r.result)r.previous={reply:r.reply??0,result:r.result};
+   if(r.result&&!r.result.partial)r.previous={reply:r.reply??0,result:r.result};
    r.summary=undefined;r.result=undefined;r.error=undefined;
    current={req:next.request,auxiliary:false,frames:new Frames()};
    state();note(r,wake.rebuild?'已核对原站恢复副本，待发消息留在队列':'已从检查点重建同站会话，收到队首消息');
    const accept=wake.accept;wake=undefined;accept();
-   await freeze();
+   if(due(r))await freeze();
    await output(next.display,size(),true)
   }else if(!(await box.ask({op:'open',...launch})).opened)fail('终端启动失败');
   if(view)view.keys=onKey;
   else{process.stdin.setRawMode(true);process.stdin.resume();process.stdin.on('data',ttyKey)}
   let lastPreview=0,keyCapacity=65536,frameCapacity=32;
   let launchedRequest=!!current,restarted=false;
+  if(view&&!rehearsal)view.canSteer=()=>r.status==='running'&&launchedRequest&&!dirtyInput&&!controlled()&&
+   !ctrl.signal.aborted&&!saveFailed&&!halted&&!guard.conflicted&&!switching&&!review&&!compactInput.busy&&
+   !current?.compact&&!current?.auxiliary&&!current?.waiting&&!r.retry&&!paused();
   let firstTransfer=!!r.from&&launch.initial;
   const allowed=()=>!ctrl.signal.aborted&&!paused()&&!controlled()&&!keys.length&&!cancelled(id)&&keyCapacity===65536&&!restricted();
   const replace=async(confirmedPrompt:string)=>{
@@ -404,8 +413,9 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
       return
      }
      firstTransfer=false;
-     guard.commit(out);x.committed=true;
-     permits=checks;
+     guard.commit(out,checks);x.committed=true;
+     // A yielded cell can still reach its next already-authorized operation.
+     permits=permits.filter(p=>guard.awaiting(p)).concat(checks);
      retireWork(r);
      recordInteractions(r,[],out);r.preview_text=undefined;
      if(denials.length){
@@ -469,7 +479,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     fresh.native_exec=nativeExec(target,report);
     if(!['codex','codex-code-mode-host'].every(n=>report.available.includes(n))||fresh.structured&&report.structured_commands!==1)
      fail('新镜像缺少必需的执行组件');
-    await candidate.stage(copies);
+    await candidate.stage(copies,{r,base:files});
     matchWorkspace(copies,await candidate.collect());
     const ready=await prepareSession(candidate,fresh,size(),valid,Date.now,true);
     const declared=availableFrom(ready.methods);
@@ -479,7 +489,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      const next=structuredClone(r);
      completeRollover(next,confirmedPrompt);
      next.context!.lastHandoff.reason='tools';
-     next.context!.toolRuntime={...toolInventory(report,fresh.structured,!!view),nativeExec:fresh.native_exec,declared,ready:true,
+     next.context!.toolRuntime={...toolInventory(report,fresh.structured,!!view),workspaceSync:1,nativeExec:fresh.native_exec,declared,ready:true,
       applied:version,reload:{operation:request.operation,state:'applied'}};
      next.context!.terminal={...next.context!.terminal,switching:false};
      delete next.context!.awaitingInput;delete next.context!.permissionNotice;
@@ -507,13 +517,22 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     state();note(r,result.state==='failed'?'重载未完成，保留原终端和现有授权 · '+result.message:'原任务已重载，继续使用已核对的副本');
    }
   };
+  let nextSync=0;
+  const syncInputs=async(force=false)=>{
+   if(!r.context?.workspaceVersion||!force&&Date.now()<nextSync||guard.uncertain||review||permit||saveFailed||
+      switching||holdSync()||ctrl.signal.aborted)return;
+   nextSync=Date.now()+500;
+   try{await applyWorkspaceSync(r,files,box!)}
+   catch{/* a local sync failure must not end the current session */}
+  };
+  const holdSync=()=>paused()||cancelled(id)||!!restricted();
   let lastReviewCheck=0;
   let waitingPause=false,stagedResult:RecordJob['result'];
   const exportTurn=async(partial:boolean)=>{
    const n=(r.reply||0)+1;
    const prior=r.context?.localPoint;
    try{
-    const out=stagedResult??(access(r.job)?save(id,files,await box!.collect(),r.job,evidence,n):{});
+    const out=stagedResult??(access(r.job)?await saveTurn(r,files,await box!.collect(),evidence,n):{});
     stagedResult=out;
     r.result={...out,answer:r.summary||'任务中断，工作副本待核对',partial,
      evidence:evidence.slice(-15),verified_exit_zero:!partial&&evidence.some(x=>x.tool==='run'&&x.state==='finished'&&x.code===0&&!x.interrupted&&x.timeout===false&&!!x.result_sha256)};
@@ -554,6 +573,9 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     }
    }
    if(halted){
+    // A stopped PTY has nothing left to wait for. Release it as soon as
+    // its output is durable, so the offline review is immediately available.
+    if(!saveFailed&&r.result?.partial&&!r.result?.excluded){take('finish');break}
     if(take('finish')){
      if(saveFailed)await exportTurn(guard.uncertain||!r.summary);
      if(!saveFailed)break
@@ -626,6 +648,9 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     }else{
      if(e instanceof StreamInterrupted&&e.partial)r.partial_text=e.partial;
      x.waiting=!x.committed&&!guard.uncertain&&(e instanceof StreamInterrupted||e instanceof ProviderLimit||x.network?.signal.aborted);
+     // An older local delta can be downloaded but must never authorize a
+     // restart. Capture the exact boundary before parking a skipped turn.
+     if(x.waiting&&!r.context?.workPoint&&!ctrl.signal.aborted&&!restricted())await freeze();
      interrupt(guard.uncertain?'工具执行状态不明，需人工核对':restricted()?'已暂停请求。'+restricted():x.network?.signal.aborted?'请求已中止，解除暂停后可手动重试':reason(e))
     }
     if(guard.uncertain){await stopUncertain();continue}
@@ -696,6 +721,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     const allow=!!expected&&expected.version===latest.version&&isBox(method)&&activeNames(latest.available,latest.declared).includes(method)&&
      !paused()&&!cancelled(id)&&!ctrl.signal.aborted&&!restricted()&&read(id).revision===r.revision;
     extra.permit={execution_id,allow};
+    if(allow&&expected)guard.grant(execution_id,expected);
     if(!allow){
      const e=new CapabilityDenied(isBox(method)?method:'unavailable',expected?'changed':'format','executor',method,'tools/call');
      r.context!.lastToolDenial=deniedOperation(r.job,e,latest.available,latest.version);
@@ -766,11 +792,24 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    if(event.disconnected&&saveFailed){halted=true;continue}
    if(event.disconnected||event.finished){
     if(guard.uncertain){await stopUncertain();continue}
-    if(event.disconnected)fail('CLI 响应连接已断开，请核对执行状态')
+    if(event.disconnected){
+     current?.network?.abort();await network;
+     await box.ask({op:'halt'});
+     halted=true;current=undefined;
+     interrupt('终端已断线，正在保存副本');
+     if(!r.result?.partial)await exportTurn(true);
+     continue
+    }
    }
    try{screen()}catch{
     // A transient screen write failure must not tear down a live terminal.
     savedAt=Date.now()
+   }
+   if(!current&&r.summary&&r.status==='running'&&!permit&&!review&&guard.finishIdleCells()){
+    // A terminal answer ends the batch. Revoke any unused gates before
+    // exporting. A later CLI wait may still read its own cell output.
+    permits=[];state();
+    note(r,'命令已结束，部分工具输出尚未由模型取回');
    }
    if(!current&&r.summary&&r.status==='running'&&!guard.uncertain){
     stage='成果回收';
@@ -805,6 +844,8 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     const idle=()=>!compactInput.busy&&!current&&r.status==='answered'&&!hold&&!r.retry&&!r.context?.approval&&
      !r.context?.terminal?.approval&&!guard.uncertain&&!evidence.length&&!saveFailed&&!dirtyInput&&
      !marked('finish')&&!marked('retry')&&allowed();
+    if(!current&&!dirtyInput&&!compactInput.busy)await syncInputs();
+    if(view?.deliverNext&&!review&&!permit&&idle()&&view.deliverNext())continue;
     const restart=change&&needsRestart(change.changes)&&Date.now()>=settingsRetryAt;
     const idleMs=idleDelay(r);
     if(!idle())idleSince=Date.now();
@@ -815,7 +856,8 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      idleSince=Date.now();
      if(messages(id).length)continue;
      try{
-      const verified=verifiedCopy(saved);
+      const verified=await verifySessionCopy(saved,files);
+      if(!idle())continue;
       if(access(r.job))matchWorkspace(verified,await box.collect());
       if(!idle())continue;
       screen(true);
@@ -845,6 +887,16 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    stage='检查执行回执与交接条件';
    try{
     if(!Array.isArray(body.input))fail('无效请求');
+    if(!compact&&dirtyInput&&!permit&&!review&&body.input.findLast((x:any)=>x?.role!=='developer')?.role==='user'&&
+       body.input.filter((x:any)=>x?.role==='user').length>(r.context?.userHistory?.length??0)){
+     const retired=guard.discardUnissued(body.input);
+     if(retired.length){
+      permits=permits.filter(p=>!p.callId||!retired.includes(p.callId));
+      state();
+      r.activity=[...r.activity.slice(-11),'已收到补充要求，跳过尚未启动的工具 · '+retired.length];
+      persist(r,undefined,[{kind:'execution',data:{state:'not_started',reason:'steered',call_ids:retired}}]);
+     }
+    }
     const results=guard.reconcile(body.input);
     if(saveFailed)fail('请先核对未保存的成果');
     if(compact){
@@ -904,7 +956,8 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      await replace(confirmedPrompt)
      }
     }
-    if(!guard.uncertain)await freeze()
+    await syncInputs(true);
+    if(!guard.uncertain&&due(r))await freeze()
    }catch(e){
     if(guard.uncertain){await stopUncertain();continue}
     current.settled=true;current.frames.finish(400,'');interrupt(reason(e))
@@ -912,7 +965,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
   }
   if(ctrl.signal.aborted)throw checkError??new Error();
   screen(true);
-  if(!guard.uncertain)r.status=r.status==='answered'&&r.result?.answer&&!r.result.partial?'completed':'closed';
+  if(!guard.uncertain&&!halted)r.status=r.status==='answered'&&r.result?.answer&&!r.result.partial?'completed':'closed';
   if(!r.result)r.result={answer:'未取得最终答复',evidence:evidence.slice(-15)}
  }catch(e){
   if(wake&&initialWake){
@@ -921,17 +974,19 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    Object.assign(r,initialWake,{event,meter,timing,retry:undefined});
   }
   r.status=cancelled(id)?'cancelled':wake&&!wake.rebuild?'answered':guard.uncertain||saveFailed||
-   !!r.context?.workPoint&&!ctrl.signal.aborted?'interrupted':'failed';
-  r.error=revoked?'授权版本已变化':guard.uncertain?'执行结果不明，禁止自动重放':ctrl.signal.aborted?'任务已取消或超时':stage+' · '+reason(e)
+   (!!r.context?.workPoint||!!r.context?.localPoint||!!r.result?.partial||!!r.interactions||!!wake?.rebuild)&&!revoked?'interrupted':'failed';
+  r.error=revoked?'授权版本已变化':guard.uncertain?'上次工具未返回完整回执。可核对已保存的副本后继续。':ctrl.signal.aborted?'任务已取消或超时':stage+' · '+reason(e)
  }finally{
   if(review&&r.context?.approval?.kind==='command')delete r.context.approval;
   compactInput.finish();take('compact');
   clearInterval(check);clearTimeout(timer);
   current?.network?.abort();
-  if(view)view.keys=undefined;
+  if(view){view.keys=undefined;view.canSteer=undefined}
   else{process.stdin.off('data',ttyKey);process.stdin.setRawMode(false);process.stdin.pause();process.stdout.write('\x1b[?1049l\x1b[?25h\n')}
   try{await network;await box?.close()}finally{
    ctrl.abort();current=undefined;state();r.pid=undefined;
+   r.context!.terminal.controlled=false;
+   if(!slept&&r.status==='interrupted')try{screen(true)}catch{/* the database checkpoint remains available */}
    const inv=inventory(r);if(inv){inv.connected=false;delete inv.running}
    if(!slept&&r.status!=='answered')r.context!.restorable=false;
    if(!revoked&&!slept){

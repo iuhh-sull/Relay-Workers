@@ -1,4 +1,4 @@
-import {action,post,draft,queue,direct,restorable,isRecord,ended,type Data,type Detail,type Lease} from './protocol.js'
+import {action,post,draft,queue,direct,restorable,afterReply,isRecord,ended,type Data,type Detail,type Lease} from './protocol.js'
 import {readConfig} from './config-snapshot.js'
 export function writeParams(d:Detail,fields:Data={},operation:string=crypto.randomUUID()) {
   if (!Number.isSafeInteger(d.event)) throw Error('缺少事件版本，请刷新详情')
@@ -19,8 +19,10 @@ export function queueChange(d:Detail,op:string,id:string,message?:string) {
   return writeParams(d,{op,message_id:id,message})
 }
 export function canSend(d:Detail) {
-  return !d.legacy && d.backend!=='sdk' && (direct(d)||(!ended(d.status) && d.status!=='awaiting_confirmation' && Array.isArray(d.queue)))
+  return !d.legacy && d.backend!=='sdk' && (direct(d)||restorable(d)||canContinue(d)||(!ended(d.status) && d.status!=='awaiting_confirmation' && Array.isArray(d.queue)))
 }
+export const canContinue=(d:Detail)=>d.status==='completed'&&d.can_reopen===true&&!d.live&&!d.paused&&
+  !d.legacy&&!d.scope_conflict&&!queue(d).length
 export type Receipt={
   job_id:string; operation_id:string; message_id:string; version:number
   state:'queued'|'claimed'|'accepted'|'uncertain'|'rejected'|'removed'
@@ -43,11 +45,22 @@ export async function lookupReceipt(job:string,operation:string,messageId?:strin
   if(result.job_id===job&&result.operation_id===operation&&result.state==='unknown')return
   return checkReceipt(result,job,operation,messageId)
 }
-export async function sendMessage(d:Detail,text:string,lease?:Lease,messageId?:string,operation:string=crypto.randomUUID()) {
+export async function sendMessage(d:Detail,text:string,lease?:Lease,messageId?:string,operation:string=crypto.randomUUID(),schedule=false,steer=false) {
   if(!text.trim() || text.length>8000 || !canSend(d)) throw Error('无法发送，请检查状态或消息内容')
+  if(canContinue(d)&&!messageId&&!schedule&&!steer){
+    const resumed=await action('local_reopen',writeParams(d,{revision:d.revision}))
+    if(resumed.ok!==true||resumed.job_id!==d.job_id)throw Error('请刷新任务状态')
+    // Any intervening change invalidates the send. The server checks the
+    // exact reopened cursor, and can never deliver a different queue head.
+    const result=await post('draft',{id:d.job_id,text,expected_version:d.event+1,operation_id:operation})
+    return checkReceipt(result,d.job_id,operation)
+  }
   if(messageId && (!(direct(d)||restorable(d)) || queue(d)[0]?.id!==messageId)) throw Error('当前不能发送这条排队消息')
-  if(messageId || (direct(d) && !queue(d).length)) {
-    const response=await post('draft',{...draft(d,text,lease,messageId),operation_id:operation})
+  if((schedule||steer)&&(!afterReply(d,text,lease)||messageId||steer&&!d.can_steer_live))throw Error('请核对当前终端，或只将消息加入队列')
+  if(steer || schedule || messageId || ((direct(d)||restorable(d)) && !queue(d).length)) {
+    const params=steer||schedule?{id:d.job_id,text,expected_version:d.event,revision:d.revision,
+      session:d.generation??0,reply:d.reply??0,...(steer?{steer_now:true}:{after_reply:true})}:draft(d,text,lease,messageId)
+    const response=await post('draft',{...params,operation_id:operation})
     if(response.ok!==true)throw Error('缺少投递回执，请核对后再操作')
     return checkReceipt(response,d.job_id,operation,messageId)
   }

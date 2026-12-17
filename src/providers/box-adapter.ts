@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {CapabilityDenied,type Reason,type ToolDenial} from '../permissions/denial.js';
-import {codeModeCalls,execOptions,waitArguments} from '../permissions/code-mode.js';
-import {activeNames,isBox,type BoxName,type LiveTools} from '../permissions/toolset.js';
+import {codeModeCalls,discoverCodeTools,execOptions,waitArguments} from '../permissions/code-mode.js';
+import {activeNames,codeToolNames,isBox,type BoxName,type LiveTools} from '../permissions/toolset.js';
 import {safeName} from '../permissions/material.js';
 import {publicSearchArguments} from '../privacy.js';
 import {fail} from '../core/errors.js';
@@ -9,7 +9,7 @@ import {isNativeCommand,nativeCommand} from './native-tools.js';
 import {codeName,codeTarget,declared} from './declarations.js';
 export {codeMode,declared} from './declarations.js';
 
-export type Permit={name:BoxName,digest:string,version:number};
+export type Permit={name:BoxName,digest:string,version:number,callId?:string};
 export type Adapted={item:any,permits:Permit[]};
 const own=(o:unknown,k:string)=>o!=null&&Object.hasOwn(o,k);
 const prefixed=(name:string)=>typeof name==='string'&&name.startsWith('mcp__box__')?name.slice('mcp__box__'.length):undefined;
@@ -68,6 +68,10 @@ function canonical(name:BoxName,args:any,live:LiveTools,kind:string){
   return {command:args.command,...options};
  }
  const path=local(args.path);
+ if(name==='view_image'){
+  if(!exact('path'))reject('format');
+  return {path};
+ }
  if(name==='read_file'){
   if(!only('path','start_line','end_line','start_column'))reject('format');
   for(const key of ['start_line','end_line','start_column'])if(own(args,key)&&
@@ -93,7 +97,12 @@ function permit(name:BoxName,args:object,version:number):Permit{
  const wire=JSON.stringify(args,Object.keys(args).sort());
  return {name,digest:createHash('sha256').update(wire).digest('hex'),version};
 }
-function generated(name:string,args:object){
+function generated(name:string,args:object,index=0){
+ if(name==='mcp__box__view_image'){
+  const v='preview'+index;
+  return 'const '+v+'=await tools.'+name+'('+JSON.stringify(args)+');'+
+   v+'.isError?text('+v+'):image('+v+'.content[0])';
+ }
  return 'text(await tools.'+name+'('+JSON.stringify(args)+'))';
 }
 // Return the failure on this call's own CLI result channel. No provider
@@ -101,7 +110,8 @@ function generated(name:string,args:object){
 // The generated error has no tool calls and receives no execution permits.
 export function failureCall(item:any,tools:any[],denial:ToolDenial){
  const {code,executed,tool,reason,message,alternative}=denial;
- const error=JSON.stringify({code,executed,tool,reason,message,alternative});
+ const error=JSON.stringify({code,executed,tool,reason,message,alternative,
+  ...(tool==='functions.exec'&&reason==='format'?{guidance:denial.guidance}:{})});
  const ids={id:item.id,status:item.status,call_id:item.call_id??item.id};
  const exec=codeTarget(tools,'exec');
  if(exec)return {...ids,...exec,input:'throw new Error('+JSON.stringify(error)+')'};
@@ -141,7 +151,15 @@ export function adaptCall(item:any,tools:any[],live:LiveTools):Adapted{
   if(!exec)reject('undeclared');
   const permits:Permit[]=[];
   try{
-   const input=codeModeCalls(item.input).map(({name,args})=>{
+   const catalog=discoverCodeTools(item.input,()=>codeToolNames(live,
+    declared({type:'function_call',name:'web__run'},tools)||declared({type:'function_call',namespace:'web',name:'run'},tools)));
+   if(catalog){
+    execOptions(item.input);
+    return {item:localCall(catalog),permits};
+   }
+   const calls=codeModeCalls(item.input);
+   if(!calls.length)throw new CapabilityDenied('format');
+   const input=calls.map(({name,args},index)=>{
     if(name==='web__run'){
      if(!live.available.web_search)throw new CapabilityDenied('web_search','disabled','policy','web_search',kind);
      if(!publicSearchArguments(args))throw new CapabilityDenied('private_search','private_search','arguments','web_search',kind);
@@ -152,11 +170,11 @@ export function adaptCall(item:any,tools:any[],live:LiveTools):Adapted{
      permits.push(...command.permits);
      return generated(name,command.args);
     }
-    const key=name==='apply_patch'?name:prefixed(name);
+    const key=name==='apply_patch'||name==='view_image'?name:prefixed(name);
     if(!isBox(key))throw new CapabilityDenied('unavailable','identity','mapping',name,kind);
     const a=canonical(key,args,live,kind);
     permits.push(permit(key,a,live.version));
-    return generated('mcp__box__'+key,a);
+    return generated('mcp__box__'+key,a,index);
    }).join(';\n');
    return {item:localCall(execOptions(item.input)+input),permits};
   }catch(e){
@@ -175,7 +193,8 @@ export function adaptCall(item:any,tools:any[],live:LiveTools):Adapted{
   item={...item,call_id:item.id};
  }
  const patch=item.namespace==null&&item.name==='apply_patch'&&['custom_tool_call','function_call'].includes(kind);
- const name=patch?'apply_patch':identity(item,tools);
+ const image=kind==='function_call'&&item.namespace==null&&item.name==='view_image';
+ const name=patch?'apply_patch':image?'view_image':identity(item,tools);
  if(!name){
   if(kind==='function_call'&&declared(item,tools)&&
      (item.namespace==='web'&&item.name==='run'||item.namespace==null&&['web__run','web_search','web_search_preview'].includes(item.name)))
@@ -184,7 +203,7 @@ export function adaptCall(item:any,tools:any[],live:LiveTools):Adapted{
  }
  const fn={type:'function_call',name,namespace:'mcp__box'};
  const target=[fn,{...fn,namespace:'box'},{type:'function_call',name:'mcp__box__'+name},
-  ...(!patch&&item.namespace==null&&item.name===name?[{type:'function_call',name}]:[])].find(c=>declared(c,tools));
+  ...(!patch&&!image&&item.namespace==null&&item.name===name?[{type:'function_call',name}]:[])].find(c=>declared(c,tools));
  if(!target&&!exec)reject('undeclared');
  const raw=patch&&kind==='custom_tool_call'?{patch:item.input}:parseArgs(item);
  const args=canonical(name,patch&&raw&&Object.keys(raw).length===1&&own(raw,'input')?{patch:raw.input}:raw,live,kind);

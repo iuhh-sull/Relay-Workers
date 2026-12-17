@@ -17,6 +17,9 @@ When mixing open-source models, local gateways, or third-party OpenAI-compatible
 
 ## What It Includes
 
+- **Steer a running task.** Type below the live terminal or schedule a message for the next reply. You can also open the same CLI session in a separate Windows console.
+- **Continue with the same task ID.** Sync new project files without overwriting existing work. Send a message to wake a saved session. If a tool receipt is missing, review the saved copy and continue without replaying old commands.
+
 - **Local Workbench (EN / ZH)**: Workbench, Task Board, Schedule Queue, and Assistants views with offline Markdown/code rendering, session archiving, and trash management.
 - **Local copy filtering & redaction**: Applies nested `.gitignore`, `.relayignore`, and `.relayprivacy` rules before launch and shows exact file counts, bytes, and SHA-256. Project copies support **Standard**, **Large project** (up to 10,000 files, 8 GiB per file, 16 GiB total), and **Custom** limits.
 - **Kernel-level WSL2 isolation**: Runs the pinned Linux CLI inside WSL2 Ubuntu `amd64` with `systemd-run --user`, `bwrap`, Landlock, and `seccomp`. `/mnt/c`, `/run/WSL`, `/run/docker.sock`, and host credentials are not mounted. With per-command approval enabled, commands run as `argv` arrays (no `/bin/bash`), checked against `.rules` before prompting you to allow.
@@ -49,7 +52,7 @@ Runtime dependencies and frontend assets are pre-bundled. No `npm install` neede
 
 ### 1. Download and open the Workbench
 
-Grab `Relay-Workers-2.1.3.zip` from [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.1.3), extract it to a new empty folder (keep hidden directories like `.agents`), and double-click `打开子代理工作台.cmd`.
+Grab `Relay-Workers-2.2.0.zip` from [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.2.0), extract it to a new empty folder (keep hidden directories like `.agents`), and double-click `打开子代理工作台.cmd`.
 
 <details>
 <summary>Optional: verify SHA256SUMS, unblock scripts, or launch from the extracted folder</summary>

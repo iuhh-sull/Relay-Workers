@@ -1,3 +1,5 @@
+import {mountScopeFiles,scopeFiles} from './components/scope-files.js'
+import {fileProgress} from './components/file-progress.js'
 import {instructionProfile} from './components/instruction-profile.js'
 import {sandboxDialog} from './components/sandbox.js'
 import {storageDialog,pickStorageFolder} from './components/storage.js'
@@ -26,16 +28,18 @@ import {compareDialog} from './components/compare.js'
 import {taskNotesFields,wireTaskNotes,chosenNotes} from './components/task-notes.js'
 import {assistantsView,centers,managementPanel,manageAction} from './components/management.js'
 import {Timeline} from './components/timeline.js'
-import {post,action,acknowledge,active,ended,pending,direct,queue,validId,onUpdate,validateDetail,visibleRange,
+import {readDetail} from './components/detail.js'
+import {post,action,acknowledge,active,ended,pending,direct,restorable,afterReply,queue,validId,onUpdate,visibleRange,
   type Job,type Page,type Detail,type Data,type Bucket} from './components/protocol.js'
 import {HistoryLists,recordMenu,recordAction,changeRecord} from './components/job-history.js'
 import {initializeLocale,locale,setLocale,t,localize,localizePage,type Locale} from './components/i18n.js'
 import {btn,board,blank,banner,demoSample,e,icon,identity,insights,jobCard,label,pane,pairs,pre,queueView,status,structured,tabs,taskNavigation,taskSettings,scopeSummary} from './components/view.js'
+import {syncText,workspaceSyncButton,workspaceSyncStatus} from './components/view.js'
 import {terminalSearch} from './components/terminal-search.js'
 import {ConsoleView} from './components/terminal.js'
 import {consoleLayout,nativeConsole} from './components/console-layout.js'
 import {continuityFields,readContinuity,updateContinuity} from './components/continuity.js'
-import {writeParams,queueChange,sendMessage,readView,canSend,values} from './components/actions.js'
+import {writeParams,queueChange,sendMessage,readView,canSend,canContinue,values} from './components/actions.js'
 import {beginSubmission,bindReceipt,latestSubmission,receiptStatus,reconcileReceipt,shouldCheck,type Draft,type Submission} from './components/receipts.js'
 
 const $=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T
@@ -56,7 +60,8 @@ let beside=false, managed='', assigned=''
 let readSeq=0, detailSeq=0, frame=0, fontSize=14
 let listing=false, reloadList=false, loadNext=false
 const timeline=new Timeline()
-let diagnostics:Data|undefined, reading='', needsRead=false
+let diagnostics:Data|undefined, reading='', needsRead=false, needsFull=false
+let detailController=new AbortController(),lastDetailStart=0
 let compactSince=0, warned=false, working=false, split=false, connected=false, stale=false
 let waitKey='',waitStart=0,waitWarned=false,lastGatewayRead=0
 const longWait='已等待两分钟。可在恢复页核对进度和操作，无需重复提交。'
@@ -181,18 +186,33 @@ function controls() {
   const d=current
   if (!d) return
   const controlled=terminal.writable
-  $('owner').textContent=t(controlled?'已接管 · 世代 '+terminal.control?.generation:'只读观察')
+  const native=d.native_terminal&&nativeConsole(d)
+  const external=native&&d.native_attached
+  $('composer').classList.toggle('terminalOwned',!!(controlled||external))
+  if(!external&&lastNotice==='已在系统终端接管，关闭窗口或按 Ctrl+] 归还。'){
+    $('notice').hidden=true
+    lastNotice=''
+  }
+  $('owner').textContent=t(controlled?'已接管 · 世代 '+terminal.control?.generation:external?'本地 CLI 已接管':'只读观察')
   for (const key of ['take','terminalTake']) {
     const el=button(key)
-    el.textContent=t(controlled?'归还':'接管')
-    el.disabled=working || (!controlled && (!d.live || !terminal.supported || stale))
-    el.title=el.disabled?t('需要在线终端与本地组件'):''
+    el.textContent=t(controlled?'归还':external?'本地 CLI 已接管':native?'接管到本地 CLI':'接管')
+    el.disabled=working || (!controlled && (!d.live || !!external || (!native&&!terminal.supported) || stale))
+    el.title=t(external?'关闭本地窗口或按 Ctrl+] 归还':native&&!controlled?'在系统终端打开当前 Codex CLI 会话':el.disabled?'需要在线终端与本地组件':'')
   }
+  button('takeInline').hidden=!native||controlled||!!external
+  button('takeInline').disabled=working||!terminal.supported||stale
   const blocked=working||stale||!!latestSubmission(d.job_id)?.busy
   receiptView(d)
   $('length').textContent=message.value.length+' / 8000'
-  button('send').textContent=t(direct(d)&&!queue(d).length?'发送':'排队')
+  const schedule=afterReply(d,message.value,terminal.control)
+  const steerLive=schedule&&d.can_steer_live===true
+  button('send').textContent=t(steerLive?'立即补充':schedule?'答复后发送':queue(d).length?'排队':restorable(d)||canContinue(d)?'唤醒并发送':direct(d)?'发送':'排队')
   button('send').disabled=blocked || composing || !canSend(d) || !message.value.trim()
+  button('queueOnly').hidden=!schedule
+  button('queueOnly').disabled=button('send').disabled
+  button('afterReply').hidden=!steerLive
+  button('afterReply').disabled=button('send').disabled
   message.placeholder=t(canSend(d)?'Enter 提交，Shift + Enter 换行':'当前无法发送，可在本页保留草稿')
   const pause=button('pause')
   const paused=d.status==='paused'||(d.paused??diagnostics?.paused===true)
@@ -200,10 +220,11 @@ function controls() {
   pause.textContent=t(paused?'继续':'暂停')
   pause.disabled=blocked||ended(d.status)||d.status==='awaiting_confirmation'||caps?.[paused?'resume':'pause']===false
   pause.title=t(pause.disabled?'当前状态无法操作':'暂停保留消息队列，继续后仍需核对中断请求')
-  const steer=!!d.turnId && d.capabilities?.steer===true && !paused && !d.legacy && !queue(d).length && !controlled
+  const steer=!!d.turnId && d.capabilities?.steer===true && !paused && !d.legacy && !queue(d).length && !controlled && !external
+  button('steer').hidden=!steer
   button('steer').disabled=blocked || composing || !steer || !message.value.trim()
   button('steer').title=t(steer?'仅插入当前轮次':'当前运行时不支持插话，可排到下一轮')
-  const interrupt=!!d.turnId && d.capabilities?.interrupt===true && !paused && !d.legacy && !controlled
+  const interrupt=!!d.turnId && d.capabilities?.interrupt===true && !paused && !d.legacy && !controlled && !external
   button('interrupt').disabled=blocked || !interrupt
   button('interrupt').title=t(interrupt?'停止当前轮，保留队列和草稿':'当前运行时不支持单独停止本轮')
   button('terminalPaste').disabled=blocked||!controlled||!!paused
@@ -212,6 +233,52 @@ function controls() {
   button('terminalEffort').title=t('答复后接管终端，授权下一轮使用指定档位')
   $('queueCount').textContent=t(`消息队列 · ${queue(d).length}${queue(d)[0]?.delivery_state==='uncertain'?' · 待核对':queue(d)[0]?.delivery_state?' · 等待回执':''}`)
   $('outbox').hidden=!queue(d).length
+}
+// A large scan must not lock the terminal, navigation or an unrelated job.
+const syncing=new Set<string>()
+const waitingForSync=new Map<string,string>()
+function syncControls(d:Detail){
+  const busy=syncing.has(d.job_id)
+  render($('tabs'),taskNavigation(tab)+workspaceSyncButton(d,busy))
+  render($('taskOptions'),taskSettings(d,busy))
+  const sync=d.workspace_sync,operation=waitingForSync.get(d.job_id)
+  if(operation&&sync?.state&&(sync.state==='done'||sync.state==='failed')&&(!sync.operation||operation===sync.operation)){
+    waitingForSync.delete(d.job_id)
+    if(sync.state==='done'&&!sync.conflicts?.length&&!sync.skipped)
+      warn(syncText('工作区同步完成，新增文件 ','Workspace synced. Files added ')+(sync.added??0))
+  }
+}
+async function syncWorkspace(d:Detail){
+  const job=d.job_id,sync=d.workspace_sync
+  if(syncing.has(job)||!sync?.available||sync.state==='queued'||sync.state==='applying')return
+  assertCurrent(d)
+  const operation_id=crypto.randomUUID()
+  syncing.add(job)
+  syncControls(d)
+  try{
+    const response=await fileProgress(syncText('正在检查工作区中的新文件…','Checking the workspace for new files…'),
+      ()=>action('local_workspace_sync',{job_id:job,revision:d.revision,operation_id}))
+    if(response.ok!==true||(response.state!=='queued'&&response.state!=='done')||
+      response.operation!==undefined&&response.operation!==operation_id||
+      response.conflicts!==undefined&&(!Array.isArray(response.conflicts)||response.conflicts.some(v=>typeof v!=='string')))
+      throw Error(syncText('未收到匹配的工作区同步回执，请刷新核对。','Sync receipt missing or mismatched. Refresh to verify.'))
+    if(current?.job_id!==job)return
+    waitingForSync.set(job,operation_id)
+    const latest=current.workspace_sync
+    // The event stream may already have delivered the final state.
+    if(latest?.operation!==operation_id||!latest.state||latest.state==='queued'){
+      current.workspace_sync={available:latest?.available??true,state:response.state,operation:operation_id,
+        added:typeof response.added==='number'?response.added:undefined,skipped:typeof response.skipped==='number'?response.skipped:undefined,
+        conflicts:response.conflicts as string[]|undefined}
+    }
+  }finally{
+    syncing.delete(job)
+    if(current?.job_id===job){
+      syncControls(current)
+      clock()
+      void refreshDetail()
+    }
+  }
 }
 function saveScroll() {
   if (!id || content.hidden) return
@@ -233,6 +300,8 @@ function renderPane(restore=false) {
   const changed=render(content,base+(extra&&Object.hasOwn(centers,tab)?managementPanel(tab,current.assistant_id??'default',extra,current):''))
   $('sideChat').hidden=tab!=='changes'||!beside
   if(!$('sideChat').hidden)render($('sideChat'),chat())
+  mountScopeFiles(content,current)
+  if(!$('sideChat').hidden)mountScopeFiles($('sideChat'),current)
   if (restore) content.scrollTop=scrolls.get(id+'/'+tab)??0
   else if (changed) content.scrollTop=follow && tab==='chat' && current.status!=='awaiting_confirmation'?content.scrollHeight:before
 }
@@ -240,7 +309,7 @@ function clock() {
   if (!current) return
   const now=Date.now(),retry=waiting(current)
   const elapsed=compactSince?(now-compactSince)/1000:0
-  render($('banner'),banner(current,elapsed))
+  render($('banner'),banner(current,elapsed)+workspaceSyncStatus(current))
   if (elapsed>=120 && !warned) {warned=true;warn('压缩已超过两分钟，消息仍可排队。请在恢复页核对进度。')}
   // Only update clocks in the open panes. Avoid rebuilding the view under
   // keyboard focus or resetting scroll position once a second.
@@ -277,8 +346,7 @@ function display(restore=false) {
   render($('identity'),identity(d))
   render($('insights'),insights(d))
   render($('queue'),queueView(d,inTransit(d.job_id)))
-  render($('tabs'),taskNavigation(tab))
-  render($('taskOptions'),taskSettings(d))
+  syncControls(d)
   $('console').hidden=tab!=='terminal'
   const native=tab==='terminal'&&nativeConsole(d)&&terminal.supported
   $('cliTools').hidden=!native
@@ -333,15 +401,27 @@ function selectTab(next:string) {
   if(tab==='terminal'&&terminal.writable)terminal.focus()
   $('tabs').querySelector('.chosen')?.scrollIntoView({block:'nearest',inline:'nearest'})
 }
-async function refreshDetail() {
+function scheduleDetail(full=false){
+  needsFull ||= full
+  if(pendingDetail||!id||stopped)return
+  pendingDetail=window.setTimeout(()=>{
+    pendingDetail=0
+    void refreshDetail(!needsFull)
+  },Math.max(60,lastDetailStart+500-performance.now()))
+}
+async function refreshDetail(light=false) {
   if(stopped)return
   if (!id) return
-  if (reading===id) {needsRead=true;return}
+  if (reading===id) {needsRead=true;needsFull ||= !light;return}
+  if(pendingDetail){window.clearTimeout(pendingDetail);pendingDetail=0}
+  light=light&&!needsFull&&!stale
+  needsFull=false
+  lastDetailStart=performance.now()
   const target=id, seq=++detailSeq
   reading=id
   needsRead=false
   try {
-    const d=validateDetail(await post<Detail>('detail',{id:target}),target)
+    const d=await readDetail(target,light?current:undefined,detailController.signal)
     if (seq!==detailSeq || id!==target || (current && d.event<current.event)) return
     const first=!current, changed=current?.event!==d.event||current?.record_version!==d.record_version
     const reloadHistory=first || !!timeline.error || current?.interactions!==d.interactions || current?.reply!==d.reply
@@ -378,7 +458,7 @@ async function refreshDetail() {
   } finally {
     if(seq===detailSeq) {
       reading=''
-      if(needsRead) void refreshDetail()
+      if(needsRead) scheduleDetail()
     }
   }
 }
@@ -434,12 +514,17 @@ async function refreshList(append=false) {
     }
   }
 }
-function refresh() {if(stopped)return;void refreshDetail();void refreshList()}
+function refresh() {if(stopped)return;if(reading!==id||current)void refreshDetail();void refreshList()}
 function reset() {
   saveScroll()
   $('notice').hidden=true
   composing=false
   ++detailSeq
+  detailController.abort()
+  detailController=new AbortController()
+  window.clearTimeout(pendingDetail)
+  pendingDetail=lastDetailStart=0
+  needsRead=needsFull=false
   reading=''
   diagnostics=undefined
   ++readSeq
@@ -630,7 +715,7 @@ async function newTask(chosen='default',sample=false,preset='',clone?:Detail) {
     if(!demo)preference('provider',params.provider)
     if(!demo&&fields.inline_preview==='yes'){
       void refreshList()
-      const detail=validateDetail(await post<Detail>('detail',{id:next}),next)
+      const detail=await readDetail(next)
       if(detail.status!=='awaiting_confirmation'||!detail.preview||detail.scope_conflict||detail.dependencies?.changed){
         openJob(next)
         warn('任务已保存，请在对话里核对当前状态。')
@@ -649,6 +734,7 @@ async function newTask(chosen='default',sample=false,preset='',clone?:Detail) {
           warn(String(error)+'，请核对当前任务和启动回执。')
         }
       })
+      mountScopeFiles($('fields'),detail)
       return
     }
     openJob(next)
@@ -758,17 +844,19 @@ async function checkSubmission(record:Submission) {
     render($('queue'),queueView(current,inTransit(record.job)))
   }
 }
-async function send(d:Detail,messageId?:string) {
+async function send(d:Detail,messageId?:string,queueOnly=false,after=false) {
   assertCurrent(d)
   const submitted=messageId?undefined:drafts.get(d.job_id)
   const text=messageId?queue(d).find(m=>m.id===messageId)?.message:submitted?.text
-  if(!text) throw Error('消息已变化')
+  if(!text||(queueOnly||after)&&!afterReply(d,text,terminal.control)) throw Error('消息已变化')
   if(messageId && inTransit(d.job_id).has(messageId)) throw Error('已收到该消息的发送回执，请等待队列刷新')
   const record=beginSubmission(d.job_id,submitted,messageId)
   controls()
   if(messageId)render($('queue'),queueView(d,inTransit(d.job_id)))
   try {
-    const receipt=await sendMessage(d,text,terminal.control,messageId,record.operation)
+    const schedule=!messageId&&!queueOnly&&afterReply(d,text,terminal.control)
+    const submit=()=>sendMessage(d,text,terminal.control,messageId,record.operation,schedule,schedule&&!after&&d.can_steer_live===true)
+    const receipt=await (canContinue(d)?fileProgress(t('正在核对恢复副本'),submit):submit())
     if(bindReceipt(record,receipt))acknowledgeSubmission(record)
   } catch(err) {
     record.problem=String(err)
@@ -800,6 +888,7 @@ function confirmation(d:Detail,op:'cancel'|'close'|'confirm') {
     warn('已收到请求回执，请核对任务状态')
     refresh()
   })
+  if(op==='confirm')mountScopeFiles($('fields'),d)
 }
 async function copyText(text:string){
   try{await navigator.clipboard.writeText(text)}
@@ -925,6 +1014,7 @@ async function handle(op:string,arg:string) {
   if(!d) return
   const job_id=d.job_id, assistant_id=d.assistant_id??'default'
   switch(op) {
+    case 'syncReport':return dialog(syncText('同步详情','Sync details'),workspaceSyncStatus(d,true))
     case 'processSettings':return processSettingsDialog(d,dialog,refresh)
     case 'taskTools':case 'previousTools':case 'resetTools':case 'resetToolDefault':case 'reloadTools':case 'stopToolCommand':
       return taskToolDialog(d,op,dialog,refresh)
@@ -938,7 +1028,7 @@ async function handle(op:string,arg:string) {
     case 'retryUnstarted':case 'continueText':{
       if(!d.awaiting_input||op==='retryUnstarted'&&d.permission_notice?.executed!==false)throw Error('未确认操作状态，请先核对回执')
       const text=op==='retryUnstarted'?'按当前工具权限继续，只重试已确认未执行的步骤，不要重复已完成或结果未知的操作。':'本轮仅用文字继续，说明已完成和未完成的部分，不要调用工具。'
-      return dialog('续作指令',input('text','请核对后发送',text),direct(d)&&!queue(d).length?'确认发送':'加入原任务队列',async v=>{
+      return dialog('续作指令',input('text','请核对后发送',text),!queue(d).length&&restorable(d)?'唤醒并发送':direct(d)&&!queue(d).length?'确认发送':'加入原任务队列',async v=>{
         assertCurrent(d)
         if(!v.text.trim())throw Error('请输入续作指令')
         await sendMessage(d,v.text,terminal.control,undefined,crypto.randomUUID())
@@ -1082,22 +1172,41 @@ async function handle(op:string,arg:string) {
       if(id===job_id)warn('本轮插话 · '+receiptStatus(record))
       return
     }
+    case 'reopen':{
+      assertCurrent(d)
+      if(!d.can_reopen)throw Error(t('请刷新任务状态'))
+      const operation_id=crypto.randomUUID()
+      const receipt=await fileProgress(t('正在核对恢复副本'),()=>action('local_reopen',writeParams(d,{revision:d.revision},operation_id)))
+      if(receipt.ok!==true||receipt.job_id!==job_id||receipt.operation_id!==operation_id)throw Error(t('请刷新任务状态'))
+      if(id===job_id){
+        await refreshDetail()
+        if(id===job_id){selectTab('chat');message.focus()}
+      }
+      return
+    }
     case 'rebuild':{
       assertCurrent(d)
       const stamp={id:job_id,revision:d.revision,expected_version:d.event}
-      const data=await action('local_rebuild_preview',stamp)
+      const data=await fileProgress('正在核对恢复副本',()=>action('local_rebuild_preview',stamp))
       assertCurrent(d)
       if(data.id!==job_id||data.version!==d.event||data.revision!==d.revision||
         data.provider!==d.provider||data.model!==d.model||typeof data.proof!=='string'||
         typeof data.prompt!=='string'||!Array.isArray(data.files))throw Error('恢复内容与当前任务不匹配')
       const operation_id=crypto.randomUUID()
-      dialog('核对同站恢复',`<p>${d.demo?'本地演练将在本机接续，不调用模型。':'将按原权限在原站建立新会话。旧请求可能已经计费，继续工作会发起新请求。'}任务编号、累计预算和待发队列保留。请核对以下内容和已完成步骤。</p>
-        ${pairs([['原站',d.site??d.provider],['模型',d.model],['推理档位',d.effort],['已变更文件',data.changed],['待发消息',queue(d).length]])}
-        ${scopeSummary(d)}<h3>将恢复的副本</h3>${data.files.length?structured(data.files):'无'}
-        <h3>交接内容</h3>${pre(data.prompt)}`,'确认同站恢复',async()=>{
+      const files=data.files as NonNullable<Detail['inputs']>
+      const review=data.review===true
+      const origin=({input:'仅原始输入，未保存后续文件',previous:'上次保存的副本，可能缺少后续变更',answer:'上次完整答复的副本',partial:'终端停止时回收的副本',checkpoint:'已保存的检查点'} as Record<string,string>)[String(data.source)]??'已保存的检查点'
+      const when=typeof data.at==='number'?new Date(data.at).toLocaleString():''
+      dialog('核对同站恢复',`<p>${t(d.demo?'本地演练将在本机接续，不调用模型。':'按原权限在同一站点继续。新请求可能计费，保留任务编号、用量和待发队列。')}</p>
+        ${pairs([['原站',d.site??d.provider],['模型',d.model],['推理档位',d.effort],['恢复来源',t(origin)],['保存时间',when],['已变更文件',data.changed],['待发消息',queue(d).length]])}
+        ${review?`<p class="alert">${t('仅恢复已保存的文件。上次命令可能已生效，请先核对。')} ${data.pending?e(t('待核对记录'))+' · '+e(data.pending):''}</p>
+         <label class="ack"><input type="checkbox" name="reviewed" value="yes" required>${t('我已核对工具执行与副本，从这份副本继续，不重放旧命令。')}</label>`:''}
+        ${scopeSummary(d)}<h3>将恢复的副本</h3>${files.length?scopeFiles(files,false):'无'}
+        <h3>交接内容</h3>${pre(data.prompt)}`,'确认同站恢复',async fields=>{
         assertCurrent(d)
-        const submitted={...stamp,proof:data.proof,operation_id}
-        const result=await post('rebuild',submitted).catch(async err=>{
+        if(review&&fields.reviewed!=='yes')throw Error(t('请先核对工具执行与副本'))
+        const submitted={...stamp,proof:data.proof,operation_id,...(review?{reviewed:true}:{})}
+        const result=await fileProgress('正在准备原站接续',()=>post('rebuild',submitted)).catch(async err=>{
           const receipt=await action('local_rebuild_receipt',submitted).catch(()=>undefined)
           if(!receipt||receipt.state==='unknown')throw err
           return receipt
@@ -1107,6 +1216,7 @@ async function handle(op:string,arg:string) {
         warn('已提交同站恢复请求，请核对任务状态')
         refresh()
       })
+      mountScopeFiles($('fields'),{inputs:files})
       return
     }
     case 'transfer':
@@ -1166,9 +1276,18 @@ async function handle(op:string,arg:string) {
       if(!current||d.revision!==current.revision||d.status!==current.status)
         throw Error('任务内容已变化，请重新核对')
       return confirmation(current,op)
-    case 'take':
+    case 'take':case 'takeInline':
       if(terminal.control) return terminal.giveBack()
       assertCurrent(d)
+      if(op==='take'&&d.native_terminal&&nativeConsole(d)){
+        await acknowledge('attach',{id:d.job_id,revision:d.revision})
+        if(current?.job_id===d.job_id){
+          current.native_attached=true
+          warn('已在系统终端接管，关闭窗口或按 Ctrl+] 归还。')
+          void refreshDetail()
+        }
+        return
+      }
       selectTab('terminal')
       return terminal.acquire()
     case 'preview':
@@ -1288,10 +1407,15 @@ document.addEventListener('click',ev=>{
   }
   if(op==='hide') {$('notice').hidden=true;return}
   if(op==='dismiss') {if(!working)dismiss();return}
-  if(op==='send'||op==='deliver') {
+  if(op==='syncWorkspace'){
+    const d=current
+    if(!working&&d)void syncWorkspace(d).catch(err=>{if(id===d.job_id)warn(String(err))})
+    return
+  }
+  if(op==='send'||op==='deliver'||op==='queueOnly'||op==='afterReply') {
     const d=current
     if(!working&&d&&!latestSubmission(d.job_id)?.busy)
-      void send(d,op==='deliver'?arg:undefined).catch(err=>{if(id===d.job_id)warn(String(err))})
+      void send(d,op==='deliver'?arg:undefined,op==='queueOnly',op==='afterReply').catch(err=>{if(id===d.job_id)warn(String(err))})
     return
   }
   if(op) void run(()=>handle(op,arg??''))
@@ -1365,7 +1489,7 @@ let events:EventSource|undefined, pendingList=0, pendingDetail=0
 function connect() {
   if(stopped||!window.EventSource || events) return
   events=new EventSource('./updates')
-  events.onopen=()=>{connected=true;refresh()}
+  events.onopen=()=>{connected=true;if(id&&reading!==id)void refreshDetail(true);if(!listing)void refreshList()}
   events.addEventListener?.('history',ev=>{
     if(Number((ev as MessageEvent).data)!==records.cursor)void refreshList()
   })
@@ -1374,9 +1498,11 @@ function connect() {
     $('connection').textContent=t('重连中 · 定时刷新')
   }
   events.onmessage=ev=>onUpdate(ev.data,(job,event)=>{
-    if(!pendingList) pendingList=window.setTimeout(()=>{pendingList=0;void refreshList()},500)
-    if(!pendingDetail&&(job===id&&event>=(current?.event??0)||current?.reviews?.some(r=>r.id===job)||current?.next_stages?.some(r=>r.id===job)||current?.dependencies?.items.some(r=>r.id===job)))
-      pendingDetail=window.setTimeout(()=>{pendingDetail=0;void refreshDetail()},120)
+    if(!pendingList&&(job!==id||event!==(current?.event??0)))
+      pendingList=window.setTimeout(()=>{pendingList=0;void refreshList()},800)
+    if(job===id&&event>=(current?.event??0))scheduleDetail()
+    else if(current?.reviews?.some(r=>r.id===job)||current?.next_stages?.some(r=>r.id===job)||current?.dependencies?.items.some(r=>r.id===job))
+      scheduleDetail(true)
   })
 }
 window.onhashchange=()=>location.hash?openJob(location.hash.slice(1)):void overview('home')
@@ -1395,8 +1521,8 @@ void refreshList()
 connect()
 window.setInterval(clock,1000)
 window.setInterval(()=>{
-  if (!document.hidden && !connected) refresh()
-  else if (!document.hidden && current?.status==='running') void refreshDetail()
+  if (!document.hidden && !connected) {scheduleDetail();void refreshList()}
+  else if (!document.hidden && current?.status==='running') scheduleDetail()
 },4000)
-window.setInterval(()=>{if(connected && !document.hidden) refresh()},30000)
+window.setInterval(()=>{if(connected && !document.hidden) {scheduleDetail();void refreshList()}},30000)
 

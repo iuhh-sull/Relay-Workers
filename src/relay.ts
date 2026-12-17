@@ -11,6 +11,7 @@ import {connections,counters,observeHeaders,recordUsage} from './providers/clien
 import {checkEffort,modelLevels,nativePersistent,nativeUltra,validEffort} from './providers/effort.js';
 import {nativeRequest,receivedSummary} from './context/native.js';
 import {requestTools,clientTool,reserveCalls} from './providers/output.js';
+import {toolFeedback} from './providers/tool-feedback.js';
 import type {Permit} from './providers/box-adapter.js';
 import {codeEntries,declared} from './providers/declarations.js';
 import {activeNames,describeTools,scopedJob,type LiveTools} from './permissions/toolset.js';
@@ -133,14 +134,11 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
    fail('原网络请求已经完成或任务内容已变化，请核对现场');
   if(!auxiliary&&!resumed&&j.max_turns&&m.turns>=j.max_turns)fail('达到任务预算');
   const prior={status:r.status,summary:r.summary,result:r.result,previous:r.previous,error:r.error,preview_text:r.preview_text};
-  for(const item of v.input.slice(-12)){
+  for(const item of v.input.slice(-12).reverse()){
+   if(clientTool(item)||item?.role==='user'||item?.role==='assistant')break;
    if(!publicOnly&&['custom_tool_call_output','function_call_output'].includes(item?.type)){
-    const text=clean(typeof item.output==='string'?item.output:JSON.stringify(item.output??''));
-    const error=text.split('\n').find((s:string)=>/failed to spawn|not found|permission denied|exception|traceback|error:|调用失败|未启动/i.test(s));
-    if(error){
-     const kind=/failed to spawn|未启动|not found/i.test(error)?'工具未能启动或缺少依赖':/permission denied/i.test(error)?'工具权限不足':'工具反馈异常';
-     if(!r.activity.includes(kind))note(r,kind)
-    }
+    const kind=toolFeedback(item.output);
+    if(kind&&!r.activity.includes(kind))note(r,kind)
    }
   }
   const headers=new Headers({'content-type':'application/json',accept:'text/event-stream',authorization:'Bearer '+key});
@@ -261,7 +259,7 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
    }else{
     const calls=output.filter(clientTool);
     const summary=text&&!calls.length&&output.some(it=>it.type==='message'&&it.phase!=='commentary')
-     ?(publicText?publicAnswer(text,sensitiveKey,publicOnly):clean(publicAnswer(text,sensitiveKey))).slice(0,32000):undefined;
+     ?(publicText?publicAnswer(text,sensitiveKey,publicOnly):clean(publicAnswer(text,sensitiveKey))):undefined;
     // No network retry is possible beyond this point, including on hook/storage errors.
     const seen=delivered.get(record)??new Set<string>();
     delivered.set(record,seen);

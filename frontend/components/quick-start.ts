@@ -3,6 +3,7 @@ import {workspaceHome} from './workspace-view.js'
 import {storageNotice} from './storage.js'
 import {btn,e,icon,pairs} from './view.js'
 import {t} from './i18n.js'
+import {copyPresetHelp,copyPresetLabel,selectFullCopy} from './copy-permissions.js'
 
 const presets=[
   {id:'search',name:'公开检索',scope:'仅文字 · 开启搜索',icon:'search',level:'text',role:'researcher',
@@ -18,6 +19,7 @@ export function quickStart(storage?:StorageSummary,workspaces?:WorkspaceSummary[
   return `${workspaces?workspaceHome(workspaces):''}<section class="quickStart${workspaces?' workPresets':''}">
     <div class="row"><h2>按任务选权限</h2>${btn('environment','检查本机环境')}</div>
     ${workspaces?'':'<p>原项目留在本机。只交付你选中的副本，启动前可以再缩小范围。</p>'}
+    <div class="wrap">${btn('preset',copyPresetLabel,'full','primary')}<small>${copyPresetHelp}</small></div>
     <div class="quickGrid">${presets.map(p=>`<button type="button" data-do="preset" data-arg="${p.id}">
       ${icon(p.icon)}<strong>${p.name}</strong><small>${p.scope}</small></button>`).join('')}</div>
     ${storageNotice(storage)}
@@ -29,7 +31,7 @@ export function quickStart(storage?:StorageSummary,workspaces?:WorkspaceSummary[
 // Presets are only initial form choices. They never attach files, select a
 // backup site, grant new authority to an assistant or submit the form.
 export function applyPreset(form:HTMLFormElement,key:string){
-  const preset=presets.find(p=>p.id===key)
+  const preset=presets.find(p=>p.id===(key==='full'?'write':key))
   if(!preset)return
   const field=(name:string)=>form.elements.namedItem(name) as HTMLSelectElement
   const role=field('role'),access=field('access')
@@ -37,13 +39,18 @@ export function applyPreset(form:HTMLFormElement,key:string){
   const search=form.elements.namedItem('public_search') as HTMLInputElement|null
   if([...role.options].some(o=>o.value===preset.role))role.value=preset.role
   role.dispatchEvent(new Event('change'))
+  if(key==='full'&&selectFullCopy(form)){
+    task.placeholder=t(preset.hint)
+    task.focus()
+    return
+  }
   const available=(level:string)=>[...access.options].some(o=>o.value===level&&!o.disabled)
   const allowed=available(preset.level)
   if(allowed)access.value=preset.level
-  else if(key==='write')access.value=['write','read','text'].find(available)??'text'
-  access.dispatchEvent(new Event('change'))
+  else if(key==='write'||key==='full')access.value=['write','read','text'].find(available)??'text'
   if(search)search.checked=key==='search'&&!search.disabled
-  if(!allowed||key==='search'&&!search?.checked){
+  access.dispatchEvent(new Event('change'))
+  if(!allowed||key==='full'||key==='search'&&!search?.checked){
     form.querySelector<HTMLElement>('#ceilingHint')!.textContent+=t('。此预设超出当前助手的权限，请核对本次范围。')
   }
   task.placeholder=t(preset.hint)

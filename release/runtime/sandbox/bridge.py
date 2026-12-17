@@ -1,5 +1,5 @@
 """Only runs in the private Linux mount and network namespaces."""
-import hashlib, uuid, base64, json, os, pathlib, signal, subprocess, sys, tempfile, shutil
+import hashlib, uuid, base64, io, json, os, pathlib, signal, subprocess, sys, tempfile, shutil
 import contextlib, fcntl, re, select, shlex, socket, stat, time
 root = pathlib.Path('/work')
 CODEX = '/usr/local/bin/codex'
@@ -23,6 +23,9 @@ def error_code(exc):
                 'tool journal full':'journal_full','missing write permission':'missing_write_permission',
                 'method disabled':'tool_disabled','invalid arguments':'invalid_arguments',
                 'invalid argv size':'invalid_argv_32k',
+                'image decoder unavailable':'image_decoder_unavailable',
+                'invalid image':'invalid_image',
+                'image too large':'image_too_large',
                 'edit not found':'edit_not_found','edit ambiguous':'edit_ambiguous',
                 'patch rejected':'patch_rejected','patch conflict':'patch_conflict',
                 'patch incomplete':'patch_incomplete',
@@ -115,6 +118,38 @@ def read_copy(name, limit, truncate=False):
             if not truncate and len(data) != entry.st_size:
                 raise ValueError('file changed')
             return data
+
+
+def image_preview(name):
+    # Open once using the same no-follow directory walk as read_file. Never
+    # give a pathname, arbitrary format handler or raw file bytes to the CLI.
+    data = read_copy(name, 33554432)
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        raise ValueError('image decoder unavailable') from None
+    try:
+        with Image.open(io.BytesIO(data), formats=('PNG', 'JPEG', 'WEBP', 'GIF')) as src:
+            if src.width * src.height > 25000000 or max(src.size) > 32768:
+                raise Image.DecompressionBombError()
+            src.thumbnail((1600, 1600))
+            pixels = ImageOps.exif_transpose(src).convert('RGBA')
+    except Image.DecompressionBombError:
+        raise ValueError('image too large') from None
+    except (OSError, ValueError, SyntaxError, KeyError):
+        raise ValueError('invalid image') from None
+    # Re-encode only the visible pixels. Drop EXIF, text, trailing bytes and
+    # hidden RGB under transparent pixels. Prefer lossless output for text.
+    preview = Image.new('RGB', pixels.size, 'white')
+    preview.paste(pixels, mask=pixels.getchannel('A'))
+    output = io.BytesIO()
+    preview.save(output, format='PNG')
+    media = 'image/png'
+    if output.tell() > 768 * 1024:
+        output = io.BytesIO()
+        preview.save(output, format='JPEG', quality=82)
+        media = 'image/jpeg'
+    return {'type':'image', 'mimeType':media, 'data':base64.b64encode(output.getvalue()).decode('ascii')}
 
 
 def read_page(args):
@@ -307,16 +342,21 @@ def remember_staged(q):
         staged_files[name] = (checkpoint, staged_identity(entry))
 
 
-def put_block(q):
-    # Host-only staging, before any shell or CLI can observe a partial copy.
-    if terminal or candidate:
-        raise ValueError('invalid arguments')
+def block_fields(q):
     name, offset, size = q['name'], q['offset'], q['size']
     data = base64.b64decode(q['data'], validate=True)
     if (type(offset) is not int or type(size) is not int or
             not 0 <= offset < size <= 16 * 1024**3 or
             len(data) != min(size - offset, 2 * 1024**2)):
         raise ValueError('invalid arguments')
+    return name, offset, size, data
+
+
+def put_block(q):
+    # Host-only staging, before any shell or CLI can observe a partial copy.
+    if terminal or candidate:
+        raise ValueError('invalid arguments')
+    name, offset, size, data = block_fields(q)
     with parent(name, True) as (fd, leaf):
         flags = os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW
         flags |= os.O_APPEND if offset else os.O_CREAT | os.O_EXCL
@@ -351,6 +391,107 @@ def copy_digest(name, size):
             if os.fstat(source).st_ctime_ns != st.st_ctime_ns:
                 raise ValueError('file changed')
             return digest.hexdigest()
+
+
+# A live CLI may create or change the destination during transfer. An
+# unnamed inode in the private /work mount is never a partially visible
+# project file. linkat publishes it atomically, and cannot replace a name.
+sync_pending = None
+
+
+def discard_sync():
+    global sync_pending
+    upload, sync_pending = sync_pending, None
+    if upload:
+        upload['stream'].close()
+
+
+def publish_sync(upload, expected):
+    stream, name, size = upload['stream'], upload['name'], upload['size']
+    if upload['hash'].hexdigest() != expected:
+        raise ValueError('invalid arguments')
+    stream.flush()
+    before = os.fstat(stream.fileno())
+    if before.st_nlink or before.st_size != size:
+        raise ValueError('file changed')
+    conflict = dict(ok=False, next=size, conflict=True)
+    with parent(name, True) as (fd, leaf):
+        try:
+            # The source fd belongs to this bridge. No host path or
+            # caller-supplied link target is accepted.
+            os.link('/proc/self/fd/' + str(stream.fileno()), leaf,
+                    dst_dir_fd=fd, follow_symlinks=True)
+        except FileExistsError:
+            entry = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1 or entry.st_size != size:
+                return conflict
+            try:
+                if copy_digest(name, size) != expected:
+                    return conflict
+            except (ValueError, OSError):
+                return conflict
+            result = dict(ok=True, next=size, identical=True)
+        else:
+            entry = os.fstat(stream.fileno())
+            if (entry.st_nlink != 1 or entry.st_size != size or
+                    entry.st_mtime_ns != before.st_mtime_ns):
+                return conflict
+            result = dict(ok=True, next=size, added=True)
+        observed = staged_identity(entry)
+        if staged_identity(os.stat(leaf, dir_fd=fd, follow_symlinks=False)) != observed:
+            return conflict
+        staged_files.pop(name, None)
+        if upload['checkpoint']:
+            staged_files[name] = (upload['checkpoint'], observed)
+        return result
+
+
+def sync_copy(q):
+    """Host only, one file in flight. Terminal polls may interleave blocks."""
+    global sync_pending
+    try:
+        block = q['op'] == 'sync_block'
+        fields = {'op', 'name', 'data', 'checkpoint_id', 'sha256'}
+        if block:
+            fields.update(('size', 'offset'))
+        if set(q) - fields or '/'.join(copy_parts(q['name'])) != q['name']:
+            raise ValueError('invalid arguments')
+        checkpoint = q.get('checkpoint_id')
+        if checkpoint is not None and (not isinstance(checkpoint, str) or not 1 <= len(checkpoint) <= 128):
+            raise ValueError('invalid arguments')
+        if block:
+            name, offset, size, data = block_fields(q)
+        else:
+            name, offset = q['name'], 0
+            data = base64.b64decode(q['data'], validate=True)
+            size = len(data)
+            if size > 33554432:
+                raise ValueError('file too large')
+        end = offset + len(data)
+        if end == size and not re.fullmatch('[a-f0-9]{64}', q.get('sha256', '')):
+            raise ValueError('invalid arguments')
+        if not offset:
+            discard_sync()
+            temp = os.open(root, os.O_TMPFILE | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            sync_pending = dict(name=name, size=size, stream=os.fdopen(temp, 'wb'),
+                                hash=hashlib.sha256(), checkpoint=checkpoint)
+        upload = sync_pending
+        if (not upload or upload['name'] != name or upload['size'] != size or
+                upload['stream'].tell() != offset or
+                checkpoint and upload['checkpoint'] not in (None, checkpoint)):
+            raise ValueError('invalid arguments')
+        if checkpoint:
+            upload['checkpoint'] = checkpoint
+        upload['stream'].write(data)
+        upload['hash'].update(data)
+        if end < size:
+            return {'next':end}
+        result = publish_sync(upload, q['sha256'])
+        discard_sync()
+        return result
+    except BaseException:
+        discard_sync()
+        raise
 
 
 def check_argv(argv):
@@ -506,6 +647,7 @@ def dispatch(q):
     if op == 'probe':
         return candidate.poll(q)
     if op == 'halt':
+        discard_sync()
         if terminal:
             terminal.halt()
             terminal = None
@@ -555,6 +697,8 @@ def dispatch(q):
         return check_execpolicy(q['rules'], q['argv'])
     if op=='put_block':
         return put_block(q)
+    if op in ('sync_put', 'sync_block'):
+        return sync_copy(q)
     if op=='digest':
         try:
             return {'sha256':copy_digest(q['name'],q['size'])}
@@ -676,7 +820,7 @@ def mcp(access, event_id, channel=None, tool_socket=None):
     structured = bool(channel)
     if structured and (access != 'exec' or not channel):
         raise ValueError('invalid command mode')
-    fields={'list_files':{'path':'string'},
+    fields={'list_files':{'path':'string'}, 'view_image':{'path':'string'},
             'read_file':{'path':'string','start_line':'integer','end_line':'integer','start_column':'integer'}}
     required={'list_files':[], 'read_file':['path'], 'run':['argv' if structured else 'command']}
     if access in ('write','exec'):
@@ -691,6 +835,7 @@ def mcp(access, event_id, channel=None, tool_socket=None):
                 'No shell interpretation. ' if structured else 'Run a Linux command inside the isolated copy. ') +
                'cwd is relative to /work. Set either seconds or timeout in seconds, default 0 (no limit).',
         'read_file':'Read UTF-8 text. Optional 1-based start_line, end_line inclusive, start_column. Follow next for more.',
+        'view_image':'Preview a PNG, JPEG, WebP or GIF inside /work. Returns the first frame as an MCP image, without metadata. Use image(result.content[0]) on success.',
         'write_file':'Write UTF-8 text to a relative path in this task.',
         'edit_file':'Replace exactly one occurrence of nonempty old_text with new_text in a UTF-8 file.',
         'apply_patch':'Apply a Codex *** Begin Patch block. Use paths relative to /work.',
@@ -813,6 +958,8 @@ def mcp(access, event_id, channel=None, tool_socket=None):
                 elif f == 'read_file':
                     r, meta = read_page(a)
                     event['truncated'] = meta['truncated']
+                elif f == 'view_image':
+                    r = image_preview(a['path'])
                 elif f == 'edit_file':
                     r = edit_copy(a['path'],a['old_text'],a['new_text'])
                     changed = True
@@ -827,7 +974,7 @@ def mcp(access, event_id, channel=None, tool_socket=None):
                 record(event_id, dict(event, state='finished', result_sha256=hashlib.sha256(body.encode()).hexdigest(),
                                       duration_ms=(time.monotonic_ns() - start) // 1_000_000,
                                       truncated=event.get('truncated', False)))
-                result = {'content':[{'type':'text','text':body}]}
+                result = {'content':[r if f == 'view_image' else {'type':'text','text':body}]}
                 if meta:
                     result['_meta']=meta
                     if meta['truncated'] or len(a)>1:
@@ -853,6 +1000,9 @@ def mcp(access, event_id, channel=None, tool_socket=None):
                         'approval_pending':'Nothing ran. Wait for the previous request to be reviewed before sending another.',
                         'invalid_argv_32k':'Shorten the argument list to 32 KiB or less.',
                         'not_utf8_text':'Use a text copy or an approved local processor.',
+                        'image_decoder_unavailable':'Update the isolated base image or install its media profile (python3-pil).',
+                        'invalid_image':'Use a valid PNG, JPEG, WebP or GIF in the approved copy.',
+                        'image_too_large':'Use a preview of at most 25 megapixels and 32768 pixels per side.',
                         'invalid_arguments':'Use the argument names and types in tools/list.',
                         'journal_full_result_unknown':'Check receipts before continuing. Do not repeat this action.'}
                 result = {'isError':True,'content':[{'type':'text','text':reason+'. '+hint.get(reason,'Continue with the permitted tools. Do not retry this action unchanged.')}]}
@@ -893,6 +1043,7 @@ def main():
                 last_id,last_reply=rpc_id,reply
             print(reply,flush=True)
     finally:
+        discard_sync()
         for client in (candidate, terminal):
             if client:
                 client.close()

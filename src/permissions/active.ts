@@ -35,7 +35,7 @@ export function projectIssue(r:RecordJob){
  if(r.context?.projectProposal&&!r.job.bundle)return '请先确认 Agent 提议的工作区或绑定其他项目副本';
  if(!r.job.bundle||r.context?.workspaceVersion===undefined)return;
  const w=lookupWorkspace(r.job.bundle);
- if(!w||'revoked' in w||w.version!==r.context.workspaceVersion)return '项目授权已移除或更改，请使用最新设置重新派单';
+ if(!w||'revoked' in w||r.context.workspaceVersion<(w.continuous_from??w.version)||r.context.workspaceVersion>w.version)return '项目授权已移除或更改，请使用最新设置重新派单';
  return workspaceIssue(w,r.job,config.providers[r.provider]);
 }
 export function activeIssue(r:RecordJob){

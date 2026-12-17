@@ -29,10 +29,12 @@ function load(file:string,max:number){
  if(bytes.length!==st.size)fail('读取期间成果有变化');
  return bytes;
 }
-function folder(r:RecordJob){
- const turn=(r.reply??0)+(r.result?.partial?1:0);
+export function artifactFolder(r:RecordJob){
+ const turn=r.result?.storageTurn??((r.reply??0)+(r.result?.partial?1:0));
+ if(!Number.isSafeInteger(turn)||turn<0)fail('成果位置无效');
  return path.join(dir(r.id),...(turn?['turns',String(turn)]:[]));
 }
+const folder=artifactFolder;
 
 export function sealedArtifacts(r:RecordJob){
  if(!r.result?.manifest_sha256)fail('没有可核对的回收清单');
@@ -96,10 +98,22 @@ export function exportedArtifact(r:RecordJob,request:unknown){
 
 // Reconstruct a separate copy. Never trust the path in a worker response or apply a patch.
 export function inspect(r:RecordJob,base:Files){
+ return reconstruct(r,base,false);
+}
+// File integrity and answer acceptance are separate. Offline continuation
+// can consume the sealed files of a stopped turn without certifying its tests.
+export function interruptedExport(r:RecordJob,base:Files){
+ if(r.status!=='interrupted'||r.pid||!r.result?.manifest_sha256||!r.result?.folder)
+  fail('缺少可核对的离线成果清单');
+ const {files,unverified}=reconstruct(r,base,true);
+ if(unverified.length)fail(unverified[0]);
+ return files;
+}
+function reconstruct(r:RecordJob,base:Files,offline:boolean){
  const result=r.result, files:Files=new Map(base);
  const changes:{file:string,status:string,base:string|null,sha256:string|null,bytes:number}[]=[];
  const unverified:string[]=[];
- if(result?.partial||result?.export_error||!['completed','answered','sleeping'].includes(r.status))
+ if(result?.export_error||!offline&&(result?.partial||!['completed','answered','sleeping'].includes(r.status)))
   unverified.push('没有完整的最终答复或导出失败');
  if(result?.excluded)unverified.push('有未回收文件，未确认删除项，请核对工作副本');
  if(!result?.folder){
@@ -160,10 +174,12 @@ export function inspect(r:RecordJob,base:Files){
  return {files,changes,unverified,patch_sha256,manifest_sha256:sha256(raw)};
 }
 
-export function followupCopy(r:RecordJob){
- const {files,unverified}=inspect(r,snapshot(r));
+export function followupCopy(r:RecordJob,base=snapshot(r)){
+ const {files,unverified}=inspect(r,base);
  if(unverified.length)fail(unverified[0]);
- if(r.job.network!=='disabled'&&r.job.bundle){
+ // A registered project is bound to the reviewed encrypted snapshot.
+ // Later host edits must neither enter nor invalidate the sleeping copy.
+ if(r.job.network!=='disabled'&&r.job.bundle&&!r.context?.workspaceVersion){
   const allowed=inputs(r.job);
   if(files.size!==allowed.size||[...files].some(([f,b])=>!equalContent(allowed.get(f),b)))
    fail('联网副本已变化，需重新审核');

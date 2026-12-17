@@ -209,8 +209,10 @@ test('CLI 嵌套读文件回执按原始代码检查，脱敏提示对应源码�
   const {findings}=outboundPayload(item,false,key)
   assert.equal(findings[0].line,3)
   assert.equal(findings[0].column,3)
-  assert.match(item.input[0].output,/第 3 行第 3 列/)
-  assert.doesNotMatch(item.input[0].output,/synthetic-value|10\.0|hidden/)
+  assert.equal(findings[0].action,'已局部遮蔽')
+  const receipt=JSON.parse(item.input[0].output[0].text)
+  assert.equal(JSON.parse(receipt.content[0].text),ok+'[本机已遮蔽敏感内容]')
+  assert.doesNotMatch(JSON.stringify(item),/synthetic-value|10\.0|hidden/)
  }
 })
 
@@ -263,7 +265,11 @@ test('源码语义只豁免 Blender 矩阵、npm 包对象和无字面凭据的�
     e.kind==='凭据格式'&&e.line===5&&e.column>0&&!e.message.includes('private-data'),raw)
   const req={input:[{type:'function_call_output',call_id:'bad',output:JSON.stringify({output:code,exit_code:0})}]}
   const result=outboundPayload(req,false,key)
-  assert.equal(result.findings[0]?.action,'已省略本项',raw)
+  if(raw.includes('\n'))assert.equal(result.findings[0]?.action,'已省略本项',raw)
+  else{
+   assert.equal(result.findings[0]?.action,'已局部遮蔽',raw)
+   assert.equal(JSON.parse(req.input[0].output).output,js+'\n[本机已遮蔽敏感内容]')
+  }
   assert.doesNotMatch(JSON.stringify(req),/private-data/)
  }
 })
@@ -326,4 +332,66 @@ test('工具历史例外不适用于检索、伪装的用户输入或调用以�
  }
  assert.equal(publicSearchArguments({open:[{url:local}]}),false)
  assert.ok(outboundPayload({input:[{...call,arguments:key}]},true,key,profile).blocked)
+})
+
+test('Blender 矩阵表达式经原生命令、嵌套回执、带行号摘录与补丁往返不变',async()=>{
+ const {copyFinding,maskCopyIdentity}=await import('../src/privacy.ts')
+ const code=['ob.matrix_world@a.co','sc@Matrix.Translation','ground.matrix_world@v.co',
+  'offset=ob.matrix_world@a.co-ground.matrix_world@v.co','point=(ground.matrix_world@v.co).x',
+  'mat=sc@Matrix.Translation((1,2,3))'].join('\n')
+ const lines=code.split('\n').map((x,i)=>['   1\t','2 | ','scene.py:3:',' 4  ','5: ','6: '][i]+x).join('\n')
+ const patch='*** Begin Patch\n*** Update File: scene.py\n@@\n-ob.matrix_world@a.co\n+'+code.replaceAll('\n','\n+')+'\n*** End Patch'
+ const script="python3 -c 'x = ob.matrix_world@a.co'\npython3 - <<'PY'\n"+code+'\nPY'
+ const shell={cmd:'exec "$RELAY_TASK_SHELL" -c '+"'"+script.replaceAll("'","'\\''")+"'",workdir:'.'}
+ const command='text(await tools.exec_command('+JSON.stringify(shell)+'))'
+ const edit='text(await tools.mcp__box__apply_patch('+JSON.stringify({patch})+'))'
+ const embedded=JSON.stringify({output:lines,metadata:{duration_seconds:0.01,exit_code:0}},null,2)
+ const result=JSON.stringify({chunk_id:'abcd',session_id:32,wall_time_seconds:0.1,original_token_count:120,output:lines})
+ const cli='Script completed\nWall time: 0.1 seconds\nOutput:\n'+result
+ for(const text of [code,lines,patch,script]){
+  assert.equal(copyFinding(text),undefined,text)
+  assert.equal(maskCopyIdentity(text),text)
+ }
+ assert.equal(copyFinding(code,false,'scene.py'),undefined)
+ const req={input:[
+  {type:'function_call',name:'exec_command',arguments:JSON.stringify(shell,null,2),call_id:'run'},
+  {type:'custom_tool_call',namespace:'functions',name:'exec',input:command+';\n'+edit,call_id:'batch'},
+  {type:'custom_tool_call',name:'apply_patch',input:patch,call_id:'edit'},
+  ...[code,lines,patch,command,edit,embedded,result,cli,
+   [{type:'input_text',text:cli}],JSON.stringify({content:[{type:'text',text:JSON.stringify(result)}]})]
+   .map((output,i)=>({type:'custom_tool_call_output',call_id:'receipt-'+i,output}))
+ ]}
+ const before=structuredClone(req)
+ assert.deepEqual(outboundPayload(req,false,key,profile),{blocked:false,findings:[]})
+ assert.deepEqual(req,before)
+})
+test('混合回执在解码后只遮蔽敏感内容，保留矩阵、退出码与进程编号',()=>{
+ const code='   22 | ground.matrix_world@v.co\n23: mat = sc@Matrix.Translation((1,2,3))'
+ const mixed=code+'\ncontact="person@example.org"\npassword = "synthetic-value"\n'+key+'\n'+profile+'\\private\n验证完成'
+ const envelope=text=>JSON.stringify({session_id:27,exit_code:0,output:text,stderr:'fixture'})
+ const req={input:[{type:'custom_tool_call_output',call_id:'mixed',output:[
+  {type:'input_text',text:envelope(mixed)},{type:'input_text',text:envelope(code)}]}]}
+ const cleaned=outboundPayload(req,false,key,profile)
+ assert.equal(cleaned.blocked,false)
+ assert.equal(cleaned.findings[0].action,'已局部遮蔽')
+ const [receipt]=req.input
+ assert.equal(receipt.call_id,'mixed')
+ assert.equal(receipt.output[1].text,envelope(code))
+ const parsed=JSON.parse(receipt.output[0].text)
+ assert.equal(parsed.session_id,27)
+ assert.equal(parsed.exit_code,0)
+ assert.ok(parsed.output.startsWith(code+'\ncontact="[email]"'))
+ assert.ok(parsed.output.endsWith('验证完成'))
+ for(const raw of ['person@example.org','synthetic-value',key,'FixtureOnly'])assert.ok(!JSON.stringify(req).includes(raw))
+ assert.deepEqual(outboundPayload(req,false,key,profile),{blocked:false,findings:[]})
+ for(const value of ['john+ob.matrix_world@a.co','ground.matrix_world@v.co-mail.com','ob.matrix_world@a.com',
+  'contact = ob.matrix_world@a.co','address="ob.matrix_world@a.co"','# ground.matrix_world@v.co']){
+  assert.equal(scan(tool(value),false).blocked,true,value)
+ }
+ for(const value of ['password = """\nprivate-data\n"""','password = foo\n  ?? "private-data"',
+   '-----BEGIN PRIVATE KEY-----\nprivate-data\n-----END PRIVATE KEY-----']){
+  const req={input:[{type:'function_call_output',call_id:'multi',output:code+'\n'+value+'\nend'}]}
+  assert.equal(outboundPayload(req,false,key).blocked,false)
+  assert.doesNotMatch(JSON.stringify(req),/private-data/)
+ }
 })

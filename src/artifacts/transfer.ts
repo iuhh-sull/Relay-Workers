@@ -44,7 +44,8 @@ export function transferFiles(r:RecordJob,names:string[]=[]){
  // sealed partial export belongs to the interrupted turn.
  const result=r.pid&&!r.result?.partial?undefined:r.result;
  if(result?.excluded)entries.clear();
- const turn=(r.reply??0)+(result?.partial?1:0);
+ const turn=result?.storageTurn??((r.reply??0)+(result?.partial?1:0));
+ if(!Number.isSafeInteger(turn)||turn<0)fail('成果位置无效');
  const root=path.join(dataRoot,'jobs',r.id,...(turn?['turns',String(turn)]:[]));
  if(result?.manifest_sha256){
   const raw=load(path.join(root,'manifest.json'),1024*1024);

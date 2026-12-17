@@ -1,7 +1,9 @@
+import {scopeSelection} from './scope-files.js'
 import {action,post,type Detail} from './protocol.js'
 import {e,pre} from './view.js'
 import {localize,t} from './i18n.js'
 import {fileProgress} from './file-progress.js'
+import {copyPresetMarkup,selectFullCopy,showCopyPreset} from './copy-permissions.js'
 
 type Dialog=(title:string,html:string,caption?:string,submit?:(fields:Record<string,string>)=>Promise<void>)=>void
 import {copyQueue,chosenCopies} from './copy-queue.js'
@@ -16,6 +18,7 @@ const modes=[
 ]
 export function scopeFields(demo=false,sample=false){
  return `<section class="scopeBox">
+    ${demo?'':copyPresetMarkup('taskFull')}
     <label>${demo?'演练范围':'本次权限'}<select name="access">${modes.map(([value,name])=>
       `<option value="${value}" ${demo&&value==='research'?'hidden disabled':''} ${sample&&value==='exec'?'selected':''}>${demo&&value==='exec'?'统计结果与 summary.md':name}</option>`).join('')}</select></label>
     <p id="scopeHint" role="status"></p>
@@ -111,7 +114,22 @@ export function wireScope(form:HTMLFormElement,demo=false){
  const access=get('access'),role=get('role')
  const commands=form.querySelector<HTMLElement>('#commandScope')
  const confirm=form.querySelector<HTMLInputElement>('[name=command_review]')
+ const full=form.querySelector<HTMLButtonElement>('#taskFull')
+ const search=form.querySelector<HTMLInputElement>('[name=public_search]')
+ const preset=()=>{
+  if(full&&search)showCopyPreset(full,access.value==='exec'&&!confirm?.checked&&search.checked,
+    !search.disabled&&[...access.options].some(o=>o.value==='exec'&&!o.disabled))
+ }
+ if(full)full.onclick=()=>{selectFullCopy(form)}
+ if(search)search.onchange=preset
+ const scheduled=form.querySelector<HTMLInputElement>('[name=scheduled]')
+ const inline=form.querySelector<HTMLInputElement>('[name=inline_preview]')
+ if(scheduled&&inline)scheduled.onchange=()=>{
+  inline.disabled=scheduled.checked
+  if(scheduled.checked)inline.checked=false
+ }
  const ruleFields=()=>{
+  preset()
   if(!commands||!confirm)return
   commands.hidden=access.value!=='exec'
   confirm.disabled=commands.hidden
@@ -159,6 +177,7 @@ export async function editTaskScope(d:Detail,dialog:Dialog,refresh:()=>void,inde
   })
   return
  }
+ const selection=scopeSelection(d)
  const current=d.level||'text'
  const hasSearch=d.network==='public-search'
  dialog('缩小本次权限',`<p>移除的权限和副本无法在此任务重新加入。缩小范围后需要再次核对。</p>
@@ -167,14 +186,16 @@ export async function editTaskScope(d:Detail,dialog:Dialog,refresh:()=>void,inde
   ${hasSearch?'<label class="ack"><input type="checkbox" name="search" value="yes" checked>允许公开检索</label>':''}
   ${d.task_scope?.fallback?'<label class="ack"><input type="checkbox" name="backup" value="yes" checked>保留'+(d.auto_destinations?.length?'本人选择的自动切站范围':'本人另行确认的接力选项')+'</label>':''}
   ${d.instruction_issue?'<p class="alert">已取消勾选项目说明文件。保存前请核对保留的材料。</p>':''}
-  <div id="keptFiles">${items.map((f,i)=>`<label class="ack"><input type="checkbox" name="keep${i}" value="yes" ${d.instruction_issue&&d.instruction_files?.includes(f.file)?'':'checked'}>${e(f.file)} · ${f.bytes} 字节${d.instruction_files?.includes(f.file)?' · 项目说明':''}</label>`).join('')}</div>`,
+  <div id="keptFiles">${selection.html}</div>`,
   '保存并重新核对',async v=>{
    const result=await action('local_task_scope',{...scope,op:'narrow',operation_id:crypto.randomUUID(),
     level:v.level,search:v.search==='yes',keep_backup:v.backup==='yes',
-    files:v.level==='text'?[]:items.flatMap((f,i)=>v['keep'+i]==='yes'?[items.length>500?i:f.file]:[])})
+    files:v.level==='text'?[]:selection.selected()})
    if(result.job_id!==d.job_id||result.revision!==d.revision+1)throw Error('未收到匹配的授权回执')
    refresh()
   })
  const select=document.querySelector<HTMLSelectElement>('#fields [name=level]')!
- select.onchange=()=>{document.getElementById('keptFiles')!.hidden=select.value==='text'}
+ const kept=document.getElementById('keptFiles')!
+ selection.mount(kept)
+ select.onchange=()=>{kept.hidden=select.value==='text'}
 }

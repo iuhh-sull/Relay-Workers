@@ -165,7 +165,9 @@ def arguments(q, port, event_id, command_socket=None, tool_socket=None):
         settings['mcp_servers.box.tool_timeout_sec']=86400
         settings['mcp_servers.box.required']=True
         # Only methods granted by the explicit, per-task confirmation.
-        allowed=['list_files','read_file']
+        # The raw CLI path opener cannot enforce the copy's no-link policy.
+        # Expose the same operation via the per-call read gate instead.
+        allowed=['list_files','read_file','view_image']
         if q['access'] in ('write','exec'):allowed.extend(['write_file','edit_file','apply_patch'])
         if q['access']=='exec':allowed.append('run')
         for tool in allowed:settings['mcp_servers.box.tools.'+tool+'.approval_mode']='approve'

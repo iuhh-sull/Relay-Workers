@@ -1,5 +1,6 @@
 import {parse,type Node,type CallExpression,type Expression,type Statement,type ModuleDeclaration} from 'acorn';
 import {CapabilityDenied} from './denial.js';
+import {boxNames} from './toolset.js';
 
 function invalid():never{throw new CapabilityDenied('format')}
 
@@ -27,6 +28,18 @@ export function waitArguments(args:any){
 
 type Call={name:string,args:Record<string,unknown>};
 const result=Symbol('tool result');
+const imageResult=Symbol('image result');
+const picture=(name:string)=>name==='view_image'||name==='mcp__box__view_image';
+function member(n:Node,key:string):n is Extract<Expression,{type:'MemberExpression'}>&{computed:false}{
+ const value=n as Expression;
+ return value.type==='MemberExpression'&&!value.optional&&!value.computed&&value.property.type==='Identifier'&&value.property.name===key;
+}
+function pictureSource(value:Expression){
+ if(member(value,'image_url'))return value.object;
+ if(value.type==='MemberExpression'&&value.computed&&!value.optional&&value.property.type==='Literal'&&
+   value.property.value===0&&member(value.object,'content'))return value.object.object;
+ return value
+}
 type Scope=Map<string,unknown>;
 const primitive=(v:unknown)=>v===null||['string','number','boolean'].includes(typeof v);
 
@@ -48,7 +61,7 @@ class Plan{
   switch(n.type){
    case 'Identifier':{
     const value=scope.get(n.name);
-    if(value===undefined||value===result)invalid();
+    if(value===undefined||value===result||value===imageResult)invalid();
     this.charge(JSON.stringify(value).length);
     return value
    }
@@ -95,41 +108,47 @@ class Plan{
   }
   invalid()
  }
- private add(n:Expression,scope:Scope,readOnly=false){
+ private add(n:Expression,scope:Scope,grouped=false){
   if(n.type!=='CallExpression'||n.optional||this.calls.length>=500)invalid();
   const {callee,arguments:args}=n;
   if(callee.type!=='MemberExpression'||callee.optional||callee.computed||
      callee.object.type!=='Identifier'||callee.object.name!=='tools'||callee.property.type!=='Identifier'||args.length!==1)invalid();
   const name=callee.property.name;
-  if(!name.startsWith('mcp__box__')&&!['web__run','exec_command','write_stdin','apply_patch'].includes(name))throw new CapabilityDenied('unavailable','identity','mapping',name);
-  if(readOnly&&name!=='mcp__box__list_files'&&name!=='mcp__box__read_file')invalid();
+  if(!name.startsWith('mcp__box__')&&!picture(name)&&!['web__run','exec_command','write_stdin','apply_patch'].includes(name))throw new CapabilityDenied('unavailable','identity','mapping',name);
+  if(grouped&&!picture(name)&&!['exec_command','mcp__box__list_files','mcp__box__read_file'].includes(name))invalid();
   const value=this.data(args[0],scope);
   const arg=name==='apply_patch'&&typeof value==='string'?{patch:value}:value;
   if(!arg||typeof arg!=='object'||Array.isArray(arg))invalid();
   this.charge(JSON.stringify(arg).length);
   this.calls.push({name,args:arg as Record<string,unknown>})
  }
- private tool(n:Expression,scope:Scope){
+ private tool(n:Expression,scope:Scope,destructured?:number){
   if(n.type!=='AwaitExpression')invalid();
   const call=n.argument;
-  // Normalize a literal group of reads to the same ordered receipts as
-  // sequential reads. Never reinterpret a parallel group of writes or runs.
+  // The execution bridge handles one permit at a time. Expand only direct
+  // calls with static arguments. The adapter rechecks every member before
+  // emitting the first call and preserves submission order.
   if(call.type==='CallExpression'&&!call.optional&&call.callee.type==='MemberExpression'&&
      !call.callee.computed&&!call.callee.optional&&call.callee.object.type==='Identifier'&&
      call.callee.object.name==='Promise'&&call.callee.property.type==='Identifier'&&call.callee.property.name==='all'){
    const arg=call.arguments[0];
    if(call.arguments.length!==1||arg.type!=='ArrayExpression'||!arg.elements.length)invalid();
+   if(destructured!==undefined&&destructured!==arg.elements.length)invalid();
    for(const read of arg.elements){
     if(!read||read.type!=='CallExpression')invalid();
     this.add(read,scope,true);
    }
-  }else this.add(call,scope);
+  }else{
+   if(destructured!==undefined)invalid();
+   this.add(call,scope);
+   if(picture(this.calls.at(-1)!.name))return imageResult;
+  }
   return result
  }
  private binding(node:Node,scope:Scope){
   if(node.type!=='Identifier')invalid();
   const {name}=node as Extract<Expression,{type:'Identifier'}>;
-  if(['tools','text','Promise'].includes(name)||scope.has(name))invalid();
+  if(['tools','text','image','Promise','ALL_TOOLS'].includes(name)||scope.has(name))invalid();
   return name
  }
  statement(s:Statement|ModuleDeclaration,scope:Scope,inLoop=false):void{
@@ -138,6 +157,11 @@ class Plan{
   if(s.type==='VariableDeclaration'&&s.kind==='const'){
    for(const {id,init} of s.declarations){
     if(!init)invalid();
+    if(id.type==='ArrayPattern'){
+     this.tool(init,scope,id.elements.length);
+     for(const child of id.elements)scope.set(this.binding(child??invalid(),scope),result);
+     continue;
+    }
     const name=this.binding(id,scope);
     scope.set(name,init.type==='AwaitExpression'?this.tool(init,scope):this.data(init,scope));
    }
@@ -159,9 +183,27 @@ class Plan{
   }
   if(s.type!=='ExpressionStatement')invalid();
   const expr=s.expression;
+  // Only the image receipt emitted by the adapter may choose between a
+  // textual MCP failure and an image. Neither branch can call another tool.
+  if(expr.type==='ConditionalExpression'){
+   const {test,consequent,alternate}=expr;
+   if(!member(test,'isError')||test.object.type!=='Identifier'||scope.get(test.object.name)!==imageResult||
+      !print(consequent)||consequent.arguments[0].type!=='Identifier'||consequent.arguments[0].name!==test.object.name||
+      !print(alternate,'image')||alternate.arguments[0].type==='SpreadElement')invalid();
+   const source=pictureSource(alternate.arguments[0]);
+   if(source.type!=='Identifier'||source.name!==test.object.name)invalid();
+   return;
+  }
+  if(expr.type==='CallExpression'&&expr.callee.type==='Identifier'&&expr.callee.name==='image'){
+   if(!print(expr,'image')||expr.arguments[0].type==='SpreadElement')invalid();
+   const source=pictureSource(expr.arguments[0]);
+   if(source.type==='Identifier'&&scope.get(source.name)===imageResult)return;
+   if(source.type==='AwaitExpression'&&this.tool(source,scope)===imageResult)return;
+   invalid();
+  }
   if(print(expr)){
    const arg=expr.arguments[0];
-   if(arg.type==='Identifier'&&scope.get(arg.name)===result)return;
+   if(arg.type==='Identifier'&&(scope.get(arg.name)===result||scope.get(arg.name)===imageResult))return;
    // A common Codex idiom prints just the output field. Keep the complete
    // receipt (including session_id) when emitting the checked call.
    if(arg.type==='MemberExpression'&&!arg.computed&&!arg.optional&&arg.property.type==='Identifier'&&
@@ -174,12 +216,53 @@ class Plan{
   }else this.tool(expr,scope);
  }
 }
-function print(n:Expression):n is CallExpression{
- return n.type==='CallExpression'&&!n.optional&&n.callee.type==='Identifier'&&n.callee.name==='text'&&n.arguments.length===1
+function print(n:Expression,name='text'):n is CallExpression{
+ return n.type==='CallExpression'&&!n.optional&&n.callee.type==='Identifier'&&n.callee.name===name&&n.arguments.length===1
+}
+
+// Never forward ALL_TOOLS or a model-supplied callback to the CLI. A simple
+// name filter is resolved here. Other filters get the scoped directory plus
+// an explicit note, never the host's full set of tools.
+const catalogNames=new Set([...boxNames.map(name=>'mcp__box__'+name),'apply_patch','view_image','exec_command','write_stdin','web__run']);
+function catalogScript(names:string[],ignored:boolean){
+ return 'text('+JSON.stringify({tools:names.map(name=>({name})),...(ignored?{
+  notice:'未运行自定义筛选，已列出本次授权的工具。可用 text(ALL_TOOLS.filter(t=>t.name.includes("read")))'
+ }:{})})+')';
+}
+// The second, independent output check accepts only the regenerated literal
+// envelope. A submitted literal never selects a tool or receives a permit.
+function staticCatalog(input:string){
+ if(!input.startsWith('text({"tools":[')||input.length>2048)return false;
+ const data=JSON.parse(input.slice(5,-1));
+ const names=data.tools.map((entry:{name:string})=>entry.name);
+ return names.length<=catalogNames.size&&names.every((name:string)=>catalogNames.has(name))&&
+  input===catalogScript(names,!!data.notice);
+}
+export function discoverCodeTools(input:unknown,names:()=>string[]){
+ if(typeof input!=='string'||!input.includes('ALL_TOOLS'))return;
+ try{
+  const {body}=parse(input,{ecmaVersion:2022,sourceType:'module'});
+  if(body.length!==1||body[0].type!=='ExpressionStatement'||!print(body[0].expression))return;
+  const arg=body[0].expression.arguments[0];
+  if(arg.type==='Identifier'&&arg.name==='ALL_TOOLS')return catalogScript(names(),false);
+  if(arg.type!=='CallExpression'||arg.optional||!member(arg.callee,'filter')||
+     arg.callee.object.type!=='Identifier'||arg.callee.object.name!=='ALL_TOOLS'||arg.arguments.length!==1)return;
+  const fn=arg.arguments[0];
+  if(fn.type!=='ArrowFunctionExpression'||fn.async||fn.params.length!==1||fn.params[0].type!=='Identifier')invalid();
+  const expr=fn.body;
+  if(expr.type==='CallExpression'&&!expr.optional&&member(expr.callee,'includes')&&
+     member(expr.callee.object,'name')&&expr.callee.object.object.type==='Identifier'&&
+     expr.callee.object.object.name===fn.params[0].name&&expr.arguments.length===1&&expr.arguments[0].type==='Literal'){
+   const part=expr.arguments[0].value;
+   if(typeof part==='string')return catalogScript(names().filter(name=>name.includes(part)),false);
+  }
+  return catalogScript(names(),true);
+ }catch{invalid()}
 }
 export function codeModeCalls(input:unknown){
  if(typeof input!=='string'||!input.trim())invalid();
  try{
+  if(staticCatalog(input))return [];
   const program=parse(input,{ecmaVersion:2022,sourceType:'module'});
   const plan=new Plan(),scope:Scope=new Map();
   for(const s of program.body)plan.statement(s,scope);

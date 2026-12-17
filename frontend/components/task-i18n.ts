@@ -3,6 +3,7 @@
 export const taskWords:Record<string,string>={
  'Codex 原生命令已开启':'Native Codex commands enabled',
  'Codex 补丁引擎':'Codex patch engine',
+ '副本看图随读文件权限开启，图片预览会发给当前模型。':'Read access includes image previews. The current model receives the preview.',
  '当前终端使用兼容命令。重载此任务可启用新版原生命令。':'This terminal uses the compatibility runner. Reload this task to enable native commands in the new version.',
  '本单设为逐条确认。请用 tools.mcp__box__run({argv:[程序名, ...参数]})，或在本次工具中允许命令并重载。':'This task requires command approval. Use tools.mcp__box__run({argv:[program, ...args]}) or allow commands in Task tools and reload.',
  '本任务未开放执行命令。请在副本内执行模式下使用。':'Commands are off for this task. Select Run in copy to enable commands.',

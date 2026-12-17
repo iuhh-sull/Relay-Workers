@@ -1,3 +1,5 @@
+import {workspaceSyncInfo,syncWorkspace} from '../runtime/workspace-sync.js';
+import {reopenInfo,localReopen} from './reopen.js';
 import {localWorkspace} from './workspaces.js';
 import {pendingProposal} from './project-intent.js';
 import {allWorkspaces,publicWorkspace} from '../permissions/workspaces.js';
@@ -10,7 +12,7 @@ import {registryHash} from '../config/registered.js';
 import {health} from '../gateway.js';
 import {z as validator} from 'zod';
 import {taskTools} from './tools.js';
-import {inventory,toolPolicy} from '../permissions/live-tools.js';
+import {toolPolicy} from '../permissions/live-tools.js';
 import {scopedJob} from '../permissions/toolset.js';
 import {dependencySummary} from '../orchestration/dependencies.js';
 import {readBudgetAt} from '../config/budget.js';
@@ -24,9 +26,10 @@ import {localAcceptance} from './acceptance.js';
 import {localCompare} from './compare.js';
 import {localPeerReview,localNextStage,peerLinks} from './peer-review.js';
 import {decisionFor,checkFor} from '../artifacts/outcome.js';
-import {sealedArtifacts} from '../artifacts/review.js';
+import {artifactFolder,sealedArtifacts} from '../artifacts/review.js';
 import {localAssistantCeiling} from './ceiling.js';
 import {submissionReceipt} from './submissions.js';
+import {recoverySource} from './recovery-source.js';
 import {previewRebuild,rebuildBlock,rebuildReceipt} from './rebuild.js';
 import {recoveryFiles,recoveryFilesInfo} from './recovery-files.js';
 import {localSites} from './sites.js';
@@ -55,7 +58,7 @@ import {store} from '../storage/database.js';
 import {acceptSteer} from '../sessions/steer.js';
 import {messageReceipt} from '../sessions/queue.js';
 import {reviewCommand} from './command-review.js';
-import {commandDigest,choice} from '../runtime/command-review.js';
+import {commandReview,liveKey} from './live-detail.js';
 import {effectiveContinuity} from '../config/runtime.js';
 import {rehearsal} from '../core/variant.js';
 import {cliEffortNotice} from '../providers/effort.js';
@@ -80,8 +83,7 @@ export function listJobs(offset=0,limit=60,view:unknown='main',after?:number){
 
 function verifiedPatch(r:RecordJob){
  if(!r.result?.patch_sha256)return;
- const n=(r.reply??0)+(r.result.partial?1:0);
- const file=path.join(dir(r.id),...(n?['turns',String(n)]:[]),'changes.patch');
+ const file=path.join(artifactFolder(r),'changes.patch');
  try{
   const st=fs.lstatSync(file);
   if(!st.isFile()||st.nlink!==1||st.size>1600000||fs.realpathSync.native(file)!==path.resolve(file))return;
@@ -90,8 +92,9 @@ function verifiedPatch(r:RecordJob){
  }catch{return}
 }
 
-export function describe(id:string,live:boolean){
- const r=read(id),runtime=runtimeCapabilities(id);
+export function describe(id:string,live:boolean,r=read(id)){
+ const runtime=runtimeCapabilities(id);
+ const recovery=!live&&recoverySource(r);
  const effective=!rehearsal&&r.backend==='codex'?scopedJob(r.job,toolPolicy(r).choice):r.job;
  const staged=['awaiting_confirmation','queued'].includes(r.status)?snapshot(r,{lazy:true}):undefined;
  const notesIssue=instructionIssue(r);
@@ -100,18 +103,13 @@ export function describe(id:string,live:boolean){
   try{files=sealedArtifacts(r)}
   catch{files=undefined;export_error='无法核对完整成果清单，请检查本地存储'}
  }
- return {...status(r),...recordState(store(),id),demo:rehearsal,command:undefined,assistant_id:r.assistant_id,task:r.job.task,role:r.job.role,tools:effective.tools,network:effective.network,
-  process_settings:processSummary(r),copy_report:r.context?.copyReport,
+ return {...status(r),...recordState(store(),id),live_key:liveKey(r,live),demo:rehearsal,command:undefined,assistant_id:r.assistant_id,task:r.job.task,role:r.job.role,tools:effective.tools,network:effective.network,
+  ...(live?{can_reopen:false}:reopenInfo(r)),workspace_sync:workspaceSyncInfo(r),process_settings:processSummary(r),copy_report:r.context?.copyReport,
   project:projectOf(r),bundle:r.job.bundle,project_proposal:pendingProposal(r),can_bind:!rehearsal&&!live&&canBindDraft(r)&&staged?.size===0,dependencies:dependencySummary(r),instruction_files:r.context?.extensions?.resources,instruction_issue:notesIssue,
-  scope_conflict:staged||r.pid||r.context?.restorable||r.context?.workPoint?siteIssue(r)??projectIssue(r)??scopeConflict(r.job,r.provider)??notesIssue:undefined,
+  scope_conflict:staged||r.pid||r.context?.restorable||recovery?siteIssue(r)??projectIssue(r)??scopeConflict(r.job,r.provider)??notesIssue:undefined,
   recovery_files:!live?recoveryFilesInfo(r):undefined,
-  rebuild:!live&&!r.pid&&r.status==='interrupted'&&r.context?.workPoint&&!r.from&&!r.handoff&&!r.limit&&
-    !r.context?.terminal?.uncertain&&!r.context?.terminal?.pending?.length?
-    {at:r.context.workPoint.at,changed:r.context.workPoint.changed,blocked:rebuildBlock(r)}:undefined,
-  command_review:(inventory(r)?.structured??effective.command_review)?{rules_digest:r.context?.commandRules?commandDigest(r.context.commandRules):undefined,
-   rules:staged?r.context?.commandRules:undefined,
-   pending:r.pid&&r.status==='running'&&r.context?.approval?.kind==='command'&&r.context.approval.decision==='prompt'&&
-    !choice(id,r.context.approval)?r.context.approval:undefined}:undefined,
+  rebuild:recovery?{...recovery,blocked:rebuildBlock(r)}:undefined,
+  command_review:commandReview(r,effective.command_review,!!staged),
   sandbox:!rehearsal&&staged?sandboxSettings():undefined,
   inputs:staged?inputManifest(staged):undefined,revision:r.revision,scope:r.job.classification,level:access(effective),live,restorable:!!r.context?.restorable&&!r.pid,queue:messages(id),paused:paused(id),capabilities:capabilities(r),turnId:runtime.turnId,
   window:windowCount(r),threshold:threshold(r),reminder:r.context?.reminder,
@@ -133,6 +131,8 @@ export async function deskAction(q:any){
   if(q.expected_hash!==registryHash()||!Object.hasOwn(config.providers,q.provider))fail('站点已变化，请重新核对');
   return health(q.provider,AbortSignal.timeout(15000));
  }
+ if(name==='local_reopen')return localReopen(args);
+ if(name==='local_workspace_sync')return syncWorkspace(args);
  if(name==='local_workspace')return localWorkspace(args);
  if(name==='local_instruction_profile')return localInstructionProfile(args);
  if(name==='local_process_settings')return localProcessSettings(args);

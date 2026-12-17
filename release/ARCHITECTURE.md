@@ -29,13 +29,19 @@
 | `worker_spawn` | `op` 取 project、spawn、batch 或 enqueue |
 | `worker_wait` | 传 job_id 或 job_ids，可传 after_event，等待超时保留任务 |
 | `worker_inspect` | `view` 取 status、events、result、usage、diagnostics、review 或 verify |
-| `worker_message` | `op` 取 send、list、jobs、edit、remove、reorder 或 clear |
-| `worker_control` | `op` 取 status、pause、resume、retry、cancel、close、compact、checkpoint、recover 或 handoff |
+| `worker_message` | `op` 取 send、receipt、list、jobs、edit、remove、reorder 或 clear |
+| `worker_control` | `op` 取 status、sync、pause、resume、retry、cancel、close、compact、checkpoint、recover 或 handoff |
 | `worker_panel` | 获取本机工作台链接，按需传 job_id |
 | `worker_admin` | `area` 取 create、config、permissions、extensions 或 components，子操作放在 params |
 | `worker_memory` | 按 op 和准确作用域查询、添加或维护记忆 |
 
 新建操作使用唯一 `operation_id` 和 `expected_version=0`，更新时填写对应任务或配置版本。收到冲突回执先核对当前事件，避免重复提交。支持进度通知的客户端可传 `_meta.progressToken`。
+
+## 让主端在原任务继续
+
+1. 对已授权整份目录且允许自动开始的项目，`worker_control(op="status",job_id=...)` 显示 `workspace_sync.available`。有新文件时用 `op="sync"`，附原任务编号、刚取得的 `expected_version` 和新 `operation_id`。无需再次提供目录。轮询 status 核对同一 operation 已 done，检查新增、跳过、提醒和冲突数量。
+2. `worker_message` 传 `delivery="auto"`、原 `job_id`、普通文本 `message`、最新 `expected_version` 和新的 `operation_id`。正在执行时优先插话，也可从已保存的副本唤醒同一任务。单独排队用 `delivery="draft"`。保持兼容时省略 delivery，已完成任务可能另开续作。
+3. 用 `worker_message(op="receipt",job_id=...,operation_id=...)` 查看投递状态，完整模式对应 `worker_queue` 的 receipt。录入队列与客户端接收有时间差。只认 accepted，不能根据文本相同推断已送达。原终端已换、用户接管、已编辑消息或授权改变时不抢占终端，保留未送达的草稿。
 
 ## 用主端 Agent 派发项目任务
 

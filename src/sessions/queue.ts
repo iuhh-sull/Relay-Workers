@@ -53,12 +53,12 @@ export function enqueue(id:string,message:string,operationId?:string,expectedEve
  return typeof binding==='string'?binding:binding.message_id;
 }
 
-export type DraftRequest={text:string,messageId?:string,operation_id:string,expected_version?:number};
-const draftPayload=(q:DraftRequest)=>['draft',q.messageId??null,q.text];
+export type DraftRequest={text:string,messageId?:string,operation_id:string,expected_version?:number,after_reply?:boolean,steer_now?:boolean};
+const draftPayload=(q:DraftRequest)=>[q.steer_now===true?'draft.steer':q.after_reply===true?'draft.after_reply':'draft',q.messageId??null,q.text];
 
 // Reserve the operation before handing input to the terminal or waking a job.
 // When recovering from a lost response, a repeated request only reads its receipt.
-export function prepareDraft(id:string,q:DraftRequest){
+export function prepareDraft(id:string,q:DraftRequest,onPrepared?:(s:Store,r:ReturnType<typeof current>,entry:Binding&{delivery_id:string})=>void){
  valid(q.text);
  if(typeof q.operation_id!=='string'||!q.operation_id.trim()||q.operation_id.length>128)fail('操作编号无效');
  if(q.messageId!==undefined&&(typeof q.messageId!=='string'||!UUID.test(q.messageId)))fail('消息编号无效');
@@ -74,7 +74,9 @@ export function prepareDraft(id:string,q:DraftRequest){
   unlocked(s,id);
   fresh=true;
   const entry=q.messageId?{message_id:q.messageId,version:task.seq}:insert(s,id,q.text,task);
-  return {...entry,kind:'message.draft',delivery_id:randomUUID()};
+  const draft={...entry,kind:'message.draft' as const,delivery_id:randomUUID()};
+  onPrepared?.(s,r,draft);
+  return draft;
  }));
  return {...binding,fresh};
 }
@@ -162,7 +164,7 @@ export function reorderMessages(id:string,ids:string[],expectedEvent?:number,ope
 
 // Claim before crossing the runtime boundary. The queue head stays visible and immutable
 // until a receipt proves acceptance or non-delivery. A timeout is never a negative receipt.
-export function claimMessage(id:string,generation:number,expectedEvent?:number,reservedDelivery?:string){
+export function claimMessage(id:string,generation:number,expectedEvent?:number,reservedDelivery?:string,steerLive=false){
  return mutate(id,s=>{
   const task=head(s,id,expectedEvent);
   const message=s.db.prepare('SELECT id,body FROM messages WHERE job=? ORDER BY position LIMIT 1').get(id);
@@ -170,8 +172,12 @@ export function claimMessage(id:string,generation:number,expectedEvent?:number,r
   const r=current(s,id),terminal=r.context?.terminal;
   requireActive(r);
   if(generation!==(r.generation??0))fail('消息投递世代过期');
-  if(['running','uncertain'].includes(r.context?.compact?.state)||(!['answered','running'].includes(task.phase)&&!(task.phase==='interrupted'&&r.context?.awaitingInput))||r.retry||r.result?.partial||terminal?.uncertain||
-    terminal?.pending?.length||terminal?.retryable||cancelled(id)||
+  // Only the active PTY owner may send user text alongside a running
+  // tool. This does not settle the tool or grant permission to retry it.
+  const live=steerLive&&task.phase==='running'&&r.pid===process.pid&&r.context?.toolRuntime?.terminal==='desk'&&
+   !terminal?.halted&&!terminal?.controlled&&!terminal?.switching&&!r.context?.approval;
+  if(['running','uncertain'].includes(r.context?.compact?.state)||(!['answered','running'].includes(task.phase)&&!(task.phase==='interrupted'&&r.context?.awaitingInput))||r.retry||r.result?.partial||
+    (!live&&(terminal?.uncertain||terminal?.pending?.length))||terminal?.retryable||cancelled(id)||
     ['pause','finish'].some(name=>fs.existsSync(path.join(dir(id),name))))fail('当前任务不可投递消息');
   if(reservedDelivery!==undefined&&!UUID.test(reservedDelivery))fail('投递编号无效');
   const delivery_id=reservedDelivery??randomUUID(),mid=String(message.id);

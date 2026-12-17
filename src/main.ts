@@ -1,3 +1,8 @@
+import {isMainThread} from 'node:worker_threads';
+import {attachTerminal} from './terminal/attach.js';
+import {deskIO,enableDeskIO,hasDeskIO} from './runtime/desk-io.js';
+import {serveDeskIO} from './application/desk-worker.js';
+import {store as deskStore} from './storage/database.js';
 import {projectRequest,projectIntent,stageProposal} from './application/project-intent.js';
 import {migrationActive} from './application/storage.js';
 import {followMagpie} from './application/magpie-start.js';
@@ -24,7 +29,7 @@ import {inspectBox} from './box.js';
 import {capacity,create,read,status,persist,openTerminal,listRecords,enqueue,UUID} from './state.js';
 import {attend} from './attend.js';
 import {component,componentArgs,buildInfo} from './components.js';
-import {panel,stopPanel,serveDesk} from './panel.js';
+import {followProject,panel,stopPanel,serveDesk} from './panel.js';
 
 import {legacyArchive} from './compatibility/index.js';
 import {legacyCall,legacyWrites,optionalVersion,recordedCall} from './interfaces/legacy.js';
@@ -38,7 +43,7 @@ import {requestAutoStart,pendingAutoStart} from './permissions/auto-start.js';
 import {followupCopy} from './artifacts/review.js';
 export {runtimeHostV1} from './runtime/host.js';
 
-const server=new Server({name:'relay-workers',version:'2.1.3'},{capabilities:{tools:{}}});
+const server=new Server({name:'relay-workers',version:'2.2.0'},{capabilities:{tools:{}}});
 const full=process.env.RELAY_MCP_PROFILE==='full';
 const jobId=z.string().regex(UUID);
 function plan(j:Job):{j:Job,id:string,files:ReturnType<typeof inputs>}{
@@ -122,8 +127,8 @@ register('worker_project','工作区一键派单。已有项目传 bundle 与 ta
  const {job,proposal}=projectIntent(v);
  if(!proposal)return submit(plan(job),false);
  const entry=stageProposal(job,proposal);
- return present(entry,false,new Map()).then(info=>({...info,project_proposed:true,
-  confirmation_hint:'已预填本机目录，打开工作台核对项目，选择「导入并开始」。确认前不会读取目录。'}));
+ return present(entry,false,new Map()).then(info=>({...info,project_proposed:true,public_search:!!proposal.public_search,
+  confirmation_hint:'已预填本机目录，打开工作台核对项目，选择「导入并开始」。确认前不会读取目录。'+(proposal.public_search?'公开搜索会将查询词发给所选站点，隔离命令仍断网。':'')}));
 });
 register('worker_spawn','准备已授权任务。副本名先查 worker_discover(view=list) 的 bundles。按项目策略确认或自动开始。权限组合不合法时返回含 fields 和 allowed 的 issues。',{...jobInput.shape,expected_destination:z.string().regex(/^[a-f0-9]{64}$/).optional(),open_window:z.boolean().default(false)},v=>{
  const {open_window,expected_destination,...fields}=v;
@@ -145,13 +150,20 @@ register('worker_events','按编号增量读取进度、退出码、异常及最
 register('worker_result','查看不受信任的结果、补丁和验证清单。不要自动应用。',{job_id:jobId},v=>{
  const r=read(v.job_id);return {...status(r),partial_text:r.partial_text,previous_result:r.result?.answer&&!r.result?.partial?undefined:r.previous?.result,result:r.result??(r.summary?{answer:r.summary,export_pending:true,verified_exit_zero:false}:undefined)}
 });
-register('worker_message','待确认时追加要求，运行中进入持久 FIFO，已完成时核对副本并在原站续作。',{
- job_id:jobId,message:z.string().min(1).max(8000),open_window:z.boolean().default(false)
+register('worker_message','自动开始的项目用 delivery=auto 在原任务插话或唤醒，需操作编号和版本。省略时运行中只排草稿，已完成时另开续作。',{
+ job_id:jobId,message:z.string().min(1).max(8000),open_window:z.boolean().default(false),
+ delivery:z.enum(['auto','draft']).optional()
 },async v=>{
  const r=read(v.job_id);
  if(r.status==='cancelled')fail('任务已取消');
  if(!v.message.trim()||/[\x00-\x08\x0b-\x1f\x7f]/.test(v.message))fail('消息无效');
  checkText(v.message);
+ if(v.delivery==='auto'){
+  if(v.open_window)fail('自动追问沿用原任务，不需要 open_window');
+  if(!v.operation_id||v.expected_version===undefined)fail('自动追问需要 operation_id 和 expected_version');
+  return followProject(r.id,v.message,v.operation_id,v.expected_version);
+ }
+ if(v.delivery==='draft'&&r.status==='completed')fail('已结束的任务请先继续此任务，或使用自动工作区的 delivery=auto');
  if(r.status==='awaiting_confirmation'){
   r.job=jobInput.parse({...r.job,task:r.job.task+'\n补充要求：'+v.message});validate(r.job);r.revision++;
   persist(r,v.expected_version);
@@ -209,19 +221,29 @@ server.setRequestHandler(CallToolRequestSchema,async({params},extra)=>{
 });
 function startScheduler(){
  followMagpie();
- let warned=false;
- const timer=setInterval(()=>{
-  try{if(migrationActive())return;refreshLocation();syncRegisteredSites();dispatch();warned=false}
-  catch(e){if(!warned)console.error('调度暂停，等待重新核对',reason(e));warned=true}
+ let warned=false,busy=false;
+ const timer=setInterval(async()=>{
+  if(busy||migrationActive())return;
+  busy=true;
+  try{
+   refreshLocation();syncRegisteredSites();
+   if(hasDeskIO()){
+    if(deskStore().db.prepare("SELECT 1 FROM tasks WHERE phase IN ('queued','awaiting_confirmation') LIMIT 1").get())
+     await deskIO({op:'schedule'});
+   }else dispatch();
+   warned=false;
+  }catch(e){if(!warned)console.error('调度暂停，等待重新核对',reason(e));warned=true}
+  finally{busy=false}
  },1000);
  timer.unref();
  return ()=>clearInterval(timer);
 }
 async function main(){
+ if(process.argv[2]==='attach')return attachTerminal(process.argv[3]);
  if(process.argv[2])refreshLocation();
  if(process.argv[2]==='legacy'){if(rehearsal)fail('本地演练不导入其他版本的数据');console.log(JSON.stringify(legacyArchive(process.argv.slice(3))));return}
  if(process.argv[2]==='panel'){console.log(await panel(process.argv[3]));return}
- if(process.argv[2]==='desk'){startScheduler();await serveDesk();return}
+ if(process.argv[2]==='desk'){enableDeskIO(new URL(import.meta.url));startScheduler();await serveDesk();return}
  if(process.argv[2]==='attend'){
   const stop=startMonitoring();
   try{syncRegisteredSites();await attend(process.argv[3])}finally{stop()}
@@ -233,4 +255,5 @@ async function main(){
  process.stdin.on('end',()=>{stop();shutdown();stopPanel()});process.on('SIGTERM',()=>{stop();shutdown();process.exitCode=0});
  await server.connect(resilientStdio())
 }
-main().catch(e=>{console.error(reason(e));process.exitCode=1});
+if(!isMainThread)serveDeskIO();
+else main().catch(e=>{console.error(reason(e));process.exitCode=1});

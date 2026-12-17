@@ -23,13 +23,13 @@ deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.u
 deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://security.ubuntu.com/ubuntu $VERSION_CODENAME-security main universe
 EOF
 opts=(-o Dir::Etc::SourceList="$base/sources.list" -o Dir::Etc::SourceParts=- -o Dir::State::lists="$base/lists" -o Dir::State::status=/dev/null -o Dir::Cache::archives="$base/archives" -o APT::Get::List-Cleanup=false -o APT::Update::Error-Mode=any -o Acquire::Languages=none -o Acquire::Retries=1 -o Acquire::https::Timeout=22 -o Dir::Cache::pkgcache="" -o Dir::Cache::srcpkgcache="" -o Debug::NoLocking=1)
-packages=(libseccomp2 bash coreutils python3 python3-pytest git ripgrep file findutils sed grep gawk diffutils patch tar gzip xz-utils unzip zip make gcc g++ cmake libc6-dev python3-numpy python3-scipy python3-sympy)
+packages=(libseccomp2 bash coreutils python3 python3-pytest python3-pil git ripgrep file findutils sed grep gawk diffutils patch tar gzip xz-utils unzip zip make gcc g++ cmake libc6-dev python3-numpy python3-scipy python3-sympy)
 for group in "$@"; do
  case "$group" in
  base) ;;
- extended) packages+=(nodejs ffmpeg imagemagick python3-pil python3-pandas python3-matplotlib python3-openpyxl python3-opencv poppler-utils tesseract-ocr tesseract-ocr-eng fonts-dejavu-core blender);;
- data) packages+=(python3-pandas python3-matplotlib python3-pil python3-openpyxl python3-ipykernel jupyter-core);;
- media) packages+=(ffmpeg imagemagick python3-pil python3-opencv);;
+ extended) packages+=(nodejs ffmpeg imagemagick python3-pandas python3-matplotlib python3-openpyxl python3-opencv poppler-utils tesseract-ocr tesseract-ocr-eng fonts-dejavu-core blender);;
+ data) packages+=(python3-pandas python3-matplotlib python3-openpyxl python3-ipykernel jupyter-core);;
+ media) packages+=(ffmpeg imagemagick python3-opencv);;
  graphics) packages+=(blender fonts-dejavu-core);;
  docs) packages+=(poppler-utils tesseract-ocr tesseract-ocr-eng fonts-noto-cjk pandoc libreoffice-writer);;
  dev) packages+=(nodejs rustc cargo default-jdk-headless);;

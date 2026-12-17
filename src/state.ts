@@ -94,6 +94,13 @@ export function snapshot(rec:RecordJob,options?:SnapshotOptions):Files{
  // the immutable, content-addressed snapshot created by a later binding.
  const name=rec.context?.bundleBind?'snapshot-'+rec.staged+'.json':'snapshot.json';
  const all=readSnapshot(path.join(dir(rec.id),name),rec.id,rec.staged,store().vault,options);
+ const layers:WorkspaceLayer[]=rec.context?.workspaceLayers??[];
+ for(const layer of layers){
+  for(const [name,data] of workspaceLayer(rec.id,layer,options)){
+   if(all.has(name))fail('同步文件与原副本重复');
+   all.set(name,data);
+  }
+ }
  const included=rIncluded(rec);
  if(!included)return all;
  const selected:Files=new Map();
@@ -103,6 +110,13 @@ export function snapshot(rec:RecordJob,options?:SnapshotOptions):Files{
   selected.set(name,b);
  }
  return selected;
+}
+export type WorkspaceLayer={operation:string,hash:string,omit?:string[]};
+export function workspaceLayer(id:string,layer:WorkspaceLayer,options?:SnapshotOptions){
+ if(!/^[a-f0-9]{64}$/.test(layer.hash))fail('同步快照编号无效');
+ const delta=readSnapshot(path.join(dir(id),'sync-'+layer.hash+'.json'),id,layer.hash,store().vault,options);
+ for(const file of layer.omit??[])delta.delete(file);
+ return delta;
 }
 function rIncluded(rec:RecordJob):string[]|undefined{
  const list=rec.context?.included;

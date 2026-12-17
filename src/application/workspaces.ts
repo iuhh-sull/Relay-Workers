@@ -4,6 +4,7 @@ import {z} from 'zod';
 import {config,fail,jobInput,safeName,validate} from '../task-policy.js';
 import {projectId} from '../config/fields.js';
 import {destination} from '../config/site-access.js';
+import {syncRegisteredSites} from '../config/registered.js';
 import {current} from '../config/records.js';
 import {rehearsal} from '../core/variant.js';
 import {allWorkspaces,inboxBundles,projectAlias,projectOptions,projectTools,lookupWorkspace,
@@ -81,14 +82,18 @@ export function localWorkspace(input:unknown){
     draft.context?.destination!==target||draft.job.project_id&&draft.job.project_id!==bundle))
   fail('草稿与项目、助手或站点不匹配，请重新核对');
  // Older grants did not include hidden project skill directories.
- const include_skills=source.include_skills??(q.op==='save'&&!expected_version);
+ const prior=q.op==='save'&&expected_version?lookupWorkspace(bundle):undefined;
+ const retained=prior&&!('revoked' in prior)&&prior.version===expected_version?prior:undefined;
+ const include_skills=source.include_skills??retained?.include_skills??(q.op==='save'&&!expected_version);
  const {files,identity,bytes,skipped}=readProjectSource(folder,{expectedIdentity:source.identity,notes,ignore,capacity,include_skills});
  if(!files.size)fail('没有可导入的文件，请检查忽略规则或选择其他目录');
  const version=expected_version+Number(q.op==='save');
  const w=workspaceSchema.parse({folder:path.resolve(folder),bundle,assistant_id,provider,destination:target,
-  identity,access,mode,notes,ignore,capacity,include_skills,version,updated:Date.now(),count:files.size,bytes});
+  identity,access,mode,public_search:(source.public_search??retained?.public_search)===true,notes,ignore,capacity,include_skills,version,updated:Date.now(),count:files.size,bytes});
  const receipt={ok:true,bundle,version,count:files.size,bytes,skipped,warning_count:files.copy_report?.warning_count??0};
  const approval=(s:Store)=>{
+  // A site may have been edited while the scan ran on the disk worker.
+  syncRegisteredSites();
   requireSite(w);
   if(q.op==='save')writeWorkspace(s,w,expected_version);
   else existing(bundle,version);
@@ -96,11 +101,12 @@ export function localWorkspace(input:unknown){
  const operation={domain,operation_id,payload:q};
  if(draft&&q.draft){
   if(draft.job.role==='reviewer'&&access!=='read')fail('审查员仅可只读');
-  if(draft.job.fallback||draft.job.network!=='disabled'||draft.job.approved_providers.length!==1)
-   fail('工作区仅支持单站点、关闭公开搜索的任务');
-  const tools=projectTools(access,mode);
+  if(draft.job.fallback||draft.job.approved_providers.length!==1)
+   fail('工作区仅支持单站点任务');
+  const tools=projectTools(access,mode,w.public_search===true);
+  const keepReview=!(q.op==='save'&&mode==='auto')&&draft.job.command_review;
   const job=jobInput.parse({...draft.job,...tools,bundle,classification:'approved-copy',provider,
-   command_review:access==='exec'&&(draft.job.command_review||tools.command_review)||undefined});
+   command_review:access==='exec'&&(keepReview||tools.command_review)||undefined});
   validate(job);
   const issue=workspaceIssue(w,job,config.providers[provider]);
   if(issue)fail(issue);

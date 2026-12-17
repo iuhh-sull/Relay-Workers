@@ -177,7 +177,7 @@ test('官方 CLI 缺少 namespace 的 exec → wait → apply_patch 保留真实
  for(const body of h.requests){
   const extra=body.input.filter(x=>x.role==='developer'&&x.type==='additional_tools').flatMap(x=>x.tools??[])
   const declared=JSON.stringify([...(body.tools??[]),...extra])
-  assert.doesNotMatch(declared,/view_image/,'The CLI should not advertise disabled image access')
+  assert.doesNotMatch(declared,/"name":"view_image"/,'The CLI must not expose its unrestricted image reader')
  }
  const finished=r.result.evidence.filter(e=>e.state==='finished')
  assert.deepEqual(finished.map(e=>e.tool),['run','apply_patch'],detail)
@@ -500,5 +500,35 @@ with HTTPServer(("127.0.0.1",0),Echo) as http:
  const live=await get(h)
  assert.equal(live.loopback,true)
  assert.equal(live.memory_gib,4)
+ await h.finish()
+})
+
+test('官方 CLI 的长时 box.run 返回 cell ID 后可续等，普通输出不触发工具故障',{timeout:21000},async t=>{
+ const cmd='printf x >> once.txt; sleep 1.7; printf "product not found, 未启动 / failed to spawn in sample"'
+ const start=syntheticCall('run',{command:cmd,seconds:6})
+ start.input='// @exec: {"yield_time_ms":450}\n'+start.input
+ let wait
+ const h=await stage(t,(body,n)=>{
+  if(n===1)return start
+  if(n===2){
+   const cell=/cell ID\s+([\w.-]+)/i.exec(toolOutput(body,start))
+   if(!cell)return message('NO_CELL')
+   wait=fn('wait',{cell_id:cell[1],yield_time_ms:4500})
+   return wait
+  }
+  return message('DONE')
+ },{count:1})
+ const r=await h.wait(r=>answered(1)(r)||r.status==='interrupted')
+ const detail=JSON.stringify([r.activity,r.error,r.context.terminal?.pending,toolOutput(h.requests[1],start)])
+ assert.equal(r.status,'answered',detail)
+ assert.ok(wait,detail)
+ assert.equal(r.result.answer,'DONE',detail)
+ assert.match(toolOutput(h.requests[2],wait),/product not found/,detail)
+ assert.doesNotMatch(r.activity.join('\n'),/工具未能启动|工具反馈异常/,detail)
+ assert.equal(fs.readFileSync(path.join(h.work,'once.txt'),'utf8'),'x',detail)
+ const events=r.result.evidence.filter(e=>e.tool==='run')
+ assert.deepEqual(events.map(e=>e.state),['started','finished'],detail)
+ assert.equal(events[0].execution_id,events[1].execution_id)
+ assert.equal(events[1].code,0)
  await h.finish()
 })

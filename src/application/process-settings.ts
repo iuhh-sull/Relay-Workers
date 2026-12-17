@@ -1,3 +1,5 @@
+import {recoverySource} from './recovery-source.js';
+import {reopenInfo,usedLimit} from './reopen.js';
 import {z} from 'zod';
 import {effortSchema,modelSchema} from '../config/fields.js';
 import {sitePolicy} from '../config/site-access.js';
@@ -15,6 +17,9 @@ const write={job_id:z.uuid(),operation_id:z.uuid(),revision:z.int().positive(),e
  settings_token:z.string().regex(/^[a-f0-9]{64}$/)};
 const schema=z.discriminatedUnion('op',[
  z.strictObject({op:z.literal('get'),job_id:z.uuid()}),
+ z.strictObject({...write,op:z.literal('raise_limits'),limits:z.strictObject({
+  timeout:z.int().positive().optional(),max_turns:z.int().positive().optional(),token_budget:z.int().positive().optional()
+ })}),
  z.strictObject({...write,op:z.literal('discard')}),
  z.strictObject({...write,op:z.literal('set'),model:modelSchema,effort:effortSchema.nullable(),
   timeout:jobInput.shape.timeout,max_turns:jobInput.shape.max_turns,token_budget:jobInput.shape.token_budget,
@@ -27,7 +32,7 @@ function editable(r:RecordJob){
  if(r.pid)return !!r.context?.processControl&&['running','answered','interrupted'].includes(r.status);
  return ['awaiting_confirmation','queued'].includes(r.status)||
   (['answered','sleeping'].includes(r.status)&&!!r.context?.restorable)||
-  r.status==='interrupted'&&!!r.context?.workPoint;
+  !!recoverySource(r);
 }
 export function processSummary(r:RecordJob){
  if(!editable(r))return;
@@ -35,6 +40,13 @@ export function processSummary(r:RecordJob){
  return {pending:Object.keys(pending?.changes??{}),restart:!!pending&&needsRestart(pending.changes)};
 }
 function form(r:RecordJob){
+ if(r.status==='completed'){
+  const info=reopenInfo(r);
+  if(!info.reopen_limits)fail(info.reopen_blocked??'请刷新任务状态');
+  return {job_id:r.id,revision:r.revision,event:r.event,settings_token:settingsToken(r,requested(r)),
+   reopen_limits:info.reopen_limits,turns:r.meter.turns,used:r.meter.used,
+   current:{timeout:r.job.timeout,max_turns:r.job.max_turns,token_budget:r.job.token_budget}};
+ }
  if(!editable(r))fail('此任务无法直接修改。可以基于此单配置再建一单');
  const pending=requested(r),values=activeSettings(r);
  const assistant=profileFor(r);
@@ -49,8 +61,21 @@ export function localProcessSettings(input:unknown){
  if(q.op==='get')return form(read(id));
  return mutate(id,s=>once(s,id,q.operation_id,['process_settings',q],()=>{
   const r=read(id),pending=requested(r,s);
-  if(!editable(r)||r.revision!==q.revision||q.settings_token!==settingsToken(r,pending))
+  if(r.revision!==q.revision||q.settings_token!==settingsToken(r,pending))
    fail('本次设置或任务已变化，请刷新核对');
+  if(q.op==='raise_limits'){
+   head(s,id,q.expected_version);
+   const {reopen_limits:limits,reopen_blocked:blocked}=reopenInfo(r);
+   if(!limits)fail(blocked??'请刷新任务状态');
+   if(Object.keys(q.limits).length!==limits.length||
+      limits.some(key=>(q.limits[key]??0)<=usedLimit(r,key)))
+    fail('请将每项限额调高到已用量以上');
+   const updated=revised(r,q.limits,q.operation_id);
+   preserveTools(s,r,updated);
+   const result=commitSettings(s,updated);
+   return {ok:true,operation_id:q.operation_id,version:result.event,state:'saved'};
+  }
+  if(!editable(r))fail('本次设置或任务已变化，请刷新核对');
   if(!r.pid){
    head(s,id,q.expected_version);
    if(s.db.prepare('SELECT 1 FROM leases WHERE job=?').get(id))fail('正在启动或释放终端，请稍后刷新');

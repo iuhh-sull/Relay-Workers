@@ -3,7 +3,7 @@ import {access} from './task.js';
 import type {Job} from '../task-policy.js';
 
 const permissions=['list_files','read_file','write_file','run'] as const;
-export const boxNames=[...permissions,'edit_file','apply_patch'] as const;
+export const boxNames=[...permissions,'edit_file','apply_patch','view_image'] as const;
 export type BoxName=typeof boxNames[number];
 export const toolNames=[...permissions,'web_search'] as const;
 export type ToolName=typeof toolNames[number];
@@ -30,6 +30,7 @@ export function activeNames(s:Selection,declared:readonly BoxName[]=boxNames){
  const enabled:(ToolName|BoxName)[]=toolNames.filter(k=>k==='run'?s.run!=='off':s[k]);
  if(s.read_file&&s.write_file&&declared.includes('edit_file'))enabled.push('edit_file');
  if(s.read_file&&s.write_file&&declared.includes('apply_patch'))enabled.push('apply_patch');
+ if(s.read_file&&declared.includes('view_image'))enabled.push('view_image');
  return enabled;
 }
 export function level(s:Selection){
@@ -37,7 +38,7 @@ export function level(s:Selection){
 }
 export function boxDefinitions(s:Selection,declared:readonly BoxName[]=boxNames){
  return activeNames(s,declared).filter(isBox).filter(name=>declared.includes(name)).map(name=>{
-  const fields:Record<string,string>=name==='list_files'?{path:'string'}:
+  const fields:Record<string,string>=name==='list_files'||name==='view_image'?{path:'string'}:
    name==='read_file'?{path:'string',start_line:'integer',end_line:'integer',start_column:'integer'}:
    name==='write_file'?{path:'string',text:'string'}:
    name==='apply_patch'?{patch:'string'}:
@@ -50,13 +51,27 @@ export function boxDefinitions(s:Selection,declared:readonly BoxName[]=boxNames)
   return {name,parameters,scope:name==='run'?'exec':['write_file','edit_file','apply_patch'].includes(name)?'write':'read',location:'isolated-copy' as const};
  });
 }
+export function codeToolNames(live:LiveTools,webDeclared:boolean){
+ if(!live.connected)return [];
+ const {choice,available,declared}=live;
+ const allowed=activeNames(choice,declared);
+ const local=live.installed&&live.ready?activeNames(available,declared).filter(isBox)
+  .filter(n=>declared.includes(n)&&allowed.includes(n)&&
+   (n!=='run'||choice.run===available.run&&live.structured===(choice.run==='confirm'))):[];
+ const names=local.map(name=>'mcp__box__'+name);
+ if(live.nativeExec&&local.includes('run')&&available.run==='allow')names.push('exec_command','write_stdin');
+ for(const name of ['apply_patch','view_image'] as const)if(local.includes(name))names.push(name);
+ if(available.web_search&&choice.web_search&&webDeclared)names.push('web__run');
+ return names;
+}
 export function describeTools(s:Selection,declared:readonly BoxName[]=boxNames,nativeExec=false){
  const local=boxDefinitions(s,declared).map(({name,parameters})=>'tools.mcp__box__'+name+'({'+
    Object.entries(parameters.properties).map(([key,t])=>key+(parameters.required.includes(key)?'':'?')+': '+(t.type==='array'?'string[]':t.type)).join(', ')+'})');
  return ['当前工具范围以这份清单为准，不得调用宿主命令。',local.length?
-  (nativeExec&&s.run==='allow'?'优先使用 Codex 原生 tools.exec_command({cmd, workdir?, tty?, yield_time_ms?}) 与 tools.write_stdin({session_id, chars})。仅在 /work 内执行，不要提权。':'')+
+  (nativeExec&&s.run==='allow'&&declared.includes('run')?'优先使用 Codex 原生 tools.exec_command({cmd, workdir?, tty?, yield_time_ms?}) 与 tools.write_stdin({session_id, chars})。仅在 /work 内执行，不要提权。静态分组如 text(await Promise.all([tools.exec_command({cmd:"pwd"}),tools.exec_command({cmd:"ls"})])) 会逐条检查并按序执行，不保证并发。':'')+
   (declared.includes('apply_patch')&&s.read_file&&s.write_file?'可直接使用 tools.apply_patch(补丁字符串)，文件路径相对 /work。':'')+
-  '在 functions.exec 中用 text(await tools.mcp__box__方法名({...}))，参数用静态对象，可用 const、字符串拼接和 for…of 遍历固定数组。工具结果不能直接作参数。可用的副本工具有 '+
+  (declared.includes('view_image')&&s.read_file?'用 image(await tools.view_image({path})) 查看副本内图片，预览会发给所选模型。':'')+
+  '在 functions.exec 中用 text(ALL_TOOLS) 查看本次工具，或用 text(await tools.mcp__box__方法名({...}))，参数用静态对象，可用 const、字符串拼接和 for…of 遍历固定数组。工具结果不能直接作参数。可用的副本工具有 '+
   local.join('、')+'。路径相对 /work，行列从 1 起，end_line 含末行。'+
   (activeNames(s,declared).includes('edit_file')?'edit_file 只替换唯一匹配。':'')+
   (s.run!=='off'?'seconds 与 timeout 二选一。':''):

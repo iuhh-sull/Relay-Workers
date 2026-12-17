@@ -70,6 +70,7 @@
           <div class="row terminal-tools">
             <strong id="owner"></strong>
             <button data-do="take" id="terminalTake">接管</button>
+            <button data-do="takeInline" id="takeInline" hidden>页内接管</button>
             <span id="cliTools" hidden>
               <button type="button" popovertarget="cliHelp" aria-label="Codex CLI 快捷键">/ 快捷键</button>
               <aside id="cliHelp" popover="auto" aria-label="Codex CLI 快捷键">
@@ -82,7 +83,7 @@
                   <div><dt><kbd>Esc</kbd></dt><dd>退出菜单</dd></div>
                   <div><dt><kbd>Ctrl + Shift + F</kbd></dt><dd>在终端内查找</dd></div>
                 </dl>
-                <p>本任务仅可使用已确认的模型。更换模型请新建任务，调整推理档位请用「改档」。</p>
+                <p>更换模型或推理档位可打开「任务设置 → 本次设置」。</p>
               </aside>
             </span>
             <small id="frames"></small>
@@ -114,6 +115,8 @@
             <small id="length"></small>
             <button data-do="interrupt" id="interrupt" disabled title="当前终端不支持单独停止本轮">停本轮</button>
             <button data-do="steer" id="steer" disabled>插话</button>
+            <button data-do="queueOnly" id="queueOnly" hidden>仅排队</button>
+            <button data-do="afterReply" id="afterReply" hidden>答复后发送</button>
             <button data-do="send" class="primary" id="send" aria-keyshortcuts="Enter Control+Enter Meta+Enter" title="Enter 提交，Shift + Enter 换行">发送</button>
           </div>
         </div>

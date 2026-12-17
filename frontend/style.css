@@ -529,9 +529,20 @@ dialog:has(#comparison) {width:min(1000px,94vw)}
 #termSearch input{flex:1;min-width:130px;max-width:32em}
 #termSearch button{padding:4px 8px;font-size:13px}
 
-/* The CLI already has its own prompt. Leave the queue and receipts available. */
-#composer.cli {padding:0 12px}
-#composer.cli>.compose {display:none}
+/* Observers can steer without taking the keyboard away from the running CLI. */
+#composer.cli {padding:6px 10px 8px;container-type:inline-size}
+#composer.cli.terminalOwned {padding-block:0}
+#composer.cli.terminalOwned>.compose,
+#composer.cli :is(#take,#length,#interrupt:disabled) {display:none}
+#composer.cli>.compose {display:flex;align-items:center;gap:8px;padding:5px 7px;border-radius:10px}
+#composer.cli #message {flex:1 1 14em;min-width:0;min-height:34px;height:36px;line-height:22px;padding:6px}
+#composer.cli .commands {margin:0;gap:5px;justify-content:flex-end}
+#composer.cli .commands button {font-size:13px;padding:5px 9px;white-space:nowrap}
+@container (max-width:640px){
+ #composer.cli>.compose {display:block}
+ #composer.cli .commands {margin-top:4px}
+ #composer.cli .commands button {font-size:12px;padding:4px 6px}
+}
 #console .terminal-tools {flex-wrap:wrap;gap:5px;border-bottom:1px solid var(--line)}
 #console .terminal-tools #owner {max-width:15em;text-overflow:ellipsis;overflow:hidden}
 #console .terminal-tools #frames {flex:1 1 8em;min-width:0;overflow:hidden;text-overflow:ellipsis;text-align:right;font-variant-numeric:tabular-nums}

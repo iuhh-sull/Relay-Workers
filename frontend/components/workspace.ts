@@ -1,5 +1,6 @@
 import {capacityFields,mountCapacity} from './workspace-capacity.js'
 import {fileProgress} from './file-progress.js'
+import {copyPresetMarkup,showCopyPreset} from './copy-permissions.js'
 import {sameCapacity} from '../../shared/project-capacity.js'
 import {action,acknowledge,validId,type Data,type Detail,type Page,type WorkspaceAccess,type WorkspaceMode,type WorkspaceSummary} from './protocol.js'
 import {btn,e} from './view.js'
@@ -8,7 +9,7 @@ import {accessLabels,amount,modeLabels,option,previewMarkup,skippedNotice,startL
 
 type Workspace=WorkspaceSummary&{folder:string,destination:string,identity:string,notes:string[],ignore:string}
 type List={items:Workspace[],bundles:string[],can_pick:boolean,sites:{provider:string,host:string,destination:string}[]}
-type Assistant={assistant_id:string,ceiling?:{policy?:{max_access:string,providers?:string[]}}}
+type Assistant={assistant_id:string,ceiling?:{policy?:{max_access:string,providers?:string[],public_search?:boolean}}}
 type Receipt={bundle:string,version:number,count:number,bytes:number,skipped:ProjectSkip,warning_count?:number,job_id?:string,revision?:number,event?:number}
 type Host={
   form:HTMLFormElement,
@@ -31,7 +32,7 @@ const rpc=async <T>(op:string,params:Data={})=>{
 const stamp=(d:Detail)=>({job_id:d.job_id,revision:d.revision,expected_version:d.event})
 const levels=['text','read','write','exec']
 const modeHint:Record<WorkspaceMode,string>={
-  auto:'以后这位助手可以在此工作区自动开始。',
+  auto:'助手可以自动开始。主端可在原任务追问和同步新增文件。',
   commands:'助手可以自动开始，每条命令都要你确认。',
   confirm:'先保存为草稿，等你核对后再开始。'
 }
@@ -170,12 +171,14 @@ export function workspaceFlow(host:Host){
     const duplicate=proposal&&list.items.find(w=>w.folder===proposal.folder&&(!proposal.bundle||w.bundle===proposal.bundle))
     const available=draft?list.items.filter(w=>w.assistant_id===who&&w.provider===where&&(!draft.project||draft.project===w.bundle)&&
       (draft.role!=='reviewer'||w.access==='read')):[]
-    const matched=available.find(w=>w===duplicate&&w.access===proposal?.access&&w.mode===proposal.mode)
+    const matched=available.find(w=>w===duplicate&&w.access===proposal?.access&&w.mode===proposal.mode&&!!w.public_search===!!proposal.public_search)
     const level=draft?.role==='reviewer'?'read':existing?.access??proposal?.access??(draft?(draft.level||'read'):'exec')
     const mode=existing?.mode??proposal?.mode??(draft?'confirm':'auto')
     const bundle=existing?.bundle??proposal?.bundle??draft?.project??''
     const recipient=assistants.find(a=>a.assistant_id===who)
     if(!recipient)throw Error(t('未找到助手，请刷新'))
+    const search=existing?!!existing.public_search:proposal?!!proposal.public_search:draft?draft.network==='public-search':
+      (recipient.ceiling?.policy?.max_access??'exec')==='exec'
     if(draft&&!list.sites.some(s=>s.provider===where))throw Error(t('当前站点不可用，请核对站点与限额。'))
     let preview:ProjectPreview|undefined
     const notes=new Set(existing?.notes??[])
@@ -198,10 +201,12 @@ export function workspaceFlow(host:Host){
           <label>助手<select id="workAssistant" ${draft?'disabled':''}>${assistants.map(a=>option(a.assistant_id,a.assistant_id==='default'?t('默认助手'):a.assistant_id,a.assistant_id===who)).join('')}</select></label>
           <label>站点<select id="workSite" ${draft?'disabled':''}>${list.sites.map(s=>option(s.provider,s.provider+' · '+s.host,s.provider===where)).join('')}</select></label>
         </div>
+        ${copyPresetMarkup('workFull')}
         <div class="workFormRow">
           <label>助手可以做什么${picker('workLevel',accessLabels,Object.hasOwn(accessLabels,level)?level:'read')}</label>
           <label>什么时候问我${picker('workMode',modeLabels,mode)}</label>
         </div>
+        <label class="ack"><input type="checkbox" id="workSearch" ${search?'checked':''}>允许公开搜索</label>
         <p id="workHint"></p>
         ${capacityFields}
         <label><input id="workSkills" type="checkbox" ${!existing||existing.include_skills===true?'checked':''}>
@@ -232,7 +237,7 @@ export function workspaceFlow(host:Host){
         throw Error(t('可使用英文、数字、短横线和下划线。'))
       }
       const request={capacity:capacity(),folder:input('workFolder').value.trim(),bundle:name||preview?.bundle,
-        include_skills:input('workSkills').checked,
+        include_skills:input('workSkills').checked,public_search:input('workSearch').checked,
         assistant_id:select('workAssistant').value,provider:target.provider,destination:target.destination,
         access:select('workLevel').value,mode:select('workMode').value as WorkspaceMode,notes:[...notes],ignore:ignore(),
         identity:existing?.identity??preview?.identity,expected_version:existing?.version??0,
@@ -264,6 +269,7 @@ export function workspaceFlow(host:Host){
     const root=field('workEditor'),folder=input('workFolder'),name=input('workName')
     const submit=field<HTMLButtonElement>('submit')
     const levelField=select('workLevel'),modeField=select('workMode')
+    const full=field<HTMLButtonElement>('workFull'),searchField=input('workSearch')
     const request=field<HTMLTextAreaElement>('workRequest')
     const area=field('workFiles')
     const update=()=>{
@@ -276,6 +282,10 @@ export function workspaceFlow(host:Host){
       const ceiling=draft?.role==='reviewer'?'read':policy?.max_access??'exec'
       for(const o of levelField.options)o.disabled=levels.indexOf(o.value)>levels.indexOf(ceiling)
       if(levelField.selectedOptions[0]?.disabled)levelField.value=ceiling
+      searchField.disabled=policy?.public_search===false
+      if(searchField.disabled)searchField.checked=false
+      showCopyPreset(full,levelField.value==='exec'&&modeField.value==='auto'&&searchField.checked,
+        ceiling==='exec'&&!searchField.disabled)
       for(const o of select('workSite').options)o.disabled=!!policy?.providers?.length&&!policy.providers.includes(o.value)
       if(!draft&&!existing&&select('workSite').selectedOptions[0]?.disabled)
         select('workSite').value=[...select('workSite').options].find(o=>!o.disabled)?.value??''
@@ -283,9 +293,17 @@ export function workspaceFlow(host:Host){
       if(modeField.value==='commands'&&levelField.value!=='exec')modeField.value='confirm'
       const maxed=levelField.value===''||select('workSite').selectedOptions[0]?.disabled||!site()
       const selectedMode=w?.mode??modeField.value as WorkspaceMode
-      field('workHint').textContent=t(maxed?'当前助手无法使用这个范围，请检查助手权限。':modeHint[selectedMode])
+      field('workHint').textContent=t(maxed?'当前助手无法使用这个范围，请检查助手权限。':modeHint[selectedMode])+
+        (searchField.checked&&full.disabled?' '+t('搜索词会发给所选站点。'):'')
       submit.textContent=t(draft||taskText()?.trim()?startLabel(selectedMode):'保存工作区')
       submit.disabled=busy||(!w&&!!maxed)
+    }
+    full.onclick=()=>{
+      if(full.disabled)return
+      levelField.value='exec'
+      modeField.value='auto'
+      searchField.checked=true
+      update()
     }
     const invalidate=(clear=false)=>{
       if(clear)notes.clear()

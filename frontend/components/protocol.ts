@@ -11,15 +11,19 @@ export type StorageSummary={folder:string;fallback?:'occupied'|'space'|'unavaila
 export type WorkspaceAccess='read'|'write'|'exec'
 export type WorkspaceMode='auto'|'commands'|'confirm'
 type ProjectCapacity=import("../../shared/project-capacity.js").ProjectCapacity
-export type WorkspaceSummary={capacity?:ProjectCapacity,include_skills?:boolean,bundle:string,assistant_id:string,provider:string,access:WorkspaceAccess,mode:WorkspaceMode,version:number,count:number,bytes:number}
+export type WorkspaceSummary={capacity?:ProjectCapacity,include_skills?:boolean,public_search?:boolean,bundle:string,assistant_id:string,provider:string,access:WorkspaceAccess,mode:WorkspaceMode,version:number,count:number,bytes:number}
 type CopyFinding={file:string,reason:string,line?:number,column?:number}
 export type CopyReport={warnings:CopyFinding[],restricted:CopyFinding[],warning_count:number,restricted_count:number}
-export type ProjectProposal={capacity?:ProjectCapacity,folder:string,bundle?:string,access:WorkspaceAccess,mode:WorkspaceMode}
+export type ProjectProposal={capacity?:ProjectCapacity,public_search?:boolean,folder:string,bundle?:string,access:WorkspaceAccess,mode:WorkspaceMode}
 export type Page = {storage?:StorageSummary;workspaces?:WorkspaceSummary[];profile_issue?:string; jobs:Job[]; roles:string[]; providers:Provider[]; total?:number; hasMore?:boolean; demo?:boolean
   bucket?:Bucket; history_version?:number; reset_history?:boolean; moves?:{id:string;bucket:Bucket|'purged';version:number}[]
   cleanup?:{id:string;version:number}[]}
 export type Message = {id:string; message:string; delivery_state?:'claimed'|'uncertain'; delivery_id?:string}
 export type Exclusions={restricted:number;limits:number;unreadable:number}
+export type WorkspaceSync={
+  available:boolean; state?:'queued'|'applying'|'done'|'failed'; added?:number
+  conflicts?:string[]; skipped?:number; warnings?:number; message?:string; operation?:string
+}
 // Older workbenches supplied only the next attempt, time and a reason.
 export type RetryNotice={
   attempt:number;nextAt:number;reason?:string;window?:string[]
@@ -28,6 +32,13 @@ export type RetryNotice={
   scope?:'request'|'site'|'model';retry_index?:number;retry_limit?:number
 }
 export type Detail = Omit<Job,'id'|'title'> & GatewayFlags & {
+  live_key?:string
+  native_terminal?:boolean;native_attached?:boolean
+  can_after_reply?:boolean;can_steer_live?:boolean;after_reply_id?:string
+  can_reopen?:boolean
+  reopen_blocked?:string
+  reopen_limits?:('timeout'|'max_turns'|'token_budget')[]
+  workspace_sync?:WorkspaceSync
   copy_report?:CopyReport
   project_proposal?:ProjectProposal
   bucket?:Bucket; record_version?:number
@@ -43,7 +54,7 @@ export type Detail = Omit<Job,'id'|'title'> & GatewayFlags & {
   backup?:string
   scope_conflict?:string
   instruction_files?:string[];instruction_issue?:string;extension_issues?:{id:string;reason:string}[]
-  rebuild?:{at:number;changed:number;blocked?:string}
+  rebuild?:{at:number;changed:number;blocked?:string;review?:boolean;uncertain?:boolean;pending?:number;source?:string}
   recovery_files?:{at:number;point:string;changed:number;uncertain?:boolean;excluded?:Exclusions}
   manifest?:string;partial_manifest?:string;excluded?:Exclusions;artifacts_enabled?:boolean
   decision?:{decision:'accepted'|'changes_requested';event:number;reply:number;at:string;proof:string}
@@ -76,8 +87,11 @@ export const ended = (s:string) => ['cancelled','completed','closed','archived',
 export const pending = (s:string) => ['awaiting_confirmation','awaiting_approval','interrupted','paused','failed','uncertain','waiting_approval'].includes(s)
 export const idle = (s:string) => ['answered','interrupted'].includes(s)
 export const active = (s:string) => !ended(s) && !['sleeping','hibernating','answered'].includes(s)
-export const direct = (d:Detail) => d.live && (d.status==='answered'||d.status==='interrupted'&&d.awaiting_input===true) && !d.paused && !d.retry && !d.legacy && !d.scope_conflict
-export const restorable=(d:Detail)=>!d.live && d.restorable===true && d.status==='answered' && !d.paused && !d.legacy && !d.scope_conflict
+export const direct = (d:Detail) => d.live && !d.native_attached && (d.status==='answered'||d.status==='interrupted'&&d.awaiting_input===true) && !d.paused && !d.retry && !d.legacy && !d.scope_conflict
+export const restorable=(d:Detail)=>!d.live && d.restorable===true && (d.status==='answered'||d.status==='sleeping') && !d.paused && !d.legacy && !d.scope_conflict
+export const afterReply=(d:Detail,text:string,lease?:Lease)=>d.can_after_reply===true&&d.live&&d.backend==='codex'&&
+  d.status==='running'&&!d.paused&&!d.retry&&!d.legacy&&!d.scope_conflict&&!d.native_attached&&!lease&&
+  !queue(d).length&&!/^\s*[!/]/.test(text)
 export function queue(d:Detail) {
   const entries = [...(d.queue ?? [])]
   if (d.draft && !entries.some(m=>m.id===d.draft!.id)) entries.unshift(d.draft)
@@ -89,7 +103,7 @@ export function credentials(lease?:Lease, now=Date.now()) {
     return {owner:lease.owner,generation:lease.generation}
 }
 export function draft(d:Detail,text:string,lease?:Lease,messageId?:string) {
-  if (!(direct(d)||messageId&&restorable(d)) || !text.trim() || text.length>8000) throw Error('当前不能直接发送')
+  if (!(direct(d)||restorable(d)) || !text.trim() || text.length>8000) throw Error('当前不能直接发送')
   const auth=credentials(lease)
   if (lease && !auth) throw Error('控制权已过期，请重新核对')
   if (queue(d).length && (queue(d)[0].delivery_state || queue(d)[0].id!==messageId) || messageId && !queue(d).some(m=>m.id===messageId && m.message===text))
@@ -98,18 +112,21 @@ export function draft(d:Detail,text:string,lease?:Lease,messageId?:string) {
 }
 
 // Limit HTTP calls to the current panel instance. Never retry a write on transport failure.
-type Route='storage'|'shutdown'|'list'|'detail'|'confirm'|'new'|'bind'|'screen'|'keys'|'control'|'draft'|'close'|'cancel'|'action'|'effort'|'rebuild'
-export async function post<T=Data>(route:Route, body:Data={}, upload?:Blob):Promise<T> {
+type Route='storage'|'shutdown'|'list'|'detail'|'confirm'|'new'|'bind'|'screen'|'keys'|'control'|'draft'|'close'|'cancel'|'action'|'effort'|'rebuild'|'attach'
+export async function post<T=Data>(route:Route, body:Data={}, upload?:Blob, cancel?:AbortSignal):Promise<T> {
   if(upload&&route!=='new'&&route!=='bind')throw Error('仅可提交任务副本')
   const raw=upload?'':JSON.stringify(body)
   if (raw.length>(route==='new'||route==='bind'?12*1024*1024:route==='action'?262144:65536)) throw Error('输入超过面板长度限制')
+  const timeout=AbortSignal.timeout(
+    upload?120000:route==='detail'?60000:
+    route==='storage'?(body.op==='apply'?3600000:body.op==='pick'?190000:60000):
+    route==='action'&&(body.action==='local_workspace'||body.action==='local_workspace_sync')?(body.op==='pick'?190000:3600000):
+    route==='action'&&['local_rebuild_preview','local_reopen'].includes(String(body.action))||route==='rebuild'?3600000:
+    route==='action'&&['local_environment','local_site_catalog'].includes(String(body.action))?40000:15000)
   const response=await fetch('./'+route,{
     method:'POST', mode:'same-origin', credentials:'same-origin', redirect:'error',
-    headers:{'Content-Type':upload?'application/octet-stream':'application/json'},body:upload??raw, signal:AbortSignal.timeout(
-      upload?120000:
-      route==='storage'?(body.op==='apply'?3600000:body.op==='pick'?190000:60000):
-      route==='action'&&body.action==='local_workspace'?(body.op==='pick'?190000:3600000):
-      route==='action'&&['local_environment','local_site_catalog'].includes(String(body.action))?40000:15000)
+    headers:{'Content-Type':upload?'application/octet-stream':'application/json'},body:upload??raw,
+    signal:cancel?AbortSignal.any([timeout,cancel]):timeout
   })
   const result:unknown=await response.json()
   if (!response.ok || !isRecord(result) || result.ok===false || result.isError===true ||

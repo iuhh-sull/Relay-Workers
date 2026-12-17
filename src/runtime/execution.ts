@@ -1,6 +1,8 @@
 import {createHash} from 'node:crypto';
 import {fail,clean} from '../policy.js';
 import type {Relay} from '../box.js';
+import type {Permit} from '../providers/box-adapter.js';
+import {codeName} from '../providers/declarations.js';
 
 export type Request=Parameters<Relay>[0];
 export function payload(request:Request){
@@ -10,11 +12,23 @@ const digest=(s:string)=>createHash('sha256').update(s).digest('hex');
 const callTypes=['custom_tool_call','function_call','local_shell_call'];
 const isOutput=(item:any)=>callTypes.some(type=>item?.type===type+'_output');
 
+// Read only the official code-mode envelope. A file or command can print
+// these same words, but its text is below Output: and is never a receipt.
+function yieldedCell(output:unknown){
+ const header=Array.isArray(output)?output[0]?.text:output;
+ if(typeof header!=='string')return;
+ return /^Script running with cell ID ([-\w.]{1,256})\r?\nWall time:? [\d.]+ seconds?\r?\nOutput:/.exec(header)?.[1];
+}
+
 export class ExecutionGuard {
  private pending=new Set<string>();
  private seen=new Set<string>();
  private running=new Map<string,string>();
  private interactive=new Set<string>();
+ private calls=new Map<string,{wait?:string}>();
+ private cells=new Map<string,string>(); // original call ID -> yielded CLI cell
+ private grants=new Map<string,Permit>(); // journal execution ID -> consumed permit
+ private unissued=new Set<string>(); // gated calls that have not received any execution grant
  private executions=new Set<string>();
  private ambiguous=false;
  private resultHashes=new Map<string,string>();
@@ -23,10 +37,27 @@ export class ExecutionGuard {
  get runningCommand(){
   for(const [id,tool] of this.running)if(tool==='run')return id
  }
- get uncertain(){return this.ambiguous||!!this.pending.size||!!this.running.size}
- get ids(){return [...this.pending,...this.running.keys()]}
+ get uncertain(){return this.ambiguous||!!this.pending.size||!!this.running.size||!!this.cells.size||!!this.grants.size}
+ get ids(){return [...new Set([...this.pending,...this.running.keys(),...this.cells.keys(),...this.grants.keys()])]}
+ // A cell ID is an invitation to read more console output, not evidence
+ // of a process still running. Never synthesize a result or an exit code.
+ finishIdleCells(){
+  if(!this.cells.size||this.ambiguous||this.pending.size||this.running.size||this.grants.size)return false;
+  this.cells.clear();
+  return true;
+ }
+ awaiting(permit:Permit){return !!permit.callId&&this.cells.has(permit.callId)}
+ /** Link a one-use permit to its authenticated bridge request. */
+ grant(executionId:string,permit:Permit){
+  if(permit.callId)this.unissued.delete(permit.callId);
+  if(!permit.callId||!this.calls.has(permit.callId)&&!this.awaiting(permit))return;
+  if(!/^[0-9a-f]{32}$/.test(executionId)||this.executions.has(executionId)||this.grants.has(executionId)){
+   this.ambiguous=true;return
+  }
+  this.grants.set(executionId,permit)
+ }
  /** Reserve each complete call before the first CLI-visible byte. */
- commit(output:any[]){
+ commit(output:any[],permits:Permit[]=[]){
   const next=new Set<string>();
   for(const item of output){
    if(!callTypes.includes(item?.type))continue;
@@ -36,20 +67,51 @@ export class ExecutionGuard {
   }
   if(this.seen.size+next.size>100000)fail('工具记录达到上限，需人工核对');
   for(const id of next){this.pending.add(id);this.seen.add(id)}
+  for(const item of output){
+   const name=codeName(item);
+   // The official client may drop a whole response when the user steers
+   // before the first call. Only a gated, entirely unissued batch can be
+   // retired. stdin and hosted calls do not pass through the launch gate.
+   if(next.has(item.call_id)&&permits.some(p=>p.callId===item.call_id)&&
+      !(typeof item.input==='string'&&/tools\.(write_stdin|web__run)\(/.test(item.input)))
+    this.unissued.add(item.call_id);
+   if(name==='exec')this.calls.set(item.call_id,{});
+   if(name==='wait'){
+    try{
+     const {cell_id}=JSON.parse(item.arguments);
+     if(typeof cell_id==='string')this.calls.set(item.call_id,{wait:cell_id})
+    }catch{/* Only validated wait arguments may close a yielded cell. */}
+   }
+  }
  }
  event(e:any){
-  if(!['run','read_file','write_file','edit_file','apply_patch','list_files'].includes(e?.tool))return false;
+  if(!['run','read_file','write_file','edit_file','apply_patch','list_files','view_image'].includes(e?.tool))return false;
   if(typeof e.execution_id!=='string'||!/^[0-9a-f]{32}$/.test(e.execution_id)){this.ambiguous=true;return false}
   const id=e.execution_id;
+  const permit=this.grants.get(id);
+  if(permit&&(permit.name!==e.tool||permit.digest!==e.arguments_sha256))this.ambiguous=true;
   if(e.state==='started'&&!this.executions.has(id)&&this.executions.size<100000){
+   this.unissued.clear();
    this.executions.add(id);this.running.set(id,e.tool);
    if(e.tool==='run'&&e.native===true)this.interactive.add(id)
   }
   else if(['finished','failed'].includes(e.state)&&this.running.get(id)===e.tool){
    this.running.delete(id);this.interactive.delete(id);
+   this.grants.delete(id);
    if(e.uncertain)this.ambiguous=true;
   }else this.ambiguous=true;
   return true
+ }
+ // Called only after real PTY input and a new user item in the CLI history.
+ // Keep seen IDs reserved even when Codex never dispatched the operation.
+ discardUnissued(input:any[]){
+  if(!this.pending.size||this.ambiguous||this.running.size||this.cells.size||this.grants.size||
+     [...this.pending].some(id=>!this.unissued.has(id))||
+     input.some(item=>this.pending.has(item?.call_id)))return [];
+  const ids=[...this.pending];
+  for(const id of ids){this.calls.delete(id);this.unissued.delete(id)}
+  this.pending.clear();
+  return ids;
  }
  /** Match result ids, never infer completion from a screen scrape or exit code. */
  reconcile(input:any[]){
@@ -65,12 +127,34 @@ export class ExecutionGuard {
    }
    const hash=digest(value), prior=this.resultHashes.get(id);
    if(prior&&prior!==hash)this.ambiguous=true;
-   if(this.pending.delete(id)){this.resultHashes.set(id,hash);latest.push(item)}
+   if(this.pending.delete(id)){
+    this.unissued.delete(id);
+    this.resultHashes.set(id,hash);latest.push(item);
+    const call=this.calls.get(id);
+    this.calls.delete(id);
+    if(!call)continue;
+    const cell=yieldedCell(item.output);
+    if(call.wait){
+     if(item.type!=='function_call_output'||cell&&cell!==call.wait)this.ambiguous=true;
+     if(!cell)for(const [owner,active] of this.cells)if(active===call.wait)this.cells.delete(owner);
+    }else if(cell){
+     if(item.type!=='custom_tool_call_output'||[...this.cells.values()].includes(cell))this.ambiguous=true;
+     else this.cells.set(id,cell);
+    }
+   }
   }
   // A native exec receipt can return a session ID before the child exits.
   // Let the client send write_stdin. Freeze, idle and rollover still require
   // every command to finish and every call to have an unambiguous receipt.
-  if(this.ambiguous||this.pending.size||this.running.size!==this.interactive.size)fail('工具执行结果不明，已暂停，请先核对执行记录');
+  // A box command inside functions.exec can also outlive the first receipt.
+  // Continue polling only for a matching, still-live cell. This does not
+  // synthesize an exit or permit rollover while any journal entry is open.
+  const unaccounted=[...this.running.keys()].some(id=>{
+   const permit=this.grants.get(id);
+   return !this.interactive.has(id)&&!(permit&&this.awaiting(permit));
+  });
+  const missingStart=[...this.grants].some(([id,permit])=>!this.running.has(id)&&!this.awaiting(permit));
+  if(this.ambiguous||this.pending.size||unaccounted||missingStart)fail('工具执行结果不明，已暂停，请先核对执行记录');
   return latest
  }
 }

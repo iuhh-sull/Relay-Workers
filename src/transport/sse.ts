@@ -140,7 +140,9 @@ export async function readEvents(res:Response,opts:Options):Promise<Completed>{
     const change=adaptCall(it,tools,live);
     checkItem(change.item,true,opts.job,tools,live.nativeExec);
     if(change.item!==it)changes.set(it,change.item);
-    permits.push(...change.permits);
+    // Correlate the permit with the actual CLI wrapper, not its provider alias.
+    // This metadata stays in the relay and is never a grant on its own.
+    for(const permit of change.permits)permits.push({...permit,callId:change.item.call_id});
     return change.item;
    }catch(e){
     if(!(e instanceof CapabilityDenied)||!opts.job||e.reason==='uncertain'||e.reason==='changed')throw e;

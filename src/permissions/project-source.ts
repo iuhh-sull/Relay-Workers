@@ -21,7 +21,7 @@ const unavailable='请选择本机普通项目文件夹，避开盘符根目录�
 type Selection={file:string,sha256?:string};
 export type ProjectSourceOptions={
  selected?:readonly Selection[],notes?:readonly string[],ignore?:string,expectedIdentity?:string,capacity?:ProjectCapacity,
- include_skills?:boolean
+ additionalTo?:ReadonlyMap<string,Content>,include_skills?:boolean
 };
 type Preview={file:string,text:string,truncated:boolean};
 
@@ -100,6 +100,13 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
  if(!validCapacity(capacity))fail('请核对副本容量');
  const maxCount=capacity.files,maxFile=capacity.file_mib*MiB,maxBytes=capacity.total_mib*MiB;
  if(selected&&(!selected.length||selected.length>maxCount))fail('请选择 1 至 '+maxCount+' 个文件');
+ const existing=options.additionalTo;
+ const occupied=new Set<string>();
+ let priorBytes=0;
+ if(existing)for(const [file,data] of existing){
+  occupied.add(file.normalize('NFC').toLowerCase());
+  priorBytes+=data.length;
+ }
  const enabled=new Set(options.notes??[]);
  if(enabled.size>maxCount||[...enabled].some(file=>!note.test(safeName(file))))fail('请核对项目说明清单');
  if(ignore.length>131072||ignore.includes('\0'))fail('请核对本次忽略规则');
@@ -143,6 +150,9 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
  }
  function add(file:string,sha256?:string){
   const key=file.normalize('NFC').toLowerCase();
+  // An explicit refresh only opens newly named files. Do not scan or hash
+  // the original binary assets again, even if the host has edited them.
+  if(occupied.has(key))return;
   if(names.has(key))fail('项目文件名重复或大小写冲突');
   names.add(key);
   candidates.push({file,sha256,rank:enabled.has(file)?0:source.test(file)?1:isBinaryAsset(file)?3:2});
@@ -195,7 +205,7 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
    if(previewOnly){
     if(notes.length>=500||previewBytes+size>64*MiB){skipped.limit++;continue}
     previewBytes+=size;
-   }else if(files.size>=maxCount||bytes+size>maxBytes){skip(file,'limit');continue}
+   }else if(files.size+occupied.size>=maxCount||priorBytes+bytes+size>maxBytes){skip(file,'limit');continue}
    if(!isNote&&(size>32*MiB||resident+size>64*MiB)){
     const {item,warning}=streamEntry(file,filename,st);
     if(sha256!==undefined&&item.sha256!==sha256)fail(changed);
@@ -221,7 +231,7 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
     error instanceof WorkerError&&error.message.includes('链接')?'link':'unreadable');
   }
  }
- if(!selected&&[...enabled].some(file=>!files.has(file)))fail('项目说明已变化或被忽略，请重新选择');
+ if(!selected&&[...enabled].some(file=>!files.has(file)&&!existing?.has(file)))fail('项目说明已变化或被忽略，请重新选择');
  if(identity(folder)!==id)fail(changed);
  return {files,skipped,...(files.copy_report??emptyCopyReport()),notes,bytes,ignore:suggestions,identity:id};
 }

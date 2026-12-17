@@ -22,6 +22,7 @@ export const projectCapacity=z.strictObject({
 export const projectOptions={
  capacity:projectCapacity.optional(),
  include_skills:z.boolean().optional(),
+ public_search:z.boolean().optional(),
  assistant_id:assistantId,provider:z.string().regex(/^[a-z][a-z0-9_-]{1,30}$/),
  access:z.enum(accessLevels),mode:z.enum(reviewModes),
  notes:z.array(z.string().min(1).max(200)).max(500).default([]),
@@ -30,7 +31,7 @@ export const projectOptions={
 export const workspaceSchema=z.strictObject({
  ...projectOptions,bundle:projectId,folder:z.string().min(1).max(2048),
  identity:z.string().length(64),destination:z.string().length(64),
- version:z.int().positive(),updated:z.int(),count:z.int().nonnegative(),bytes:z.int().nonnegative()
+ continuous_from:z.int().positive().optional(),version:z.int().positive(),updated:z.int(),count:z.int().nonnegative(),bytes:z.int().nonnegative()
 });
 export type Workspace=z.infer<typeof workspaceSchema>;
 type Revoked={bundle:string,version:number,revoked:true};
@@ -54,8 +55,8 @@ export function allWorkspaces(s=store()){
   .sort((a,b)=>b.updated-a.updated);
 }
 // The MCP inventory is intentionally smaller than the local workbench view.
-export function publicWorkspace({bundle,provider,assistant_id,access,mode,count,bytes,version,capacity}:Workspace){
- return {bundle,provider,assistant_id,access,mode,count,bytes,version,capacity:capacity??standardCapacity};
+export function publicWorkspace({bundle,provider,assistant_id,access,mode,count,bytes,version,capacity,public_search}:Workspace){
+ return {bundle,provider,assistant_id,access,mode,public_search:public_search===true,count,bytes,version,capacity:capacity??standardCapacity};
 }
 export function inboxBundles(){
  const inbox=path.join(dataRoot,'inbox');
@@ -89,6 +90,16 @@ export function writeWorkspace(s:Store,item:Item,expected:number){
   if(prior&&!('revoked' in prior)&&(item.folder!==prior.folder||item.identity!==prior.identity))
    fail('该项目名已绑定其他目录，请改用新名称或先移除原授权');
  }
+ if(prior&&!('revoked' in prior)&&!('revoked' in item)){
+  // Re-indexing the same folder or raising the capacity does not revoke a
+  // live grant. A revoke, destination, filtering or authority change does.
+  const grant=(w:Workspace)=>JSON.stringify([w.identity,w.destination,w.provider,w.assistant_id,
+   w.mode,w.access,w.ignore,w.notes,!!w.include_skills,!!w.public_search]);
+  const noReduction=accessLevels.indexOf(prior.access)<=accessLevels.indexOf(item.access)&&
+   (prior.mode===item.mode||item.mode==='auto')&&(!prior.public_search||item.public_search);
+  if(noReduction&&grant({...prior,access:item.access,mode:item.mode,public_search:item.public_search})===grant(item))
+   item={...item,continuous_from:prior.continuous_from??prior.version};
+ }
  const k=key(s,bundle);
  s.db.prepare('INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
   .run(k,s.vault.seal(k,item));
@@ -96,8 +107,10 @@ export function writeWorkspace(s:Store,item:Item,expected:number){
 export function workspaceIssue(w:Workspace,j:Job,provider?:Provider){
  if(!provider||provider.backend!=='codex'||destination(provider)!==w.destination||
     j.provider!==w.provider||j.approved_providers.length!==1||j.approved_providers[0]!==w.provider||
-    j.fallback||j.network!=='disabled'||j.classification!=='approved-copy'||j.workspace!=='isolated-copy'||
-    (j.assistant_id??'default')!==w.assistant_id)return '项目仅授权给选定的助手和站点，未开放搜索或跨站接力';
+    j.fallback||j.classification!=='approved-copy'||j.workspace!=='isolated-copy'||
+    (j.assistant_id??'default')!==w.assistant_id)return '项目仅授权给选定的助手和站点，不允许跨站接力';
+ if(j.network!=='disabled'&&(j.network!=='public-search'||w.public_search!==true))
+  return '工作区未授权公开搜索，请在项目设置中开启';
  const level=access(j);
  if(!level||accessLevels.indexOf(level)>accessLevels.indexOf(w.access))return '任务超出项目权限，请在工作台调整项目设置';
  if(w.mode==='commands'&&level==='exec'&&!j.command_review)return '此项目执行命令前需核对，请启用 command_review';
@@ -111,7 +124,10 @@ export function projectFiles(w:Workspace,j:Job,provider?:Provider){
  return files;
 }
 
-export function projectTools(level:Workspace['access'],mode:Workspace['mode']){
- return level==='exec'?{tools:['filesystem','shell'] as Job['tools'],file_access:undefined,command_review:mode==='commands'||undefined}:
-  {tools:['filesystem'] as Job['tools'],file_access:level,command_review:undefined};
+export function projectTools(level:Workspace['access'],mode:Workspace['mode'],search=false){
+ const tools:Job['tools']=['filesystem'];
+ if(level==='exec')tools.push('shell');
+ if(search)tools.push('research');
+ return {tools,network:search?'public-search' as const:'disabled' as const,
+  file_access:level==='exec'?undefined:level,command_review:level==='exec'&&mode==='commands'||undefined};
 }

@@ -17,6 +17,9 @@
 
 ## 功能概览
 
+- **边做边聊**　直接在终端下方补充要求，也可等本轮答复后再发。点「接管到本地 CLI」在系统窗口继续用同一会话。
+- **原任务接续**　「同步工作区」加入新文件并保留同名成果。休眠、保存结束后可直接追问。遇到未确认的执行，核对保存的副本后继续，旧命令不会自动重放。
+
 - **本地工作台（支持中英文切换）**：包含工作台、任务看板、调度队列、独立助手四个视图，内置离线 Markdown/代码渲染、会话归档与回收站管理。
 - **副本筛选与脱敏**：自动读取各级 `.gitignore`、`.relayignore`、`.relayprivacy`，启动前显示精确文件数、体积和 SHA-256。项目副本支持标准、大工程（最多 10,000 文件 / 单文件 8 GiB / 合计 16 GiB）和自定义三档。
 - **WSL2 内核级隔离**：在 WSL2 Ubuntu `amd64` 中通过 `systemd-run --user` + `bwrap` + Landlock + `seccomp` 运行固定版 Linux CLI，容器内看不到 `/mnt/c`、`/run/WSL`、`/run/docker.sock` 和宿主凭据。开启逐条命令确认后，`run` 不经 `/bin/bash`，按 `argv` 校验 `.rules` 并交由你点选放行。
@@ -47,7 +50,7 @@
 
 ### 1. 下载并启动工作台
 
-从 [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.1.3) 下载 `Relay-Workers-2.1.3.zip`，完整解压到空目录（保留 `.agents` 等隐藏目录），直接双击根目录的 `打开子代理工作台.cmd` 即可启动。
+从 [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.2.0) 下载 `Relay-Workers-2.2.0.zip`，完整解压到空目录（保留 `.agents` 等隐藏目录），直接双击根目录的 `打开子代理工作台.cmd` 即可启动。
 
 <details>
 <summary>可选：解压后校验 SHA256SUMS / 解除下载标记 / 本地目录启动</summary>

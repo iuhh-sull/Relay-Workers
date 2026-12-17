@@ -1,4 +1,5 @@
-import {action,post,validId,validateDetail,type Detail,type Job} from './protocol.js'
+import {readDetail} from './detail.js'
+import {action,validId,type Detail,type Job} from './protocol.js'
 import {btn,date,diffView,e,label,pairs,pre} from './view.js'
 
 type Dialog=(title:string,html:string,button?:string,submit?:(v:Record<string,string>)=>Promise<void>)=>void
@@ -39,7 +40,7 @@ export function compareDialog(d:Detail,jobs:Job[],valid:()=>boolean,dialog:Dialo
    ${choices.map(j=>`<option value="${e(j.id)}">${e(date(j.updated))} · ${e(j.assistant_id??label(j.role))} · ${e(j.title.slice(0,72))} · ${e(j.id.slice(0,8))}</option>`).join('')}
    </select></label>`,'在本机比较',async ({other})=>{
     if(!valid()||!validId(other)||!choices.some(j=>j.id===other))throw Error('会话已变化，请重新选择')
-    const b=validateDetail(await post<Detail>('detail',{id:other}),other)
+    const b=await readDetail(other)
     const request={left:stamp(d),right:stamp(b)}
     const load=async(file?:string)=>{
       const result=await action('local_compare',{...request,file})

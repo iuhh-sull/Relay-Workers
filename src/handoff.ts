@@ -1,5 +1,6 @@
 import {equalContent} from './permissions/file-content.js';
-import {config,fail,save,reason,type Files} from './policy.js';
+import {saveTurn} from './runtime/copy-io.js';
+import {config,fail,reason,type Files} from './policy.js';
 import {access,cancelled,read,type RecordJob} from './state.js';
 import {metric} from './gateway.js';
 import {ProviderLimit} from './limits.js';
@@ -57,7 +58,7 @@ export async function checkpoint(r:RecordJob,limit:ProviderLimit,box:Pick<Box,'c
  try{
   if(access(r.job)){
    const after=await box.collect();
-   const out=save(r.id,files,after,r.job,evidence,(r.reply||0)+1);
+   const out=await saveTurn(r,files,after,evidence,(r.reply||0)+1);
    r.result={...out,partial:true,answer:'未完成，已保留中断时的副本。',evidence:evidence.slice(-15),verified_exit_zero:false}
   }
   r.transfer_error=undefined;

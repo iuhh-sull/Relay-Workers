@@ -40,7 +40,7 @@ function grant(r:RecordJob,s:Store,files?:Map<string,Content>):Permit|undefined{
  const j=r.job,assistant=r.assistant_id??'default';
  if(rehearsal||r.status!=='awaiting_confirmation'||r.backend!=='codex'||r.pid||r.from||r.handoff||
     !j.bundle||!r.event||!access(j)||j.classification!=='approved-copy'||j.workspace!=='isolated-copy'||
-    j.network!=='disabled'||j.fallback||j.approved_providers.length!==1||j.approved_providers[0]!==r.provider)return;
+    j.fallback||j.approved_providers.length!==1||j.approved_providers[0]!==r.provider)return;
  const rule=assistantCeiling(assistant);
  if(scopeConflict(j,r.provider,rule)||rule.version!==(r.context?.configSnapshot?.ceiling?.version??0))return;
  const target=config.providers[r.provider],dest=r.context?.destination;
@@ -49,6 +49,8 @@ function grant(r:RecordJob,s:Store,files?:Map<string,Content>):Permit|undefined{
  if(w){
   if(w.mode==='confirm'||workspaceIssue(w,j,target)||r.context?.workspaceVersion!==w.version)return;
  }else{
+  // Static inbox grants never included consent to search the public web.
+  if(j.network!=='disabled')return;
   if(!rule.policy?.auto_start_bundles?.includes(j.bundle)||!rule.policy.providers?.includes(r.provider))return;
   const pins=getLocal<Pinned>(s,pinsKey(s,assistant));
   if(!pins||pins.version!==rule.version||!pins.sites.some(([name,value])=>name===r.provider&&value===dest))return;

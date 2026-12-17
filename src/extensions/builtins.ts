@@ -45,7 +45,7 @@ function inspectFile({data,json}:Material):z.infer<typeof facts>{
 async function inspectMcp(args:z.infer<typeof selected>,guard:Guard,source:Source){
  const [local,remote]=InMemoryTransport.createLinkedPair();
  const server=new McpServer({name:'relay-returned-file',version:'1.0.0'});
- const client=new Client({name:'relay-workbench',version:'2.1.3'});
+ const client=new Client({name:'relay-workbench',version:'2.2.0'});
  const name='file_info';
  server.registerTool(name,{inputSchema:selected,annotations:{readOnlyHint:true,openWorldHint:false}},
   async input=>{

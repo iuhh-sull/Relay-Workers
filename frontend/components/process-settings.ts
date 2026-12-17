@@ -6,6 +6,7 @@ type Dialog=(title:string,html:string,caption?:string,submit?:(fields:Record<str
 type Profile={version:number,agents?:string,skills:{id:string,text:string}[]}
 type Settings={model:string,effort:string|null,timeout:number,max_turns:number,token_budget:number,idle:boolean,idle_minutes:number,profile?:Profile}
 type State={job_id:string,event:number,revision:number,settings_token:string,current:Settings,desired:Settings,
+ reopen_limits?:Detail['reopen_limits'],
  pending:string[],assistant?:Profile,can_instruct:boolean,provider:string,live:boolean,change_model:boolean,models:string[],used:number,turns:number}
 const text=(zh:string,en:string)=>locale()==='en'?en:zh
 const names=()=>({
@@ -52,13 +53,29 @@ function fields(s:State){
 export async function processSettingsDialog(d:Detail,dialog:Dialog,refresh:()=>void){
  const api=(q:Data)=>action('local_process_settings',{job_id:d.job_id,...q})
  const s=await api({op:'get'}) as unknown as State
- if(s.job_id!==d.job_id||!s.settings_token||!s.current||!s.desired)throw Error(text('未能读取本次设置','Could not read task settings'))
+ if(s.job_id!==d.job_id||!s.settings_token||!s.current||(!s.desired&&!s.reopen_limits?.length))throw Error(text('未能读取本次设置','Could not read task settings'))
  const title=text('本次设置','Task settings')
  const save=async(q:Data)=>{
   const operation_id=crypto.randomUUID()
   const result=await api({revision:s.revision,expected_version:s.event,settings_token:s.settings_token,operation_id,...q})
   if(!result.ok||result.operation_id!==operation_id)throw Error(text('请重新核对保存回执','Check the save receipt'))
   refresh()
+ }
+ const limits=s.reopen_limits
+ if(limits?.length){
+  const labels=names(),max={timeout:604800,max_turns:100000,token_budget:50000000}
+  const fields=limits.map(key=>{
+   const min=1+Math.max(s.current[key],key==='max_turns'?s.turns:key==='token_budget'?s.used:0)
+   return `<label>${labels[key]} · ${text('原上限','Previous limit')} ${e(s.current[key])}
+    <input type="number" name="${key}" required min="${min}" max="${max[key]}" placeholder="${min} – ${max[key]}"></label>`
+  }).join('')
+  dialog(text('调整限额','Adjust limits'),`<section id="processSettings">
+   <p>${text('已用','Used')} · ${e(s.turns)} ${text('轮','turns')} · ${e(s.used)} Tokens</p>
+   <div class="grid">${fields}</div>
+   ${limits.includes('timeout')?'<p>'+text('新时限从下次打开终端开始计算。','The new timer starts when the terminal opens again.')+'</p>':''}
+   <small>${text('已用轮数和 Token 继续计入。保存后可继续此任务，不会自动发送消息。','Past turns and tokens still count. Saving enables continuation without sending a message.')}</small>
+   </section>`,text('保存限额','Save limits'),v=>save({op:'raise_limits',limits:Object.fromEntries(limits.map(k=>[k,Number(v[k])]))}))
+  return
  }
  let source:'keep'|'off'|'assistant'|'custom'='keep'
  dialog(title,fields(s),text('保存本次设置','Save for this task'),async v=>{

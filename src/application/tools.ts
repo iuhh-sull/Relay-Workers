@@ -56,7 +56,7 @@ export async function taskTools(input:unknown){
  if(q.op==='get'){
   const registry=(await component({action:'list'})).registered;
   const r=read(id);
-  return {...currentTools(r),files:[...snapshot(r).keys()],registry};
+  return {...currentTools(r),files:[...snapshot(r,{lazy:true}).keys()],registry};
  }
  const receipt=mutate(id,s=>once(s,'desk:tools:'+id,q.operation_id,q,()=>{
   const r=read(id),p=toolPolicy(r,s),i=inventory(r);

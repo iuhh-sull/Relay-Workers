@@ -1,3 +1,4 @@
+import {scopeFiles} from './scope-files.js'
 import {locale,t} from './i18n.js'
 import {patchIndex} from './patch-index.js'
 import {destinationNotice} from '../../shared/gateway.js'
@@ -114,8 +115,38 @@ export function sectionTabs(name:string){
 }
 const processButton=(d:Detail)=>d.process_settings?
   btn('processSettings',d.process_settings.pending.length?'本次设置 · 待生效':'本次设置'):''
-export function taskSettings(d:Detail){
-  return processButton(d)+(d.tool_status?btn('taskTools','本次工具 · '+d.tool_status.enabled.length+' 开启'):'')+
+export const syncText=(zh:string,en:string)=>locale()==='en'?en:zh
+export function workspaceSyncButton(d:Detail,scanning=false){
+  const sync=d.workspace_sync
+  if(!sync)return ''
+  const waiting=sync.state==='queued'||sync.state==='applying'
+  if(!sync.available&&!waiting&&!scanning)return ''
+  const label=scanning?syncText('正在扫描…','Scanning…'):sync.state==='queued'?syncText('等待同步','Sync queued'):
+    sync.state==='applying'?syncText('正在同步…','Syncing…'):syncText('同步工作区','Sync workspace')
+  const hint=syncText('只从已授权目录加入新文件，保留副本中的已有文件。','Add new files from the authorized folder. Keep existing files in the copy.')
+  return `<button type="button" data-do="syncWorkspace" title="${e(hint)}" ${waiting||scanning?'disabled':''}>${e(label)}</button>`
+}
+export function workspaceSyncStatus(d:Detail,details=false){
+  const sync=d.workspace_sync
+  if(!sync?.state)return ''
+  const conflicts=sync.conflicts??[]
+  const text=sync.state==='queued'?syncText('等待当前工具执行结束，随后加入新文件。','New files will be added when the current tool finishes.'):
+    sync.state==='applying'?syncText('正在加入新文件，已有文件保持不变。','Adding new files and keeping existing files unchanged.'):
+    sync.state==='failed'?syncText('工作区同步失败','Workspace sync failed'):
+    syncText('同步完成 · 新增 ','Sync complete · Added ')+(sync.added??0)
+  const counts=(conflicts.length?syncText(' · 冲突未覆盖 ',' · Conflicts kept ')+conflicts.length:'')+
+    (sync.warnings?syncText(' · 内容提醒 ',' · Content warnings ')+sync.warnings:'')+
+    (sync.skipped?syncText(' · 跳过 ',' · Skipped ')+sync.skipped:'')
+  if(details)return `<p>${e(text+counts)}</p>
+    ${sync.message?'<p>'+e(t(sync.message))+'</p>':''}
+    <p>${e(syncText('只加入新文件。保留副本中已有的内容，不改动原目录。','Only new files are added. Existing copies and the original folder are unchanged.'))}</p>
+    ${conflicts.length?'<h3>'+e(syncText('同名文件，已保留副本版本','Existing files kept in the copy'))+'</h3>'+pre(conflicts.join('\n')):''}`
+  if(sync.state==='done'&&!conflicts.length&&!sync.skipped&&!sync.warnings)return ''
+  return `<div class="alert" role="status">${e(text+counts)} ${btn('syncReport',syncText('同步详情','Sync details'))}</div>`
+}
+export function taskSettings(d:Detail,scanning=false){
+  return workspaceSyncButton(d,scanning)+(d.workspace_sync?.state?btn('syncReport',syncText('同步详情','Sync details')):'')+
+    processButton(d)+(d.tool_status?btn('taskTools','本次工具 · '+d.tool_status.enabled.length+' 开启'):'')+
     settings.map(k=>btn('tab',({logs:'详细事件日志',config:'配置快照',permissions:'权限与范围',memory:'任务记忆',extensions:'扩展管理'} as Record<string,string>)[k],k)).join('')+
     (!d.legacy&&d.bucket?btn('fileJob',d.bucket==='trash'?'恢复或永久删除':d.bucket==='archive'?'取消归档或删除':'归档或删除'):'')
 }
@@ -137,18 +168,30 @@ export function queueView(d:Detail,sentIds=new Set<string>()) {
       (legacy?'':btn('edit','修改',m.id)+btn('remove','撤回',m.id)+
         btn('up','上移',m.id,'',locked?'等待队首回执':!i?'已在开头':'')+
         btn('down','下移',m.id,'',locked?'等待队首回执':i===entries.length-1?'已在末尾':''))
-    return `<div class="entry"><small>${uncertain?'投递结果未知 · 请勿重发':pending?'等待客户端回执':legacy?'待发草稿':'排队 '+(i+1)}</small>${pre(m.message)}<div class="wrap">${ops}</div></div>`
+    return `<div class="entry"><small>${uncertain?'投递结果未知 · 请勿重发':pending?'等待客户端回执':legacy?'待发草稿':d.after_reply_id===m.id?'答复后自动发送，修改后需手动发送':'排队 '+(i+1)}</small>${pre(m.message)}<div class="wrap">${ops}</div></div>`
   }).join('')+(d.queue?.length?btn('clearQueue','清空队列','','danger',locked?'请先核对投递结果':''):'')
 }
 export function excludedNotice(x:Detail['excluded']){
   return x?`<p class="alert">部分文件未回收。受限 ${e(x.restricted)} 项，超出容量或数量 ${e(x.limits)} 项，读取失败 ${e(x.unreadable)} 项。未确认删除项。可先下载可用成果，终端在线时可让助手整理后重新提交。</p>`:''
 }
 export function banner(d:Detail,elapsed:number) {
+  if(d.can_reopen&&d.status==='completed'&&!d.live&&(!d.bucket||d.bucket==='main'))
+    return `<div class="alert" role="status">${t('已保存答复和副本。发送下一条消息时才会唤醒助手。')} ${btn('reopen','继续此任务','','primary')}</div>`
+  if(d.reopen_blocked&&d.status==='completed'&&!d.live&&(!d.bucket||d.bucket==='main')){
+    const reasons={timeout:'原任务时限已到',max_turns:'原任务轮数已用完',token_budget:'原任务 Token 预算已用完'}
+    const why=d.reopen_limits?.map(k=>t(reasons[k])).join(' · ')||t(d.reopen_blocked)
+    return `<div class="alert" role="status">${e(why)} ${d.reopen_limits?.length?btn('processSettings','调整限额','','primary'):''}</div>`
+  }
   if(d.command_review?.pending)return `<div class="alert" role="status">一条隔离命令在等你确认。暂未执行。
     ${btn('reviewCommand','查看命令',d.command_review.pending.execution_id,'primary')}
     ${btn('rejectCommand','拒绝这条',d.command_review.pending.execution_id)}</div>`
   const copy=d.recovery_files?btn('recoverFiles','取回中断副本'):''
   if(d.excluded&&d.status==='answered')return excludedNotice(d.excluded)+tab('changes')
+  if(d.rebuild?.review){
+    const reason=d.scope_conflict??d.rebuild.blocked
+    const text=d.rebuild.uncertain?'上次工具执行缺少回执。核对后可继续，旧命令不会自动重放。':'原终端已离线。核对保存的副本后可继续。'
+    return `<div class="alert" role="status"><span>${t(text)}</span> ${reason?e(t(reason)):btn('rebuild','核对后继续','','primary')}${copy}${tab('recovery')}</div>`
+  }
   if(d.recovery_files?.uncertain)return `<div class="alert">执行结果待核对。可取回 ${e(date(d.recovery_files.at))} 保存的副本，后续操作请先核实。${copy}${tab('recovery')}</div>`
   if (d.scope_conflict)return `<div class="alert">${e(d.scope_conflict)} ${copy}${tab('permissions')}</div>`
   if (d.rebuild||d.recovery_files)return `<div class="alert">原终端已断开，${e(date((d.rebuild??d.recovery_files)!.at))} 保存了本地进度。${d.rebuild?.blocked?e(d.rebuild.blocked)+'。':''}${copy}${d.rebuild&&!d.rebuild.blocked?btn('rebuild','核对同站恢复'):''}${tab('recovery')}</div>`
@@ -180,7 +223,7 @@ export function insights(d:Detail) {
   const next=d.status==='awaiting_confirmation'?'核对内容后，在对话中确认启动。':
     queue(d)[0]?.delivery_state==='uncertain'?'投递结果未知，请核对队首消息。':
     d.paused||d.status==='paused'?'任务已暂停。':gateway.notice(d)||
-    (queue(d).length?'答复后展开消息队列，发送队首消息。':
+    (d.after_reply_id&&queue(d)[0]?.id===d.after_reply_id?'答复后自动发送，接管期间等待归还。':queue(d).length?'答复后展开消息队列，发送队首消息。':
       d.demo&&d.status==='answered'?'输入数字继续统计，或接管终端手动输入。':'')
   return `${status(d.status,d.awaiting_input)}<p>${e(date(d.updated))} 更新 · 事件 ${e(d.event)}</p>
     ${next?`<h3>下一步</h3><p>${next}</p><div class="wrap">${queue(d).length?btn('showQueue','查看队列'):d.error||d.retry?tab('recovery'):tab('chat')}${d.files?.length?tab('changes'):''}</div>`:''}
@@ -240,7 +283,7 @@ export function scopeSummary(d:Detail,editable=false){
     ${d.auto_destinations?.length?'<p class="alert">已允许自动切站。上列站点都可能收到本单副本内容、后续消息和工具输出。仅在可安全重发的临时故障时切换，保留当前模型和隔离环境。</p>':''}
     ${d.instruction_files?.length?`<p>${d.instruction_issue?'已失效的说明':'已选项目说明'} · ${e(d.instruction_files.join('、'))}</p>`:''}
     ${d.extension_issues?.map(issue=>`<small>${e(issue.id)} 未加载 · ${e(issue.reason)}</small>`).join('')??''}
-    ${files.map((f,i)=>`<div class="scopeFile"><div class="row"><span>${e(f.file)} · ${f.bytes} 字节</span>${editable&&f.text?btn('previewInput','预览副本',String(i)):''}</div><small>SHA-256　${e(f.sha256)}</small></div>`).join('')}
+    ${scopeFiles(files,editable)}
     ${local?'':`<p>${mode==='exec'?'允许隔离环境内的通用命令。':''}${files.length?'所选文件的内容和工具输出可能发往该站。':''}成果需另行审查和采用。</p>`}
    </section>`
 }

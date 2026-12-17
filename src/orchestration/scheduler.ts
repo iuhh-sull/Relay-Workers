@@ -77,7 +77,7 @@ export function scheduleJob(job:Job,plan:Plan,operation:string,expected:number){
   }
  }
  if(!r.schedule&&r.status==='queued'){
-  const input_bytes=[...snapshot(r).values()].reduce((n,b)=>n+b.length,0);
+  const input_bytes=[...snapshot(r,{lazy:true}).values()].reduce((n,b)=>n+b.length,0);
   r.schedule={...plan,input_bytes};
   try{persist(r,r.event)}
   catch(e){
@@ -162,7 +162,7 @@ function capacitySnapshot(resources:Resources){
   if(usesSharedPool(limits,r.provider))limits.sharedSlots=limits.sharedSlots!-1;
   if(Number.isFinite(limits.tokens))limits.tokens-=r.job.token_budget||Infinity;
   if(Number.isFinite(limits.bytes))limits.bytes-=r.schedule?.input_bytes??
-   [...snapshot(r).values()].reduce((n,b)=>n+b.length,0);
+   [...snapshot(r,{lazy:true}).values()].reduce((n,b)=>n+b.length,0);
   if(r.schedule){
    const g=r.schedule.group;
    limits.byGroup.set(g,(limits.byGroup.get(g)??0)+1);

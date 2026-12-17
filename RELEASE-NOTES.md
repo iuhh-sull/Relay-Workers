@@ -1,6 +1,6 @@
-# Relay Workers v2.1.3 发版说明
+# Relay Workers v2.2.0 发版说明
 
-Relay Workers 2.1.3（工作台协议 `33`、受限客户端协议 `1`）是面向 Windows + WSL2 的外部 AI 助手隔离工作台与 MCP 调度层。原项目留在本地，只把筛选过的文本或独立副本放进 WSL2 隔离容器里执行，结果停在审查区由你自己决定是否合并。
+Relay Workers 2.2.0（工作台协议 `34`、受限客户端协议 `1`）是面向 Windows + WSL2 的外部 AI 助手隔离工作台与 MCP 调度层。原项目留在本地，只把筛选过的文本或独立副本放进 WSL2 隔离容器里执行，结果停在审查区由你自己决定是否合并。
 
 ## 下载与完整性核对
 
@@ -8,12 +8,12 @@ Relay Workers 2.1.3（工作台协议 `33`、受限客户端协议 `1`）是面�
 
 | 文件名 | 大小 | 包内文件数 | SHA-256 |
 |---|---|---|---|
-| `Relay-Workers-2.1.3.zip` | 2,184,731 B | 51 | `f5f3a1b501fc0cd6d198f289c5685fa92601778278ad1a5fc294fcec894f8c18` |
+| `Relay-Workers-2.2.0.zip` | 2,214,043 B | 51 | `47c786ca957eb10675cf53f9fdd58663c2da609f09fa5014c17e4776d0847069` |
 
 下载后请在 PowerShell 7 中核对压缩包摘要，再完整解压到新的空目录（保留 `.agents` 等隐藏目录），对照包内 `SHA256SUMS` 与脚本语法检查：
 
 ```powershell
-(Get-FileHash -Algorithm SHA256 -LiteralPath .\Relay-Workers-2.1.3.zip).Hash -eq 'f5f3a1b501fc0cd6d198f289c5685fa92601778278ad1a5fc294fcec894f8c18'
+(Get-FileHash -Algorithm SHA256 -LiteralPath .\Relay-Workers-2.2.0.zip).Hash -eq '47c786ca957eb10675cf53f9fdd58663c2da609f09fa5014c17e4776d0847069'
 
 # 进入解压后的新目录执行：
 Get-Content -LiteralPath .\SHA256SUMS | ForEach-Object {
@@ -23,6 +23,14 @@ Get-Content -LiteralPath .\SHA256SUMS | ForEach-Object {
 node.exe --check .\plugins\relay-workers\server.mjs
 node.exe --check .\plugins\relay-workers\client.mjs
 ```
+
+## 2.2.0 更新内容
+
+- **边做边聊与接管到本地 CLI**：运行中可直接在终端下方按 Enter 实时补充要求，或选择「答复后发送」「仅排队」；点「接管到本地 CLI」可在系统终端窗口连接同一个隔离会话。
+- **原任务接续与同步工作区**：在原任务内点「同步工作区」追加新文件并保留同名成果（不写回本机原目录）；休眠或保存结束后可直接追问，已用完的限额支持在工作台按需上调。
+- **主端协同与可靠恢复**：自动项目支持主端同步、追问和查询送达回执；命令未返回时保留等待编号，工具调用异常以失败回执交回助手；缺少真实执行回执时可在工作台核对副本后继续，旧命令不会自动重放。
+- **大工程性能与增量刷新**：降低中间检查点频率，复用未改动文件元数据，复制、打包与休眠校验移至后台线程；运行中详情页改用增量刷新。
+- **副本看图与工具增强**：支持让助手查看副本内的 PNG/JPEG/WebP/GIF 图片（自动去元数据并受读取权限控制）；支持授权工具清单与静态命令分组按序执行，混合回执优先局部遮蔽。
 
 ## 2.1.3 更新内容
 

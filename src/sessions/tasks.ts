@@ -85,6 +85,7 @@ export function previewChanges(seen:Map<string,string>){
  return changes;
 }
 function milestone(previous:RecordJob|undefined,next:RecordJob){
+ if(previous?.pid&&!next.pid&&next.status==='interrupted')return 'offline';
  if(previous&&(previous.generation??0)!==(next.generation??0))return 'generation';
  if(previous?.status!==next.status&&['interrupted','paused','sleeping','answered','completed','failed','cancelled','closed'].includes(next.status))
   return 'status';
