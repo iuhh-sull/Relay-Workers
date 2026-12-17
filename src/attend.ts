@@ -49,7 +49,8 @@ export function preview(r:RecordJob){
  return safe(['\n     Codex   /   外部任务确认\n',rehearsal?'本地演练 · 不访问站点，不运行命令':'站点   '+new URL(config.providers[r.provider].baseURL).host+'     '+r.model+'    effort '+(r.job.effort??'default'),
  rehearsal?'':destinationNotice(r.context?.configSnapshot??config.providers[r.provider],!!files.size)?.text??'',
  rehearsal?'':cliEffortNotice(r.job.effort),
- '角色   '+r.job.role+'     任务 '+r.id,'外发   '+r.job.classification+'    搜索 '+r.job.network,
+ '角色   '+r.job.role+'     任务 '+r.id,
+ r.context?.copyReport?.warning_count?'副本   已带入 '+r.context.copyReport.warning_count+' 项建议检查的文件，详情见工作台「本次范围」':'','外发   '+r.job.classification+'    搜索 '+r.job.network,
  '权限   '+(access(r.job)==='exec'?'隔离容器内命令执行，可访问镜像中全部工具':access(r.job)||'纯文本')+'   '+r.job.tools.join(', '),
  resources?'资源   '+resources.memory_gib+' GiB · '+(resources.loopback?'仅沙箱内 TCP 回环':'命令断网'):'',
  r.job.command_review?(r.context?.commandRules?'命令   由本单 .rules 检查，未匹配时请在工作台确认':'命令   每条需本人在工作台确认'):'',
@@ -73,7 +74,7 @@ async function confirm(r:RecordJob){
 }
 export type View={
  rows:number,cols:number,revision:number,lease?:ControlLease,keys?:(b:Buffer)=>void,
- write:(b:Buffer)=>void,controlled?:()=>boolean,received?:(input:any[])=>void,consumeEffort?:()=>EffortChoice|undefined
+ write:(b:Buffer,grid?:{rows:number,cols:number},replay?:boolean)=>void|Promise<string>,controlled?:()=>boolean,received?:(input:any[])=>void,consumeEffort?:()=>EffortChoice|undefined
 };
 type Exchange={
  req:Request,auxiliary:boolean,compact?:boolean,frames:Frames,network?:AbortController,
@@ -195,9 +196,14 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
   cols:Math.max(1,Math.min(800,Math.trunc(view?.cols||process.stdout.columns||100)))
  });
  let filter=new TerminalFilter(),recent='',sequence=0,saved=0,savedAt=0;
- const output=(b:Buffer)=>{
+ let deviceReply='';
+ const output=async(b:Buffer,grid=size(),replay=false)=>{
   const chunk=filter.push(b);if(!chunk.length)return;
-  if(view)view.write(chunk);else process.stdout.write(chunk);
+  if(view){
+   const reply=await view.write(chunk,grid,replay);
+   if(replay)deviceReply='';
+   else if(reply&&typeof reply==='string'&&deviceReply.length<512)deviceReply+=reply;
+  }else process.stdout.write(chunk);
   recent=(recent+chunk.toString()).slice(-32768);sequence++
  };
  const screen=(force=false)=>{
@@ -236,7 +242,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
   const files=snapshot(r);
   const freeze=async()=>{
    try{
-    await freezeWork(r,files,()=>box!.collect(),evidence);
+    await freezeWork(r,files,()=>box!.collect('checkpoint'),evidence);
     if(r.context!.workPoint)persist(r);
    }catch{
     // A failed additional checkpoint must not destroy a usable live PTY.
@@ -334,7 +340,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    state();note(r,wake.rebuild?'已核对原站恢复副本，待发消息留在队列':'已从检查点重建同站会话，收到队首消息');
    const accept=wake.accept;wake=undefined;accept();
    await freeze();
-   output(next.display)
+   await output(next.display,size(),true)
   }else if(!(await box.ask({op:'open',...launch})).opened)fail('终端启动失败');
   if(view)view.keys=onKey;
   else{process.stdin.setRawMode(true);process.stdin.resume();process.stdin.on('data',ttyKey)}
@@ -357,7 +363,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     declarations(next.methods);
     launchedRequest=true;
     completeRollover(r,confirmedPrompt);state();note(r,'已切换同站新会话，保留原工作区和累计用量');
-    filter=new TerminalFilter();recent='';output(next.display)
+    filter=new TerminalFilter();recent='';await output(next.display,size(),true)
    }finally{switching=false}
   };
   const dispatch=(x:Exchange)=>{
@@ -489,7 +495,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      Object.assign(r,next);Object.assign(launch,fresh);
      current={req:ready.request,auxiliary:false,frames:new Frames()};
      permits=[];keyCapacity=65536;frameCapacity=32;launchedRequest=true;
-     filter=new TerminalFilter();recent='';output(ready.display);
+     filter=new TerminalFilter();recent='';await output(ready.display,size(),true);
      await prior.close();
     }finally{unlock?.()}
    }catch(e){
@@ -699,7 +705,13 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    }
    const running=inventory(r)?.running;
    if(running&&toolPolicy(r).stop===running)extra.interrupt=running;
-   try{event=await box.ask({op:'poll',...extra,...(decisions.length?{decisions}:{}),...size(),keys:command||(hold||keys.length&&restricted()?'':keys.take(keyCapacity)),frames:batch})}
+   const grid=size();
+   // CPR is terminal protocol traffic. It must work without an observer and
+   // must never count as a user edit or be replayed after a session switch.
+   const report=deviceReply&&deviceReply.length<=keyCapacity&&!command?deviceReply:'';
+   if(report)deviceReply='';
+   const input=report?Buffer.from(report).toString('base64'):command||(hold||keys.length&&restricted()?'':keys.take(keyCapacity));
+   try{event=await box.ask({op:'poll',...extra,...(decisions.length?{decisions}:{}),...grid,keys:input,frames:batch})}
    catch(e){
     if(!saveFailed){
      if(!(e instanceof BridgeError)||e.code==='offline'||e.code==='sandbox_oom')throw e;
@@ -716,7 +728,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     releaseTurn?.();releaseTurn=undefined;
    }
    keyCapacity=event.keyCapacity??65536;frameCapacity=event.frameCapacity??32;
-   if(event.terminal)output(Buffer.from(event.terminal,'base64'));
+   if(event.terminal)await output(Buffer.from(event.terminal,'base64'),grid);
    declarations(event.box_methods);
    for(const e of event.events??[]){
     if(e.tool==='journal'){

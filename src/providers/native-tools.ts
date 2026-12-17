@@ -32,7 +32,7 @@ export function nativeCommand(name:'exec_command'|'write_stdin',args:any,live:Li
  if(args.workdir!==undefined){
   if(typeof args.workdir!=='string')reject('format');
   if(!['.','./','/work','/work/'].includes(args.workdir)){
-   try{cwd=safeName(args.workdir.replace(/^\/work\//,'').replace(/^(?:\.\/)+/,'').replace(/\/$/,''))}
+   try{cwd=safeName(args.workdir.replace(/^\/work\//,'').replace(/^(?:\.\/)+/,'').replace(/\/$/,''),true)}
    catch{reject('path')}
   }
  }

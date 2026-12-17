@@ -65,6 +65,14 @@ try{
   if(!pkg)continue;
   const l=['LICENSE','LICENSE.md','LICENSE.txt','LICENSE-MIT','License'].find(s=>fs.existsSync(pkg+'/'+s));
   if(l)notices.push(pkg.replace(/^node_modules\//,'')+'\n'+read(pkg+'/'+l))
+  // Both packages are built from the same xterm.js commit as @xterm/xterm
+  // but their npm archives omit the repository's MIT license file.
+  else if(pkg==='node_modules/@xterm/headless'||pkg==='node_modules/@xterm/addon-serialize'){
+   const meta=json(pkg+'/package.json');
+   if(meta.license!=='MIT'||!meta.commit||meta.commit!==json('node_modules/@xterm/xterm/package.json').commit)
+    throw Error('请核对终端组件许可证 '+meta.name);
+   notices.push(meta.name+'\n'+read('node_modules/@xterm/xterm/LICENSE'));
+  }
  }
  out('THIRD-PARTY.txt',notices.join('\n\n'));
  const files=fs.readdirSync(folder,{recursive:true}).sort().filter(p=>fs.statSync(folder+'/'+p).isFile());

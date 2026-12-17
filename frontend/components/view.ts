@@ -5,7 +5,7 @@ import type {Line} from './timeline.js'
 import {configuration} from './config-snapshot.js'
 import {parsePatch} from 'diff'
 import {answerText,escapeHTML,numberedDiff,type Layout} from './readable.js'
-import {active,direct,restorable,ended,idle,isRecord,pending,queue,type Data,type Detail,type Job} from './protocol.js'
+import {active,direct,restorable,ended,idle,isRecord,pending,queue,type CopyReport,type Data,type Detail,type Job} from './protocol.js'
 import {gatewayView,waiting,milestones} from './gateway-view.js'
 
 export const e=escapeHTML
@@ -195,6 +195,28 @@ export function insights(d:Detail) {
     ${!ended(d.status)?btn('cancel','取消任务','','danger'):''}</div>
     <p>${e(d.job_id)}</p>`
 }
+const scanReasons:Record<string,string>={
+  credentials:'可能含凭据',identity:'可能含个人信息',private_address:'可能含私有地址或用户目录',
+  path:'路径受限',link:'链接或特殊文件',unreadable:'无法读取',unsupported:'不支持的二进制格式',
+  script:'脚本文件',native:'本机二进制文件'
+}
+export function copyReportMarkup(report?:CopyReport){
+  if(!report)return ''
+  const group=(title:string,rows:CopyReport['warnings'],total:number)=>{
+    if(!Array.isArray(rows)||!Number.isSafeInteger(total)||total<=0)return ''
+    const list=rows.slice(0,500).map(({file,reason,line,column})=>{
+      const visible=typeof file==='string'&&file.length<=200&&!/[\\:\x00-\x1f\u202a-\u202e\u2066-\u2069]/.test(file)&&
+        !file.split('/').some(part=>!part||part==='.'||part==='..')
+      const position=[line,column].map((n,i)=>n&&Number.isSafeInteger(n)&&n>0?t(i?'列':'行')+' '+n:'').filter(Boolean)
+      const why=Object.hasOwn(scanReasons,reason)?scanReasons[reason]:'需要检查'
+      return '<li><code dir="auto">'+e(visible?file:t('文件名已隐藏'))+'</code><small>'+
+        e([...position,t(why)].join(' · '))+'</small></li>'
+    })
+    return '<details class="copyReport"><summary>'+e(t(title))+' · '+total+'</summary>'+
+      (list.length?'<ul>'+list.join('')+'</ul>':'')+(total>list.length?'<small>'+e(t('仅显示部分记录'))+'</small>':'')+'</details>'
+  }
+  return group('已带入，建议检查',report.warnings,report.warning_count)+group('已跳过及原因',report.restricted,report.restricted_count)
+}
 export function scopeSummary(d:Detail,editable=false){
   const files=d.inputs??[]
   const local=d.demo
@@ -210,6 +232,7 @@ export function scopeSummary(d:Detail,editable=false){
      ['原项目目录','不挂载'],...(d.sandbox?[['启动资源',d.sandbox.memory_gib+' GiB'+(mode==='exec'?(d.sandbox.loopback?' · 仅沙箱 TCP 回环':' · 命令断网'):'')] as [string,string]]:[]),
      ...(d.project?[['本机项目',d.project] as [string,string]]:[]),...(d.inputs?[['输入副本',files.length+' 个'] as [string,string]]:[]),[d.auto_destinations?.length?'自动切站范围':'接力候选',d.auto_destinations?.length?d.auto_destinations.join('、'):d.backup?label(d.backup)+' · 需另行确认':'无'],...(limits.length?[['任务预算',limits.join(' · ')] as [string,string]]:[])])}
     ${d.bundle?`<p>已绑定项目包 <code>${e(d.bundle)}</code></p>`:''}
+    ${copyReportMarkup(d.copy_report)}
     ${editable&&d.can_bind?`<div class="workBind">
       ${d.project_proposal?`<h3>助手建议的项目目录</h3><code>${e(d.project_proposal.folder)}</code>`:''}
       <div class="wrap">${btn('workspace',d.project_proposal?'核对并导入工作区':'导入或复用工作区','draft','primary')}
@@ -347,7 +370,8 @@ export function pane(d:Detail,name:string,extra?:Data,error?:string,lines:Line[]
   }
   const details=extra?.recent_attempts?Object.fromEntries(Object.entries(extra).filter(([key])=>key!=='recent_attempts')):extra
   const report=name==='changes'&&details?.patch?Object.fromEntries(Object.entries(details).filter(([k])=>k!=='patch')):details
-  const result=error?blank(error):report?structured(report):blank('正在读取…')
+  const result=error?blank(error):report?structured(report):name==='changes'?
+    '<div class="fileProgress"><span role="status">正在读取文件变更…</span><progress aria-label="正在读取文件变更…"></progress></div>':blank('正在读取…')
   const patch=typeof d.patch==='string'?d.patch:typeof extra?.patch==='string'?extra.patch:''
   const patchActions=d.patch_sha256&&!d.partial_manifest&&!d.export_error&&!d.legacy?
    '<div class="wrap">'+btn('downloadPatch','下载 changes.patch')+btn('copyApply','复制检查命令','check')+btn('copyApply','复制应用命令','apply')+'</div>'+

@@ -100,7 +100,7 @@ export function savedFiles(r:RecordJob,base:Files){
  return decodeWork(r,base,point).files;
 }
 function decodeWork(r:RecordJob,base:Files,point:WorkPoint){
- const files=new Map(base);
+ const files:Files=new Map(base);
  let evidence:any[]=[];
  if(point.changed||point.evidenceCount){
   const file=target(r.id,point.slot),stat=fs.lstatSync(file);

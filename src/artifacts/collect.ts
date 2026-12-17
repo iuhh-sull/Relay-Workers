@@ -7,16 +7,21 @@ const alias=(name:string)=>name.normalize('NFC').toLowerCase();
 
 // Do not let one non-exportable item prevent the user from receiving other
 // work. Incomplete listings are never proof of deletion or a complete snapshot.
-export async function collectCopy(ask:Ask,originals:ReadonlySet<string>=new Set(),baseline?:Files):Promise<Files>{
+export async function collectCopy(ask:Ask,originals:ReadonlySet<string>=new Set(),baseline?:Files,checkpointId?:string):Promise<Files>{
  const files:Files=new Map(),seen=new Set<string>();
  const expanded=!!baseline;
- const {files:entries,omitted=0}=await ask(expanded?{op:'list',expanded:true}:{op:'list'});
+ const {files:entries,omitted=0,unchanged}=await ask(expanded?
+  {op:'list',expanded:true,...(checkpointId?{checkpoint_id:checkpointId}:{})}:{op:'list'});
  if(!Array.isArray(entries)||entries.length>(expanded?22500:2500)||!Number.isSafeInteger(omitted)||omitted<0)
   fail('产物清单不完整');
  const excluded={restricted:omitted,limits:0,unreadable:0};
+ // Only interim snapshots may reuse a bridge-observed staging identity.
+ // Older bridges omit this list. Final exports always verify content hashes.
+ const reusable=new Set<number>(checkpointId&&Array.isArray(unchanged)&&unchanged.length<=entries.length&&
+  unchanged.every(i=>Number.isSafeInteger(i)&&i>=0&&i<entries.length)?unchanged:[]);
  const reserved=new Map([...originals].map(name=>[alias(name),name]));
- const list:Array<[string,number]>=[];
- for(const entry of entries){
+ const list:Array<[string,number,boolean]>=[];
+ for(const [i,entry] of entries.entries()){
   if(!Array.isArray(entry)||entry.length!==2)fail('产物清单不完整');
   const [name,size]=entry;
   if(typeof name!=='string'||!Number.isSafeInteger(size)||size<0)fail('无效文件信息');
@@ -25,14 +30,18 @@ export async function collectCopy(ask:Ask,originals:ReadonlySet<string>=new Set(
   const key=alias(name);
   if(seen.has(key)||reserved.has(key)&&reserved.get(key)!==name){excluded.restricted++;continue}
   seen.add(key);
-  list.push([name,size]);
+  list.push([name,size,reusable.has(i)]);
  }
  // Keep the selected files first when an environment produced many extras.
  list.sort(([a],[b])=>Number(originals.has(b))-Number(originals.has(a)));
  let total=0,outputs=0;
- for(const [name,size] of list){
+ for(const [name,size,unchanged] of list){
   const before=baseline?.get(name);
   if(before?.length===size){
+   if(unchanged){
+    files.set(name,before);
+    continue;
+   }
    const proof=await ask({op:'digest',name,size});
    if(proof?.unavailable){excluded.unreadable++;continue}
    if(proof?.sha256===contentHash(before)){
@@ -40,6 +49,9 @@ export async function collectCopy(ask:Ask,originals:ReadonlySet<string>=new Set(
     continue;
    }
   }
+  // Preserve an original Python extension only on an exact baseline
+  // match. Never publish a new or modified native module back to Windows.
+  if(/\.pyd$/i.test(name)){excluded.restricted++;continue}
   if(size>33554432||total+size>67108864||outputs>=500){excluded.limits++;continue}
   const res=await ask({op:'get',name});
   if(res?.unavailable===true){excluded.unreadable++;continue}

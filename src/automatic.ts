@@ -6,7 +6,7 @@ import {recordInteractions} from './context/index.js';
 import {z} from 'zod';
 import {JobRegistry} from 'codex-subagent-mcp/build/jobs.js';
 import {Box} from './box.js';
-import {save,clean,fail,config,resolveJobConfig,type Job,type Files} from './policy.js';
+import {save,clean,fail,config,resolveJobConfig,safeName,WorkerError,type Job,type Files} from './policy.js';
 import {type RecordJob,note,access,checkExtensions,instructions,create,lease,persist,persistPreview,cancelled} from './state.js';
 import {catalog,connect,errCode,observeSdk,recordUsage} from './gateway.js';
 import {elapsed,recordTiming,toolTime} from './transport/timing.js';
@@ -16,6 +16,15 @@ setTracingDisabled(true);
 const jobs=new JobRegistry({maxRunningJobs:Number.MAX_SAFE_INTEGER,retentionMs:3600000,maxFinishedJobs:40});
 export const active=new Map<string,AbortController>();
 export function shutdown(){jobs.cancelAll();for(const ctrl of active.values())ctrl.abort()}
+function copyPath(path:string){
+ try{return safeName(path.replace(/^\/work\//,'').replace(/^(?:\.\/)+/,''))}
+ catch(error){if(error instanceof WorkerError)return;throw error}
+}
+function rejectedFile(reason:'outside_work_dir'|'file_too_large_32mb'|'not_found'){
+ const message=reason==='outside_work_dir'?'Use a permitted relative path inside /work.':
+  reason==='file_too_large_32mb'?'Limit each file to 32 MiB.':'Check the file path with list_files.';
+ return JSON.stringify({error:reason,executed:false,message});
+}
 async function execute(r:RecordJob,files:Files,ctrl:AbortController,notify:(event:any,s:string)=>void){
  const j=r.job;
  checkExtensions(r);
@@ -49,7 +58,6 @@ async function execute(r:RecordJob,files:Files,ctrl:AbortController,notify:(even
    const event=(name:string)=>{limits();if(++r.meter.tools>j.max_turns*6&&j.max_turns)fail('工具调用超过上限');note(r,name);notify({type:'item.completed',item:{type:'command_execution'}},name)};
    const digest=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
    const executeOnce=async(name:string,args:unknown,invoke:()=>Promise<any>)=>{
-    event(name);
     const c=r.context??={};
     if(['started','uncertain'].includes(c.sdkExecution?.state))fail('尚有未核对的执行记录');
     const intent={execution_id:randomUUID(),name,args_sha256:digest(args),at:Date.now(),state:'started'};
@@ -68,22 +76,40 @@ async function execute(r:RecordJob,files:Files,ctrl:AbortController,notify:(even
      throw e;
     }
    };
-   tools.push(tool({name:'list_files',description:'List files in the isolated workspace',parameters:z.object({}),execute:async()=>{event('list_files');return clean(JSON.stringify(await measured(()=>b.ask({op:'list'})))).slice(0,12000)}}));
+   tools.push(tool({name:'list_files',description:'List files in the isolated workspace',parameters:z.object({}),execute:async()=>{event('list_files');return JSON.stringify(await measured(()=>b.ask({op:'list'}))).slice(0,12000)}}));
    tools.push(tool({name:'read_file',description:'Read UTF-8 file, relative path',parameters:z.object({path:z.string()}),execute:async({path})=>{
-    event('read_file');return clean(Buffer.from((await measured(()=>b.ask({op:'get',name:path}))).data,'base64').toString('utf8').slice(0,32000))
+    event('read_file');
+    const name=copyPath(path);
+    if(!name)return rejectedFile('outside_work_dir');
+    const file=await measured(()=>b.ask({op:'get',name}));
+    if(file.unavailable)return rejectedFile('not_found');
+    return Buffer.from(file.data,'base64').toString('utf8').slice(0,32000)
    }}));
    if(mode!=='read')tools.push(tool({name:'write_file',description:'Write UTF-8 file to the isolated copy',parameters:z.object({path:z.string(),text:z.string()}),execute:async({path,text})=>{
+    event('write_file');
+    // Reject bad arguments before recording an execution intent. Once the
+    // request reaches the bridge, a missing receipt must still stop the task.
+    const name=copyPath(path);
+    if(!name)return rejectedFile('outside_work_dir');
+    if(Buffer.byteLength(text)>32*1024**2)return rejectedFile('file_too_large_32mb');
     const write={tool:'write_file',state:'started'};
     tests.push(write);
     try{
-     await executeOnce('write_file',{path,text},()=>b.ask({op:'put',name:path,data:Buffer.from(text).toString('base64')}));
+     await executeOnce('write_file',{path:name,text},async()=>{
+      const result=await b.ask({op:'put',name,data:Buffer.from(text).toString('base64')});
+      if(result?.ok!==true)fail('写入回执不完整');
+      return result;
+     });
      write.state='finished';return 'ok'
     }catch(e){write.state='uncertain';ctrl.abort();throw e}
    }}));
    if(mode==='exec')tools.push(tool({name:'run',description:'Run a Linux shell command inside the offline throwaway container in /work',parameters:z.object({command:z.string()}),execute:async({command})=>{
+    event('run');
     const t=await executeOnce('run',{command},()=>b.ask({op:'exec',command,seconds:j.timeout}));
     const row={command:clean(command).slice(0,4000),code:t.code,timeout:t.timeout,truncated:t.truncated,stdout:clean(t.stdout)};
-    tests.push(row);return JSON.stringify(row)
+    // Only the local test report uses log redaction. The transport's
+    // outboundPayload inspects the original tool result before forwarding.
+    tests.push(row);return JSON.stringify({code:t.code,timeout:t.timeout,truncated:t.truncated,stdout:t.stdout})
    }}))
   }
   if(j.network==='public-search')tools.push(webSearchTool());

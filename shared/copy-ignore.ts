@@ -1,4 +1,5 @@
 import ignore from 'ignore'
+import {blockedCopyPath} from './copy-path.js'
 
 export const ruleFiles=['.gitignore','.relayignore','.relayprivacy'] as const
 export type RuleFile=typeof ruleFiles[number]
@@ -31,6 +32,9 @@ export class CopyIgnore {
   if(!path||path.includes('\\')||path.includes('\0')||/(^|\/)\.{0,2}(\/|$)/.test(path))
    throw Error('请核对副本相对路径')
   const slash=path.lastIndexOf('/'),leaf=path.slice(slash+1)
+  // Skip non-skill siblings before a bundle reader opens them. A direct
+  // request for the same path is still rejected by safeName.
+  if(/(?:^|\/)\.agents(?:\/|$)/.test(path)&&blockedCopyPath(path,directory))return true
   if(ruleFile(leaf)||/^(?:\.git|\.hg|\.svn|node_modules|\.env(?:\..*)?)$/i.test(leaf))return true
   if(directory&&this.directories.has(path))return this.directories.get(path)!
   const excluded=slash>=0&&this.excludes(path.slice(0,slash),true)||this.match(path,directory)

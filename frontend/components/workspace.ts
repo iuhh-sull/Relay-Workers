@@ -1,4 +1,5 @@
 import {capacityFields,mountCapacity} from './workspace-capacity.js'
+import {fileProgress} from './file-progress.js'
 import {sameCapacity} from '../../shared/project-capacity.js'
 import {action,acknowledge,validId,type Data,type Detail,type Page,type WorkspaceAccess,type WorkspaceMode,type WorkspaceSummary} from './protocol.js'
 import {btn,e} from './view.js'
@@ -8,17 +9,25 @@ import {accessLabels,amount,modeLabels,option,previewMarkup,skippedNotice,startL
 type Workspace=WorkspaceSummary&{folder:string,destination:string,identity:string,notes:string[],ignore:string}
 type List={items:Workspace[],bundles:string[],can_pick:boolean,sites:{provider:string,host:string,destination:string}[]}
 type Assistant={assistant_id:string,ceiling?:{policy?:{max_access:string,providers?:string[]}}}
-type Receipt={bundle:string,version:number,count:number,bytes:number,skipped:ProjectSkip,job_id?:string,revision?:number,event?:number}
+type Receipt={bundle:string,version:number,count:number,bytes:number,skipped:ProjectSkip,warning_count?:number,job_id?:string,revision?:number,event?:number}
 type Host={
   form:HTMLFormElement,
   dialog:(title:string,html:string,caption?:string,submit?:()=>Promise<void>)=>void,
   refresh:()=>void,openJob:(id:string)=>void,warn:(text:string)=>void,
   current:()=>Detail|undefined,guard:(d:Detail)=>void,page:()=>Page|undefined,
   assistant:()=>string,provider:()=>string|null,remember:(id:string)=>void,
-  run:(fn:()=>Promise<void>)=>Promise<void>
+  working:()=>boolean
 }
 type Edit={draft?:Detail,existing?:Workspace,withTask?:boolean}
-const rpc=async <T>(op:string,params:Data={})=>await action('local_workspace',{op,...params}) as T
+const stages:Record<string,string>={
+  preview:'正在扫描目录并检查忽略规则…',resolve:'正在核对工作区名称和目录…',
+  save:'正在检查文件并保存工作区…',use:'正在导入最新文件并创建隔离副本…',
+  pick:'等待选择本机目录…',list:'正在读取工作区…'
+}
+const rpc=async <T>(op:string,params:Data={})=>{
+  const send=async()=>await action('local_workspace',{op,...params}) as T
+  return stages[op]?fileProgress(stages[op],send):send()
+}
 const stamp=(d:Detail)=>({job_id:d.job_id,revision:d.revision,expected_version:d.event})
 const levels=['text','read','write','exec']
 const modeHint:Record<WorkspaceMode,string>={
@@ -79,7 +88,8 @@ export function workspaceFlow(host:Host){
   async function finish(receipt:Receipt,mode:WorkspaceMode,draft?:Detail,task?:string){
     if(!receipt.bundle||!Number.isSafeInteger(receipt.version))throw Error(t('工作区回执不完整，请刷新核对。'))
     selection=receipt.bundle
-    const skipped=skippedNotice(receipt.skipped)
+    const count=receipt.warning_count??0
+    const skipped=[Number.isSafeInteger(count)&&count>0?t('已带入，建议检查')+' '+count:'',skippedNotice(receipt.skipped)].filter(Boolean).join(' · ')
     if(!draft&&!task){
       host.refresh()
       host.warn([t('工作区已保存'),receipt.bundle,skipped].filter(Boolean).join(' · '))
@@ -93,7 +103,7 @@ export function workspaceFlow(host:Host){
     // the subsequent launch fails or its acknowledgement was lost.
     let issue=''
     if(mode!=='confirm'){
-      try{await acknowledge('confirm',{id,revision:receipt.revision,expected_version:receipt.event})}
+      try{await fileProgress('正在启动任务…',()=>acknowledge('confirm',{id,revision:receipt.revision,expected_version:receipt.event}))}
       catch(error){issue=t('项目已导入，请核对当前任务的启动状态。')+' '+String(error)}
     }
     host.openJob(id)
@@ -194,6 +204,8 @@ export function workspaceFlow(host:Host){
         </div>
         <p id="workHint"></p>
         ${capacityFields}
+        <label><input id="workSkills" type="checkbox" ${!existing||existing.include_skills===true?'checked':''}>
+          <span>带入项目技能 <code>.agents/skills</code></span></label>
         <details id="workOptions"${proposal?.bundle?' open':''}><summary>项目名称与忽略规则</summary>
           <label>项目名称<input id="workName" maxlength="64" value="${e(bundle)}" ${existing||draft?.project?'readonly':''} placeholder="留空自动命名"></label>
           <small>可使用英文、数字、短横线和下划线。</small>
@@ -220,6 +232,7 @@ export function workspaceFlow(host:Host){
         throw Error(t('可使用英文、数字、短横线和下划线。'))
       }
       const request={capacity:capacity(),folder:input('workFolder').value.trim(),bundle:name||preview?.bundle,
+        include_skills:input('workSkills').checked,
         assistant_id:select('workAssistant').value,provider:target.provider,destination:target.destination,
         access:select('workLevel').value,mode:select('workMode').value as WorkspaceMode,notes:[...notes],ignore:ignore(),
         identity:existing?.identity??preview?.identity,expected_version:existing?.version??0,
@@ -280,13 +293,22 @@ export function workspaceFlow(host:Host){
       area.replaceChildren()
     }
     const capacity=mountCapacity(root,existing?.capacity??proposal?.capacity,invalidate)
-    const inspect=(fn:()=>Promise<void>)=>{
-      if(busy)return
-      void host.run(async()=>{
-        busy=true
-        field('formError').textContent=''
-        try{await fn()}finally{busy=false;update()}
-      })
+    const inspect=async(fn:()=>Promise<void>)=>{
+      if(busy||host.working())return
+      // These reads never save or launch anything. Keep the dialog dismissible
+      // while preventing an overlapping preview or submission.
+      busy=true
+      submit.disabled=true
+      const actions=root.querySelectorAll<HTMLButtonElement>('#workPreview,#workPick,#workExpand,#workSuggest')
+      for(const button of actions)button.disabled=true
+      field('formError').textContent=''
+      try{await fn()}
+      catch(error){if(root.isConnected)field('formError').textContent=t(String(error))}
+      finally{
+        busy=false
+        for(const button of actions)button.disabled=false
+        if(root.isConnected)update()
+      }
     }
     const pick=field<HTMLButtonElement>('workPick')
     if(pick)pick.onclick=()=>inspect(async()=>{
@@ -299,9 +321,10 @@ export function workspaceFlow(host:Host){
     const listContents=async()=>{
       const value=folder.value.trim()
       if(!value){folder.focus();throw Error(t('请选择或粘贴项目目录。'))}
-      const data={capacity:capacity(),folder:value,bundle:name.value.trim()||undefined,notes:[...notes],ignore:ignore()}
+      const data={capacity:capacity(),folder:value,bundle:name.value.trim()||undefined,notes:[...notes],ignore:ignore(),include_skills:input('workSkills').checked}
       const result=await rpc<ProjectPreview>('preview',data)
-      if(!root.isConnected||value!==folder.value.trim()||data.bundle!==(name.value.trim()||undefined)||data.ignore!==ignore()||!sameCapacity(data.capacity,capacity()))return
+      if(!root.isConnected||value!==folder.value.trim()||data.bundle!==(name.value.trim()||undefined)||data.ignore!==ignore()||
+         data.include_skills!==input('workSkills').checked||!sameCapacity(data.capacity,capacity()))return
       preview=result
       area.innerHTML=localize(previewMarkup(result,notes))
       for(const toggle of area.querySelectorAll<HTMLInputElement>('[data-note]')){
@@ -327,6 +350,7 @@ export function workspaceFlow(host:Host){
       area.scrollIntoView({block:'nearest'})
     }
     field('workPreview').onclick=()=>inspect(listContents)
+    input('workSkills').onchange=()=>invalidate()
     folder.oninput=()=>invalidate(true)
     name.oninput=field('workIgnore').oninput=()=>invalidate()
     if(request)request.oninput=()=>{text=request.value;update()}

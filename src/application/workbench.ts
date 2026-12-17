@@ -93,7 +93,7 @@ function verifiedPatch(r:RecordJob){
 export function describe(id:string,live:boolean){
  const r=read(id),runtime=runtimeCapabilities(id);
  const effective=!rehearsal&&r.backend==='codex'?scopedJob(r.job,toolPolicy(r).choice):r.job;
- const staged=['awaiting_confirmation','queued'].includes(r.status)?snapshot(r):undefined;
+ const staged=['awaiting_confirmation','queued'].includes(r.status)?snapshot(r,{lazy:true}):undefined;
  const notesIssue=instructionIssue(r);
  let files=r.result?.artifacts,export_error=r.result?.export_error;
  if(r.result?.count>50){
@@ -101,7 +101,7 @@ export function describe(id:string,live:boolean){
   catch{files=undefined;export_error='无法核对完整成果清单，请检查本地存储'}
  }
  return {...status(r),...recordState(store(),id),demo:rehearsal,command:undefined,assistant_id:r.assistant_id,task:r.job.task,role:r.job.role,tools:effective.tools,network:effective.network,
-  process_settings:processSummary(r),
+  process_settings:processSummary(r),copy_report:r.context?.copyReport,
   project:projectOf(r),bundle:r.job.bundle,project_proposal:pendingProposal(r),can_bind:!rehearsal&&!live&&canBindDraft(r)&&staged?.size===0,dependencies:dependencySummary(r),instruction_files:r.context?.extensions?.resources,instruction_issue:notesIssue,
   scope_conflict:staged||r.pid||r.context?.restorable||r.context?.workPoint?siteIssue(r)??projectIssue(r)??scopeConflict(r.job,r.provider)??notesIssue:undefined,
   recovery_files:!live?recoveryFilesInfo(r):undefined,

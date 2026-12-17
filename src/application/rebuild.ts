@@ -1,9 +1,10 @@
-import {checkCopyText} from '../permissions/material.js';
+import {addWarning} from '../permissions/copy-report.js';
+import {checkStoredContent} from '../permissions/bundle.js';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {z} from 'zod';
-import {checkText,config,fail,jobInput,safeName,textFile,validate} from '../policy.js';
+import {checkText,config,fail,jobInput,safeName,validate} from '../policy.js';
 import {cancelled,dir,lease,messages,read,readCheckpoint,snapshot,type RecordJob} from '../state.js';
 import {requireActive} from '../permissions/active.js';
 import {bindingFingerprint} from '../runtime/idle.js';
@@ -55,7 +56,7 @@ function plan(q:z.infer<typeof preview>){
  const {files,point,evidence}=thawWork(r,snapshot(r));
  for(const [name,data] of files){
   safeName(name);
-  checkCopyText(textFile(data)??data.toString('latin1'));
+  addWarning(files,checkStoredContent(data,name));
  }
  const manifest=inputManifest(files);
  // Do not include the transport error, headers, partial stream, raw tool
@@ -67,7 +68,7 @@ function plan(q:z.infer<typeof preview>){
   Buffer.byteLength(evidenceText))+evidenceText);
  const detail={id:q.id,revision:r.revision,version:r.event,generation:r.generation??0,
   checkpoint:checkpoint.id,at:point.at,provider:r.provider,model:r.model,effort:r.job.effort??'default',
-  usage:r.meter,files:manifest,changed:point.changed,steps,prompt};
+  usage:r.meter,files:manifest,copy_report:files.copy_report,changed:point.changed,steps,prompt};
  return {r,files,prompt,evidence,detail:{...detail,proof:digest(detail)}};
 }
 export function previewRebuild(input:unknown){return plan(preview.parse(input)).detail}

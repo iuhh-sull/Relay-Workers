@@ -75,6 +75,7 @@ export function terminalSocket(server:Server,base:string,cookie:string,origin:()
   });
  });
  const stop=(session?:DeskSession)=>{
+  session?.screen.dispose();
   for(const [client,view] of viewers)if(!session||session===view)client.close(1000);
  };
  server.on('close',()=>{stop();sockets.close()});

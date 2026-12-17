@@ -9,7 +9,7 @@ const label=z.string().trim().min(1).max(128).transform(checkText);
 const owner={assistant_id:label.optional(),project_id:label.optional(),job_id:label.optional()};
 const read=z.strictObject({
  op:z.literal('retrieve'),...owner,query:z.string().trim().max(512).refine(q=>!q.includes('\0')).default(''),
- tags:z.array(label).max(32).default([]),file:z.string().transform(safeName).optional(),
+ tags:z.array(label).max(32).default([]),file:z.string().transform(file=>safeName(file)).optional(),
  since:z.int().nonnegative().default(0),until:z.int().nonnegative().default(Number.MAX_SAFE_INTEGER),
  limit:z.int().min(1).max(200).default(50),offset:z.int().nonnegative().default(0)
 });

@@ -19,7 +19,7 @@ import {pickFolder} from './storage.js';
 
 const source={
  folder:workspaceSchema.shape.folder,bundle:projectId.optional(),
- notes:projectOptions.notes,ignore:projectOptions.ignore,capacity:projectOptions.capacity
+ notes:projectOptions.notes,ignore:projectOptions.ignore,capacity:projectOptions.capacity,include_skills:projectOptions.include_skills
 };
 const change={expected_version:z.int().nonnegative(),operation_id:z.uuid()};
 const start={task:jobInput.shape.task.optional(),draft:z.strictObject({
@@ -60,8 +60,8 @@ export function localWorkspace(input:unknown){
  }
  if(q.op==='preview'){
   const bundle=alias(q),version=lookupWorkspace(bundle)?.version??0;
-  const {files,bytes,skipped,identity,notes,ignore}=readProjectSource(q.folder,q);
-  return {bundle,version,identity,count:files.size,bytes,skipped,notes,suggestions:ignore,files:[...files.keys()]};
+  const {files,bytes,skipped,restricted,warnings,warning_count,identity,notes,ignore}=readProjectSource(q.folder,q);
+  return {bundle,version,identity,count:files.size,bytes,skipped,restricted,warnings,warning_count,notes,suggestions:ignore,files:[...files.keys()]};
  }
  const {operation_id,expected_version}=q;
  const previous=operationResult(store(),domain,operation_id,q);
@@ -80,12 +80,14 @@ export function localWorkspace(input:unknown){
  if(draft&&(!canBindDraft(draft)||draft.provider!==provider||(draft.assistant_id??'default')!==assistant_id||
     draft.context?.destination!==target||draft.job.project_id&&draft.job.project_id!==bundle))
   fail('草稿与项目、助手或站点不匹配，请重新核对');
- const {files,identity,bytes,skipped}=readProjectSource(folder,{expectedIdentity:source.identity,notes,ignore,capacity});
+ // Older grants did not include hidden project skill directories.
+ const include_skills=source.include_skills??(q.op==='save'&&!expected_version);
+ const {files,identity,bytes,skipped}=readProjectSource(folder,{expectedIdentity:source.identity,notes,ignore,capacity,include_skills});
  if(!files.size)fail('没有可导入的文件，请检查忽略规则或选择其他目录');
  const version=expected_version+Number(q.op==='save');
  const w=workspaceSchema.parse({folder:path.resolve(folder),bundle,assistant_id,provider,destination:target,
-  identity,access,mode,notes,ignore,capacity,version,updated:Date.now(),count:files.size,bytes});
- const receipt={ok:true,bundle,version,count:files.size,bytes,skipped};
+  identity,access,mode,notes,ignore,capacity,include_skills,version,updated:Date.now(),count:files.size,bytes});
+ const receipt={ok:true,bundle,version,count:files.size,bytes,skipped,warning_count:files.copy_report?.warning_count??0};
  const approval=(s:Store)=>{
   requireSite(w);
   if(q.op==='save')writeWorkspace(s,w,expected_version);

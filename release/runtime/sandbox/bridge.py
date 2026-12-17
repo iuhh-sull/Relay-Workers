@@ -1,6 +1,6 @@
 """Only runs in the private Linux mount and network namespaces."""
 import hashlib, uuid, base64, json, os, pathlib, signal, subprocess, sys, tempfile, shutil
-import contextlib, fcntl, select, shlex, socket, stat, time
+import contextlib, fcntl, re, select, shlex, socket, stat, time
 root = pathlib.Path('/work')
 CODEX = '/usr/local/bin/codex'
 PRIVATE_LOOPBACK = os.environ.get('RELAY_PRIVATE_LOOPBACK') == '1'
@@ -31,24 +31,43 @@ def error_code(exc):
     return 'invalid_arguments' if isinstance(exc,(TypeError, KeyError)) else 'bridge_error'
 
 
-def copy_parts(name):
-    if not isinstance(name, str) or not name or len(name) > 200 or '\x00' in name:
+# Mirror shared/copy-path.ts, including the distinction between an allowed
+# directory and a file that may be read, written, patched or collected.
+_reserved = re.compile(r'^(?:credentials?|auth|settings|secrets?|passwords?|tokens?|config\.toml|'
+                       r'id_rsa|id_ed25519|con|prn|aux|nul|com\d|lpt\d)(?:\.|$)', re.I | re.ASCII)
+_dangerous = re.compile(r'\.(?:dpapi|pem|key|pfx|p12|kdbx|env|lnk|url|bat|cmd|vbs|com|scr|'
+                        r'exe|dll|msi|reg|hta|cpl|sys)$', re.I | re.ASCII)
+
+
+def copy_parts(name, directory=False):
+    if not isinstance(name, str) or not name or re.search(r'[<>:"\\|?*\x00-\x1f]', name):
         raise ValueError('invalid relative path')
     name = name.removeprefix(str(root) + '/')
     parts = name.split('/')
     while parts and parts[0] == '.':
         parts.pop(0)
-    if not parts or any(not part or part in ('.','..') or '\\' in part for part in parts):
+    if not parts or len('/'.join(parts).encode('utf-16-le')) > 400:
         raise ValueError('invalid relative path')
-    if any(part.startswith('.') and part not in ('.gitignore','.editorconfig','.gitattributes') for part in parts):
-        raise ValueError('hidden path')
+    agents = parts.index('.agents') if '.agents' in parts else -1
+    if agents >= 0:
+        depth = len(parts) - agents
+        if (depth > 1 and parts[agents+1] != 'skills') or (not directory and depth < 4):
+            raise ValueError('hidden path')
+    for index, part in enumerate(parts):
+        folder = directory or index < len(parts)-1
+        if not part or part.endswith(('.', ' ')) or part.lower() == 'node_modules':
+            raise ValueError('invalid relative path')
+        if part.startswith('.') and index != agents and (folder or part not in ('.gitignore','.editorconfig','.gitattributes')):
+            raise ValueError('hidden path')
+        if _dangerous.search(part) or (part.lower() != ('auth' if folder else 'settings.css') and _reserved.match(part)):
+            raise ValueError('invalid relative path')
     return parts
 
 
 @contextlib.contextmanager
-def parent(name, create=False):
+def parent(name, create=False, *, directory=False):
     """Walk only real directories beneath the mounted copy. Never follow a link."""
-    parts = copy_parts(name)
+    parts = copy_parts(name, directory)
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     fd = os.open(root, flags)
     try:
@@ -71,7 +90,7 @@ def directory(path):
     if not path:
         yield None
         return
-    with parent(path) as (fd, leaf):
+    with parent(path, directory=True) as (fd, leaf):
         child = os.open(leaf, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
         try:
             yield child
@@ -266,6 +285,28 @@ def patch_copy(patch):
         return dict(ok=True, changed=list(changes))
 
 
+# Only the host bridge process remembers the initial identities. Nothing in
+# the writable project (including a forged mtime) is a checkpoint manifest.
+staged_files = {}
+
+
+def staged_identity(entry):
+    return (entry.st_dev, entry.st_ino, entry.st_mode, entry.st_nlink,
+            entry.st_size, entry.st_mtime_ns, entry.st_ctime_ns)
+
+
+def remember_staged(q):
+    name = q['name']
+    staged_files.pop(name, None)
+    checkpoint = q.get('checkpoint_id')
+    if not checkpoint or terminal or candidate:
+        return
+    with parent(name) as (fd, leaf):
+        entry = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+        regular(entry)
+        staged_files[name] = (checkpoint, staged_identity(entry))
+
+
 def put_block(q):
     # Host-only staging, before any shell or CLI can observe a partial copy.
     if terminal or candidate:
@@ -286,6 +327,8 @@ def put_block(q):
             if st.st_size != offset:
                 raise ValueError('invalid arguments')
             stream.write(data)
+    if offset+len(data) == size:
+        remember_staged(q)
     return {'next':offset+len(data)}
 
 
@@ -519,6 +562,7 @@ def dispatch(q):
             return {'unavailable':True}
     if op=='put':
         write_copy(q['name'], base64.b64decode(q['data'],validate=True))
+        remember_staged(q)
         return {'ok':True}
     if op=='get':
         try:
@@ -531,13 +575,16 @@ def dispatch(q):
     if op=='edit':
         return edit_copy(q['path'], q['old_text'], q['new_text'])
     if op=='list':
-        return list_copy(q.get('path'), 22500 if q.get('expanded') else 2500)
+        checkpoint = q.get('checkpoint_id') if q.get('expanded') and not q.get('path') else None
+        return list_copy(q.get('path'), 22500 if q.get('expanded') else 2500, checkpoint)
     raise ValueError()
 
 
-def list_copy(path=None, maximum=2500):
+def list_copy(path=None, maximum=2500, checkpoint=None):
     with directory(path) as base:
         files=[]
+        unchanged=[]
+        markers={'unchanged':unchanged} if checkpoint else {}
         omitted=0
         cache={'__pycache__', 'node_modules', '.pytest_cache', '.git', '.cache', '.venv'}
         def record_error(_):
@@ -546,12 +593,14 @@ def list_copy(path=None, maximum=2500):
         # Prune dependency and build caches before the inventory limit.
         for folder, dirs, names, fd in os.fwalk('.' if base is not None else root, dir_fd=base,
                                                follow_symlinks=False, onerror=record_error):
+            relative_dir = pathlib.Path(path) / folder if base is not None else pathlib.Path(folder).relative_to(root)
             dirs[:]=sorted(name for name in dirs if name not in cache)
             for name in list(dirs):
                 try:
+                    copy_parts(str(relative_dir / name), directory=True)
                     if stat.S_ISDIR(os.stat(name,dir_fd=fd,follow_symlinks=False).st_mode):
                         continue
-                except OSError:
+                except (ValueError, OSError):
                     pass
                 dirs.remove(name)
                 omitted+=1
@@ -559,16 +608,15 @@ def list_copy(path=None, maximum=2500):
                 try:
                     entry=os.stat(name,dir_fd=fd,follow_symlinks=False)
                     regular(entry)
-                    relative=str(pathlib.Path(path or '') / folder / name) if base is not None else str((pathlib.Path(folder)/name).relative_to(root))
-                    relative.encode('utf8')
-                    if len(relative)>200:
-                        raise ValueError()
+                    relative='/'.join(copy_parts(str(relative_dir / name)))
+                    if checkpoint and staged_files.get(relative) == (checkpoint, staged_identity(entry)):
+                        unchanged.append(len(files))
                     files.append([relative,entry.st_size])
                 except (ValueError,OSError):
                     omitted+=1
                 if len(files)>=maximum:
-                    return {'files':files,'omitted':omitted+1}
-        return {'files':files,'omitted':omitted}
+                    return {'files':files,'omitted':omitted+1,**markers}
+        return {'files':files,'omitted':omitted,**markers}
 
 
 def record(event_id, event):

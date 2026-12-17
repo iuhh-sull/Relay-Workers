@@ -213,3 +213,117 @@ test('CLI 嵌套读文件回执按原始代码检查，脱敏提示对应源码�
   assert.doesNotMatch(item.input[0].output,/synthetic-value|10\.0|hidden/)
  }
 })
+
+test('源码语义只豁免 Blender 矩阵、npm 包对象和无字面凭据的引用，工具原文不变',async()=>{
+ const {copyFinding,maskCopyIdentity}=await import('../src/privacy.ts')
+ const {outputFiles}=await build({entryPoints:['src/permissions/material.ts'],write:false,bundle:true,platform:'node',format:'esm'})
+ const {checkCopyText,checkText,CopyTextError}=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].contents).toString('base64'))
+ const py='import bpy\npoint = ob.matrix_world@a.co\nrot = sc@Matrix.Translation((1, 2, 3))\nreturn ground.matrix_world@v.co\n'
+ const npm='  "cookie": {\n    "version": "0.7.2",\n    "resolved": "https://registry.npmjs.org/cookie/-/cookie-0.7.2.tgz"\n  }'
+ const js=[
+  'const client = {apiKey: env.XXX, nested: {apiKey: this.config.apiKey}};',
+  'const headers = {Authorization: `Bearer ${this.options.apiKey}`};',
+  'const password = Buffer.from(payload.password, "utf8");',
+  'const testEnv = {API_KEY: \'synthetic-key\'};'
+ ].join('\n')
+ for(const [file,source] of [['src/valley.py',py],['app-private/package-lock.json',npm],['src/client.ts',js]]){
+  assert.equal(checkCopyText(source,file),source)
+  assert.equal(copyFinding(source),undefined)
+  assert.equal(maskCopyIdentity(source),source)
+  for(const output of [source,JSON.stringify({content:[{type:'text',text:JSON.stringify(source)}]}),
+   JSON.stringify({exit_code:0,output:source})]){
+   const req={input:[{type:'custom_tool_call_output',call_id:'raw',output}]}
+   assert.deepEqual(outboundPayload(req,false,key),{blocked:false,findings:[]})
+   assert.equal(req.input[0].output,output)
+  }
+ }
+ assert.equal(checkCopyText('"cookie": {','app-private/package-lock.json'),'"cookie": {')
+ assert.throws(()=>checkCopyText('"cookie": {"sid":"private-data"}','config.json'),CopyTextError)
+ assert.throws(()=>checkCopyText('"cookie": {"sid":"private-data"}','package-lock.json'),CopyTextError)
+ assert.throws(()=>checkCopyText(npm+', "password": "private-data"','package-lock.json'),CopyTextError)
+ for(const text of ['ob.matrix_world@a.co','mail@example.org','a@b.co','apiKey: env.XXX',"API_KEY: 'synthetic-key'"]){
+  assert.throws(()=>checkText(text))
+  assert.throws(()=>checkCopyText(text,'memo.txt'),CopyTextError)
+ }
+ for(const text of ['person@example.org','contact = "ob.matrix_world@a.co"','# ground.matrix_world@v.co',
+  'x = """\npoint = ob.matrix_world@a.co\n"""','x = ob.matrix_world@a.com']){
+  assert.throws(()=>checkCopyText(py+text,'valley.py'),e=>e instanceof CopyTextError&&e.kind==='身份信息')
+ }
+ assert.equal(maskCopyIdentity(py+'mail@example.org'),py+'[email]')
+ for(const raw of ['// apiKey = "private-data"','/* Authorization: Bearer private-data */',
+  'const token = "apiKey: private-data";','const apiKey = env.KEY || "private-data";',
+  'const apiKey = env.KEY\n  ?? "private-data";','const apiKey = this.config.apiKey + "private-data";',
+  'const password = Buffer.from("private-data", "base64");','const password = Buffer.from(value || "private-data");',
+  'const o = {apiKey: "synthetic-key-private-data"};', 'const o = {apiKey: env.KEY, secret: "private-data"};',
+  'const o = {Authorization: `Bearer ${this.options.apiKey}private-data`};',
+  'const o = {Authorization: `Bearer private-data${this.options.apiKey}`};',
+  'const o = {Authorization: `Bearer ${this.options.apiKey || "private-data"}`};',fake]){
+  const code=js+'\n'+raw
+  assert.throws(()=>checkCopyText(code,'client.ts'),e=>e instanceof CopyTextError&&e.code==='copy_sensitive'&&
+    e.kind==='凭据格式'&&e.line===5&&e.column>0&&!e.message.includes('private-data'),raw)
+  const req={input:[{type:'function_call_output',call_id:'bad',output:JSON.stringify({output:code,exit_code:0})}]}
+  const result=outboundPayload(req,false,key)
+  assert.equal(result.findings[0]?.action,'已省略本项',raw)
+  assert.doesNotMatch(JSON.stringify(req),/private-data/)
+ }
+})
+
+test('本机工具调用历史按源码检查，JSON 参数、原生补丁和代码模式原样保留',()=>{
+ const source=['point = ob.matrix_world@v.co','const client = {apiKey: env.XXX};',
+  'const password = Buffer.from(payload.password, "utf8");',
+  'const route = "http://127.0.0.1:3000/api/health";',
+  '"cookie": {"version":"0.7.2"}'].join('\n')
+ const args=JSON.stringify({path:'test.js',text:source})
+ const patch='*** Begin Patch\n*** Add File: test.js\n+'+source.replaceAll('\n','\n+')+'\n*** End Patch'
+ const req={input:[
+  {type:'function_call',name:'write_file',namespace:'mcp__box',call_id:'store',arguments:args},
+  {type:'custom_tool_call',name:'apply_patch',call_id:'patch',input:patch},
+  {type:'custom_tool_call',name:'exec',namespace:'functions',call_id:'tools',
+   input:'// @exec: {"yield_time_ms":100}\ntext(await tools.mcp__box__write_file('+args+'));\n'+
+    'text(await tools.mcp__box__apply_patch('+JSON.stringify({patch})+'))'},
+  {type:'function_call',name:'exec_command',call_id:'command',arguments:JSON.stringify({cmd:'echo http://localhost:3000/demo'})},
+  {type:'function_call',name:'exec_command',call_id:'shell',
+   arguments:JSON.stringify({cmd:'exec "$RELAY_TASK_SHELL" -c '+ "'"+source+"'"})}
+ ]}
+ const before=structuredClone(req)
+ assert.deepEqual(outboundPayload(req,false,key,profile),{blocked:false,findings:[]})
+ assert.deepEqual(req,before)
+})
+
+test('敏感调用只省略对应参数，保留协议、相邻调用和工具回执',()=>{
+ const safe={type:'function_call',call_id:'ok',name:'read_file',namespace:'box',arguments:'{"path":"index.ts"}'}
+ const result={type:'custom_tool_call_output',call_id:'exec',output:'Finished successfully'}
+ for(const text of ['person@example.org',key,fake,profile+'\\notes','/home/sample/notes','http://10.2.3.4/service',
+    'password="private-data"','apiKey: env.XXX || "private-data"', '-----BEGIN PRIVATE KEY-----']){
+  const args=JSON.stringify({path:'file.js',text:'const config = {apiKey: env.KEY};\n'+text})
+  const direct={type:'function_call',name:'mcp__box__write_file',call_id:'save',arguments:args}
+  const nested={type:'custom_tool_call',name:'exec',namespace:'functions',call_id:'exec',status:'completed',
+   input:'text(await tools.mcp__box__write_file('+args+'))'}
+  const req={input:[structuredClone(safe),direct,nested,structuredClone(result)]}
+  const report=outboundPayload(req,false,key,profile)
+  assert.equal(report.blocked,false)
+  assert.equal(report.findings.length,2)
+  assert.ok(report.findings.every(x=>x.action==='已省略本项'&&x.source==='工具调用历史'))
+  assert.deepEqual(JSON.parse(direct.arguments),{})
+  assert.match(nested.input,/已省略/)
+  assert.deepEqual(req.input[0],safe)
+  assert.deepEqual(req.input[3],result)
+  assert.deepEqual(req.input.map(v=>[v.type,v.call_id]),[
+   ['function_call','ok'],['function_call','save'],['custom_tool_call','exec'],['custom_tool_call_output','exec']])
+  assert.ok(!JSON.stringify({req,report}).includes(text))
+  assert.deepEqual(outboundPayload(req,false,key,profile),{blocked:false,findings:[]})
+ }
+})
+
+test('工具历史例外不适用于检索、伪装的用户输入或调用以外字段',()=>{
+ const local='http://127.0.0.1:3000/health'
+ const call={type:'function_call',name:'exec_command',call_id:'id',arguments:JSON.stringify({cmd:local})}
+ for(const item of [{...call,role:'user'},{...call,role:'developer'},{...call,name:'web__run'},
+   {...call,namespace:'web',name:'run'},{...call,call_id:''},{...call,id:key},
+   {...call,metadata:{password:'private-data'}},{role:'user',content:'const apiKey = env.KEY;'},
+   {type:'custom_tool_call',call_id:'search',name:'exec',input:'text(await tools.web__run({"url":"'+local+'"}))'}]){
+  assert.equal(outboundPayload({input:[item]},false,key,profile).blocked,true)
+ }
+ assert.equal(publicSearchArguments({open:[{url:local}]}),false)
+ assert.ok(outboundPayload({input:[{...call,arguments:key}]},true,key,profile).blocked)
+})

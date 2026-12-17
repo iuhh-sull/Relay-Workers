@@ -32,7 +32,7 @@ import {exportedArchive,exportedArtifact,exportedPatch} from './artifacts/review
 const address=path.join(state,'desk.json');
 const sessions=new Map<string,DeskSession>();
 const delay=(ms:number)=>new Promise(r=>setTimeout(r,ms));
-const protocol=32;
+const protocol=33;
 const archive=(pid:number)=>path.join(state,'desk-'+pid+'.json');
 function discover(file=address){
  try{

@@ -18,7 +18,7 @@ test('工作区容量、快照分块认证与 Python 桥接，未改动的大素
   "export {writeSnapshot,readSnapshot} from './src/permissions/input-snapshot.ts'",
   "export {Box} from './src/box.ts'",
   "export {Vault} from './src/storage/crypto.ts'",
-  "export {diskSize} from './src/permissions/file-content.ts'",
+  "export {diskSize,blockBytes} from './src/permissions/file-content.ts'",
   "export {largeCapacity,maxCapacity} from './shared/project-capacity.ts'"
  ].join('\n'),resolveDir:process.cwd()},outfile,platform:'node',format:'esm',target:'node24',bundle:true,packages:'external',
  define:{RELAY_REHEARSAL:'false','process.env.LOCALAPPDATA':JSON.stringify(path.join(tmp,'control'))}})
@@ -26,13 +26,29 @@ test('工作区容量、快照分块认证与 Python 桥接，未改动的大素
  const file=path.join(folder,'scene.blend'),bytes=68*1024**2+31
  fs.writeFileSync(file,Buffer.from('BLENDER\0test-snapshot-data'))
  fs.truncateSync(file,bytes)
+ // Each incidental email-like fragment straddles a different block boundary.
+ const fragments=Buffer.from('H@s8.xM\0k@M9.vQ')
+ const offsets=[api.blockBytes-2,2*api.blockBytes-10]
+ const scene=fs.openSync(file,'r+')
+ try{
+  for(const pos of offsets)assert.equal(fs.writeSync(scene,fragments,0,fragments.length,pos),fragments.length)
+ }finally{fs.closeSync(scene)}
  fs.writeFileSync(path.join(folder,'scene.py'),'print(1)')
- for(let i=0;i<501;i++)fs.writeFileSync(path.join(folder,'tiny-'+i+'.md'),'ok')
- const small=api.readProjectSource(folder)
+ const skills=new Map()
+ for(let i=1;i<=37;i++){
+  const name='demo-'+i,relative='.agents/skills/'+name+'/SKILL.md'
+  const data=Buffer.from('---\nname: '+name+'\ndescription: Demo '+i+'\n---\n示例 '+i+'\n')
+  fs.mkdirSync(path.dirname(path.join(folder,relative)),{recursive:true})
+  fs.writeFileSync(path.join(folder,relative),data)
+  skills.set(relative,data)
+ }
+ for(let i=0;i<501-skills.size;i++)fs.writeFileSync(path.join(folder,'tiny-'+i+'.md'),'ok')
+ const small=api.readProjectSource(folder,{include_skills:true})
  assert.equal(small.files.size,500)
  assert.equal(small.skipped.oversize,1)
- const first=api.readProjectSource(folder,{capacity:api.largeCapacity})
+ const first=api.readProjectSource(folder,{capacity:api.largeCapacity,include_skills:true})
  assert.equal(first.files.size,503)
+ assert.deepEqual([...first.files.keys()].filter(f=>f.endsWith('/SKILL.md')).sort(),[...skills.keys()].sort())
  const id=randomUUID(),vault=new api.Vault(randomBytes(32)),target=path.join(tmp,'snapshot.json')
  const staged=api.writeSnapshot(target,id,first.files,vault)
  assert.ok(fs.statSync(target).size<bytes+1024**2)
@@ -40,6 +56,7 @@ test('工作区容量、快照分块认证与 Python 桥接，未改动的大素
  assert.throws(()=>api.writeSnapshot(path.join(tmp,'stale'),id,first.files,vault),/已变化/)
  const restored=api.readSnapshot(target,id,staged,vault)
  assert.equal(restored.get('scene.blend').length,bytes)
+ for(const [name,data] of skills)assert.deepEqual(restored.get(name),data,name)
  assert.throws(()=>api.readSnapshot(target,randomUUID(),staged,vault),/认证/)
  const bridge=spawn('python3',['-I','-B','-c',[
    'import pathlib, runpy, sys',
@@ -59,11 +76,21 @@ test('工作区容量、快照分块认证与 Python 桥接，未改动的大素
  }
  await task.stage(restored)
  assert.equal(fs.statSync(path.join(box,'scene.blend')).size,bytes)
+ const stagedScene=fs.openSync(path.join(box,'scene.blend'),'r')
+ try{
+  for(const pos of offsets){
+   const actual=Buffer.alloc(fragments.length)
+   assert.equal(fs.readSync(stagedScene,actual,0,actual.length,pos),actual.length)
+   assert.deepEqual(actual,fragments)
+  }
+ }finally{fs.closeSync(stagedScene)}
+ for(const [name,data] of skills)assert.deepEqual(fs.readFileSync(path.join(box,name)),data,name)
  fs.writeFileSync(path.join(box,'scene.py'),'print(2)')
  const after=await task.collect()
  assert.equal(after.size,503)
  assert.equal(after.excluded,undefined)
  assert.equal(after.get('scene.blend'),restored.get('scene.blend'))
+ for(const [name,data] of skills)assert.deepEqual(after.get(name),data,name)
  assert.equal(after.get('scene.py').toString(),'print(2)')
  assert.equal(fs.readFileSync(path.join(folder,'scene.py'),'utf8'),'print(1)')
  const fd=fs.openSync(target,'r+')

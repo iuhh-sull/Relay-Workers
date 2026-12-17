@@ -4,13 +4,24 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {fail} from '../core/errors.js';
 import type {Job} from '../task-policy.js';
-import {safeName,checkText,checkCopyText} from './material.js';
+import {safeName} from './material.js';
+import {recordInput,textWarning,type CopyFinding,type CopyReport} from './copy-report.js';
+import {checkBinary,isBinaryAsset,scanChunks} from './binary-scan.js';
 import {CopyIgnore,ruleFile,ruleFiles,readRule} from '../../shared/copy-ignore.js';
 
-export type Files=Map<string,Content>&{excluded?:{restricted:number,limits:number,unreadable:number}};
+export type Files=Map<string,Content>&{excluded?:{restricted:number,limits:number,unreadable:number},copy_report?:CopyReport};
 export function textFile(data:Content){
  if(!Buffer.isBuffer(data))return;
  try {if(data.includes(0))return;return new TextDecoder('utf-8',{fatal:true}).decode(data)}catch{return}
+}
+export function checkStoredContent(data:Content,file:string,mask=false):CopyFinding|undefined{
+ if(Buffer.isBuffer(data)){
+  const text=textFile(data);
+  return text===undefined?checkBinary(data,file):textWarning(text,file,mask);
+ }
+ // Rebuild may contain the original encrypted, chunked project snapshot.
+ // Consume every block so its authentication and final digest are checked.
+ return scanChunks(file,data.chunks(),undefined,{stored:true,mask}).warning;
 }
 export function readBundle(dataRoot:string,j:Pick<Job,'bundle'|'network'|'provider'|'selected_files'>):Files{
  const files:Files=new Map();if(!j.bundle)return files;
@@ -50,11 +61,10 @@ export function readBundle(dataRoot:string,j:Pick<Job,'bundle'|'network'|'provid
   const buf=fs.readFileSync(p);
   if(buf.length!==st.size||expected&&expected!==createHash('sha256').update(buf).digest('hex'))fail('已选文件有变化，请重新审核');
   const txt=textFile(buf);
-  if(txt===undefined&&!/\.(png|jpe?g|webp|wav|ogg|mp3|mp4|glb|blend|stl|pdf|bin|zip|pak|dds)$/i.test(rel))fail('不支持的二进制输入');
-  if(reviewed){
-   if(txt!==undefined)checkCopyText(txt,rel);
-   if(txt===undefined||reviewed[rel]!==createHash('sha256').update(buf).digest('hex'))fail('授权后副本有变化，请重新审核')
-  }else if(txt!==undefined)checkCopyText(txt,rel);else checkText(buf.toString('latin1'));
+  if(txt===undefined&&!isBinaryAsset(rel))fail('不支持的二进制输入');
+  if(reviewed&&(txt===undefined||reviewed[rel]!==createHash('sha256').update(buf).digest('hex')))
+   fail('授权后副本有变化，请重新审核');
+  recordInput(files,rel,txt===undefined?checkBinary(buf,rel):textWarning(txt,rel));
   files.set(rel,buf)
  }
  function walk(d:string,sub:string){
@@ -64,7 +74,7 @@ export function readBundle(dataRoot:string,j:Pick<Job,'bundle'|'network'|'provid
    if(ruleFile(name)&&ruleFile(name)!==name&&!fs.existsSync(path.join(d,ruleFile(name)!)))
     fail('请使用小写 .gitignore、.relayignore 或 .relayprivacy 文件名');
    if(omit.excludes(sub+name,item.isDirectory()))continue;
-   const rel=safeName(sub+name),p=path.join(d,name),st=plain(p);
+   const rel=safeName(sub+name,item.isDirectory()),p=path.join(d,name),st=plain(p);
    if(st.isDirectory()){walk(p,rel+'/');continue}
    if(files.size>=500)fail('过滤后材料包超过 500 个文件，请补充忽略规则或分批选择');
    include(rel,p,st)

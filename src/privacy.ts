@@ -3,7 +3,7 @@ import {find as links} from 'linkifyjs';
 
 // Classification is based on the transport envelope and granted capabilities,
 // never on an origin label asserted by a model or by a web page.
-type Source='公开检索结果'|'公开模型历史'|'文件或工具输出'|'任务输入'|'模型历史'|'协议字段'|'本地指令';
+type Source='公开检索结果'|'公开模型历史'|'文件或工具输出'|'工具调用历史'|'任务输入'|'模型历史'|'协议字段'|'本地指令';
 const identityFinding='请核对身份信息与代码语义';
 type Finding={source:Source,kind:string,action:'阻断',line?:number,column?:number};
 const token=/(?<![a-z0-9_])(?:sk-[a-z0-9_-]{18,}|(?:ghp|gho|ghs|hf|github_pat)_[a-z0-9_]{24,})(?![a-z0-9_-])/gi;
@@ -13,6 +13,48 @@ const opaque=new Set(['id','call_id','encrypted_content','prompt_cache_key','ite
 const field=/^(?:api[_-]?key|authorization|cookie|password|secret|access[_-]?token)$/i;
 const control=/[\x00-\x08\x0b-\x1f\x7f]/g;
 const norm=(s:string)=>s.replace(/[\\/]+/g,'/').toLowerCase();
+
+// Only local calls have source-bearing arguments. Keep user messages,
+// instructions, hosted searches and all correlation metadata on their own path.
+const localTool=/^(?:exec_command|write_stdin|(?:mcp__box__)?(?:list_files|read_file|write_file|edit_file|apply_patch|run))$/;
+function historyField(item:any){
+ if(typeof item?.call_id!=='string'||!item.call_id||item.role!=null&&item.role!=='assistant')return;
+ if(item.type==='function_call'&&[undefined,null,'mcp__box','box'].includes(item.namespace)&&localTool.test(item.name))
+  return 'arguments';
+ if(item.type==='custom_tool_call'&&[undefined,null,'functions'].includes(item.namespace)&&
+    ['exec','functions.exec','apply_patch'].includes(item.name)&&typeof item.input==='string'&&
+    !item.input.includes('tools.web__run'))return 'input';
+}
+
+// box-adapter emits JSON literals inside these exact code-mode wrappers.
+// Decode only lossless envelopes, without executing JavaScript or dropping
+// unknown text, duplicate keys, or a second call on the same line.
+function historyContent(value:string,field:string){
+ const payload=(wire:string)=>{
+  const data=JSON.parse(wire);
+  if(JSON.stringify(data)!==wire)throw Error();
+  // Native commands quote the entire script as one literal. Restore only
+  // the exact launcher form so code is not mistaken for a string literal.
+  const prefix="exec \"$RELAY_TASK_SHELL\" -c '";
+  if(typeof data?.cmd==='string'&&data.cmd.startsWith(prefix)&&data.cmd.endsWith("'")){
+   const cmd=data.cmd.slice(prefix.length,-1).replaceAll("'\\''","'");
+   if(prefix+cmd.replaceAll("'","'\\''")+"'"===data.cmd)data.cmd=cmd;
+  }
+  return data;
+ };
+ try{
+  if(field==='arguments')return payload(value);
+  if(!value.startsWith('text(await tools.')&&!value.startsWith('// @exec: '))return;
+  const body=value.replace(/^\/\/ @exec: \{(?:"(?:yield_time_ms|max_output_tokens)":\d+,?){1,2}\}\n/,'');
+  const calls=body.split(';\n');
+  if(calls.length>500)return;
+  return calls.map(line=>{
+   const match=/^text\(await tools\.(\w+)\(([\s\S]*)\)\)$/.exec(line);
+   if(!match||!localTool.test(match[1]))throw Error();
+   return payload(match[2]);
+  });
+ }catch{return}
+}
 
 export function inspectPayload(req:any,publicOnly:boolean,key:string,profile:string=''){
  const findings:Finding[]=[];
@@ -34,10 +76,10 @@ export function inspectPayload(req:any,publicOnly:boolean,key:string,profile:str
    if(field.test(k)&&x.trim()&&!/^(?:redacted|\[redacted\]|none|null|\*+|<[^<>]+>|\$\{[A-Z_]+\})$/i.test(x.trim())){
     record(src,'结构化认证字段','阻断');return x
    }
-   if(src==='文件或工具输出'){
+   if(src==='文件或工具输出'||src==='工具调用历史'){
     // The CLI wraps MCP content in JSON and read_file returns a JSON
     // string inside it. Inspect the decoded text without rewriting the wire.
-    const content=boxContent(x);
+    const content=src==='文件或工具输出'?boxContent(x):depth===0?historyContent(x,k):undefined;
     if(content!==undefined){
      visit(content,src,'',depth+1);
      return x
@@ -61,6 +103,8 @@ export function inspectPayload(req:any,publicOnly:boolean,key:string,profile:str
    for(const name of Object.keys(x)){
     if(blocked)break;
     if(key&&name.includes(key)){record(src,'当前站点的实际凭据','阻断');break}
+    if(src==='工具调用历史'&&(copyFinding(name)||/^(?:passwd|(?:refresh|id)[_-]?token)$/i.test(name)||
+      field.test(name)&&typeof x[name]!=='string')){record(src,'敏感参数字段','阻断');break}
     x[name]=visit(x[name],src,name,depth+1)
    }
   }
@@ -75,10 +119,13 @@ export function inspectPayload(req:any,publicOnly:boolean,key:string,profile:str
   req.input.forEach((item:any,i:number)=>{
    const tool=['function_call_output','custom_tool_call_output'].includes(item?.type);
    const source:Source=item?.role==='user'?'任务输入':['system','developer'].includes(item?.role)?'本地指令':publicOnly&&(item?.role==='assistant'||['function_call','custom_tool_call','web_search_call'].includes(item?.type))?'公开模型历史':'模型历史';
-   if(tool&&typeof item==='object'){
+   const history=!publicOnly&&historyField(item);
+   if((tool||history)&&typeof item==='object'){
     for(const name of Object.keys(item)){
      if(key&&name.includes(key)){record('协议字段','当前站点的实际凭据','阻断');break}
-     item[name]=visit(item[name],name==='output'?(publicOnly?'公开检索结果':'文件或工具输出'):'协议字段',name)
+     const origin:Source=history===name?'工具调用历史':tool&&name==='output'?
+      (publicOnly?'公开检索结果':'文件或工具输出'):'协议字段';
+     item[name]=visit(item[name],origin,name)
     }
    }else req.input[i]=visit(item,source)
   })
@@ -87,10 +134,16 @@ export function inspectPayload(req:any,publicOnly:boolean,key:string,profile:str
 }
 
 function boxContent(value:string):unknown{
- if(!value.startsWith('{"content":[')&&!value.startsWith('"'))return;
+ if(!value.startsWith('{"')&&!value.startsWith('"'))return;
  try{
   const data=JSON.parse(value);
   if(typeof data==='string')return data;
+  // unified_exec and box.run may return source inside a JSON output field.
+  // Visit all fields of a canonical envelope, never just its display text.
+  if((typeof data?.output==='string'||typeof data?.stdout==='string')&&
+     Object.keys(data).every(k=>/^(?:output|stdout|stderr|chunk_id|wall_time_seconds|exit_code|session_id|original_token_count|code|timeout|truncated|isolated)$/.test(k))&&
+     Object.values(data).every(v=>v===null||['string','number','boolean'].includes(typeof v))&&
+     JSON.stringify(data)===value)return data;
   if(!Array.isArray(data?.content)||!data.content.every((v:any)=>v?.type==='text'&&typeof v.text==='string'))return;
   // Do not discard fields, duplicate JSON keys or arbitrary objects.
   if(JSON.stringify(data)!==value||Object.keys(data).some(k=>k!=='content'&&k!=='isError')||
@@ -105,6 +158,19 @@ function boxContent(value:string):unknown{
 export function outboundPayload(req:any,publicOnly:boolean,key:string,profile=''){
  const filtered:{source:Source,kind:string,action:'已局部遮蔽'|'已省略本项',line?:number,column?:number}[]=[];
  if(!publicOnly&&Array.isArray(req.input))for(const item of req.input){
+  const history=historyField(item);
+  if(history&&item[history]!=null){
+   // Probe only the historical arguments. The full request below still
+   // checks IDs, tool names and all other fields before it leaves the relay.
+   const {findings}=inspectPayload({input:[{type:item.type,name:item.name,call_id:item.call_id,
+    [history]:item[history]}]},false,key,profile);
+   const hit=findings[0];
+   if(hit?.source==='工具调用历史'){
+    item[history]=history==='arguments'?'{}':'// 本机已省略此项历史参数。请查看原回执，勿重放。';
+    filtered.push({...hit,action:'已省略本项'});
+   }
+   continue;
+  }
   if(!['function_call_output','custom_tool_call_output'].includes(item?.type)||
       typeof item?.call_id!=='string'||!item.call_id||item.output==null)continue;
   const probe=(output:unknown)=>inspectPayload({input:[{type:item.type,output}]},false,key,profile);
@@ -227,8 +293,54 @@ export const redact=createRedactor();
 // empty placeholders or environment references with no inline fallback.
 const placeholder=/\b(?:api[_-]?key|password|passwd|secret|(?:access|refresh|id)[_-]?token)["']?[ \t]*[:=][ \t]*(?:""|''|\[redacted\]|"\[redacted\]"|'\[redacted\]'|process\.env\.[a-z_][a-z0-9_]*|(?:os\.environ|process\.env)\[[ \t]*["'][a-z_][a-z0-9_]*["'][ \t]*\]|(?:os\.getenv|os\.environ\.get)\([ \t]*(?:"[a-z_][a-z0-9_]*"|'[a-z_][a-z0-9_]*')[ \t]*\))(?=[ \t]*(?:[,;})\]\r\n]|\/\/|#|$))/gi;
 const shortColumn=/\b(?:sk|pk)_(?!(?:live|test|prod|secret)_)[a-z]{2,8}_[a-z]{2,8}\b(?!-)/g;
-function credentialOffset(text:string){
+// Check just the RHS of a source assignment. This is a deliberately small
+// expression grammar, not a general "looks like code" exception. In
+// particular no literal fallback, concatenation, arbitrary call or computed
+// property access can be part of a reference.
+const jsIdentifier=String.raw`[a-zA-Z_$][\w$]*`;
+const variable=String.raw`(?:${jsIdentifier}(?:\.${jsIdentifier}){0,5})`;
+const reference=String.raw`(?:(?:process\.)?env\.${jsIdentifier}|this\.(?:(?:config|options)\.)?${jsIdentifier})`;
+const buffer=String.raw`Buffer\.from\([ \t]*${variable}(?:[ \t]*,[ \t]*(?:"(?:utf-?8|base64|hex)"|'(?:utf-?8|base64|hex)'))?[ \t]*\)`;
+const bearerTemplate='`Bearer[ \\t]+\\$\\{[ \\t]*'+variable+'[ \\t]*\\}`';
+const codeValue=new RegExp('^(?:'+[reference,buffer,bearerTemplate,'"synthetic-key"',"'synthetic-key'"].join('|')+')');
+const codeField=/\b(?:authorization|cookie|password|passwd|api[_-]?key|secret|(?:access|refresh|id)[_-]?token)["']?[ \t]*[:=][ \t]*/gi;
+function sourceReferences(text:string,name:string){
+ // Match the package label alone. Contents, including other properties on
+ // the same line, must still undergo the complete credential scan.
+ const npm=/(?:^|\/)(?:package-lock|npm-shrinkwrap|package)\.json$/i.test(name);
+ if(npm||!name)text=text.replace(/"cookie"[ \t]*:[ \t]*(?=\{)/g,(key,index)=>{
+  const start=index+key.length+1;
+  const tail=text.slice(start,start+256);
+  const packageEntry=/^\s*"(?:version|resolved|integrity|requires|dependencies)"\s*:/.test(tail);
+  const fragment=start+tail.length===text.length&&!tail.trim();
+  return packageEntry||fragment?' '.repeat(key.length):key;
+ });
+ if(name&&!/\.(?:[cm]?[jt]sx?|vue|svelte)$/i.test(name))return text;
+ // Blank the recognised span only for the classifier. The original copy
+ // and outbound bytes remain intact, as do offsets and all adjacent fields.
+ let end=0;
+ const fragments:string[]=[];
+ for(const m of text.matchAll(codeField)){
+  const from=m.index+m[0].length;
+  const value=codeValue.exec(text.slice(from,from+1024))?.[0];
+  if(!value)continue;
+  const to=from+value.length;
+  const tail=text.slice(to,to+512);
+  if(to+tail.length<text.length&&!tail.trim())continue;
+  if(!/^[ \t]*(?:[,;})\]]|\/\/|[\r\n]|$)/.test(tail)||
+     /^[ \t]*(?:\/\/[^\r\n]*)?[\r\n]\s*[+|&?.\[*/-]/.test(tail))continue;
+  if(value.startsWith('`')&&!/^authorization\b/i.test(m[0]))continue;
+  if(/^['"]/.test(value)&&!/^api[_-]?key\b/i.test(m[0]))continue;
+  // Leave identifiers in scope for the independent token checks.
+  const stop=from+(value.startsWith('`')?'`Bearer'.length:0);
+  fragments.push(text.slice(end,m.index),' '.repeat(stop-m.index));
+  end=stop;
+ }
+ return end?fragments.join('')+text.slice(end):text;
+}
+function credentialOffset(text:string,sourceName?:string){
  if(text.search(credential)===-1)return -1;
+ if(sourceName!==undefined)text=sourceReferences(text,sourceName);
  const blank=(v:string)=>' '.repeat(v.length);
  return text.replace(placeholder,blank).replace(shortColumn,blank).search(credential);
 }
@@ -244,19 +356,51 @@ function plausibleId(value:string,line:string){
  const sum=[7,9,10,5,8,4,2,1,6,3,7,9,10,5,8,4,2].reduce((n,k,i)=>n+k*Number(value[i]),0);
  return '10X98765432'[sum%11]===value[17].toUpperCase();
 }
-function identityInCopy(s:string){
+// The Blender expressions ob.matrix_world@v.co and sc@Matrix.Translation(...)
+// resemble email addresses. Match just these Python operand shapes, outside
+// comments and string literals. Advance once across successive candidates.
+function blenderOperator(text:string,name:string){
+ const python=/\.pyi?$/i.test(name);
+ let at=0,quote='',comment=false;
+ return (part:string,pos:number)=>{
+  if(name&&!python||!/^((?:[a-zA-Z_]\w*\.)+matrix_(?:world|local|basis)@[a-zA-Z_]\w*\.co|[a-zA-Z_]\w*@Matrix\.(?:Translation|Rotation|Scale))$/.test(part))return false;
+  const tail=text.slice(pos+part.length,pos+part.length+12);
+  const call=part.includes('@Matrix.');
+  if(/^[.\w-]/.test(tail)||call&&!/^\s*\(/.test(tail))return false;
+  const before=text.slice(Math.max(0,pos-160),pos);
+  if(!python&&!call&&!/(?:[=(:,\[+*/-]|\b(?:return|yield))\s*$/.test(before))return false;
+  while(at<pos){
+   const ch=text[at++];
+   if(comment){if(ch==='\n')comment=false;continue}
+   if(quote){
+    if(ch==='\\'){at++;continue}
+    if(text.startsWith(quote,at-1)){at+=quote.length-1;quote=''}
+    continue
+   }
+   if(ch==='#'){comment=true;continue}
+   if(ch==='"'||ch==="'"){
+    quote=text.startsWith(ch.repeat(3),at-1)?ch.repeat(3):ch;
+    at+=quote.length-1;
+   }
+  }
+  return !quote&&!comment;
+ };
+}
+function identityInCopy(s:string,name:string){
+ const matrix=blenderOperator(s,name);
  const license=/\b(?:copyright|spdx-filecopyrighttext|licensed under)\b|©/i;
  for(const match of s.matchAll(identity)){
   const pos=match.index,part=match[0];
   const line=s.slice(Math.max(0,pos-240),pos).split('\n').at(-1)!;
-  if(part.includes('@')&&license.test(line))continue;
+  if(part.includes('@')&&(license.test(line)||matrix(part,pos)))continue;
   if(part.length===18&&!part.includes('@')&&!plausibleId(part,line))continue;
   return pos;
  }
  return -1;
 }
-export function maskCopyIdentity(s:string){
- return s.replace(identity,m=>m.includes('@')?'[email]':m.length===11?'[phone]':'[id]');
+export function maskCopyIdentity(s:string,name=''){
+ const matrix=blenderOperator(s,name);
+ return s.replace(identity,(m,pos)=>matrix(m,pos)?m:m.includes('@')?'[email]':m.length===11?'[phone]':'[id]');
 }
 export function locationAt(text:string,index:number){
  index=Math.max(0,index);
@@ -265,17 +409,17 @@ export function locationAt(text:string,index:number){
  for(let i=0;i<prefix.length;i++)if(prefix.charCodeAt(i)===10)line++;
  return {line,column:index-prefix.lastIndexOf('\n')};
 }
-export function copyFinding(s:string,mask=false){
- const finding=(kind:string,offset:number)=>({kind,...locationAt(s,offset)});
+export function copyFinding(s:string,mask=false,name=''){
+ const finding=<K extends string>(kind:K,offset:number)=>({kind,...locationAt(s,offset)});
  const homePos=homeOffset(s,true);
  if(homePos>=0)return finding('用户目录',homePos);
  const block=s.search(privateBlock);
  if(block>=0)return finding('私钥或证书',block);
- const secret=credentialOffset(s);
+ const secret=credentialOffset(s,name);
  if(secret>=0)return finding('凭据格式',secret);
  if(hasPrivateAddress(s,true)){
   for(const hit of s.matchAll(addresses))if(hasPrivateAddress(hit[0],true))return finding('私有地址',hit.index);
  }
- const pos=mask?-1:identityInCopy(s);
+ const pos=mask?-1:identityInCopy(s,name);
  if(pos>=0)return finding('身份信息',pos);
 }

@@ -93,7 +93,7 @@ async function launch(t,ctx,name) {
   const client=new Client({name:'another-client',version:'1.0'});
   await client.connect(transport);
   t.after(()=>client.close());
-  assert.deepEqual(client.getServerVersion(),{name:'relay-restricted',version:'2.1.2'});
+  assert.deepEqual(client.getServerVersion(),{name:'relay-restricted',version:'2.1.3'});
   const tools=async()=>(await client.listTools()).tools;
   const list=await tools();
   assert.deepEqual(list.map(x=>x.name),ctx.data.entries[name].tools);

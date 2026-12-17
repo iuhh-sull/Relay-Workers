@@ -116,28 +116,32 @@ export class Box {
  }
  private originals=new Set<string>();
  private baseline?:Files;
+ private checkpointId?:string;
  async stage(files:Files){
   this.originals=new Set(files.keys());
   let bytes=0;
-  if(files.size>500||[...files.values()].some(b=>!Buffer.isBuffer(b)||(bytes+=b.length)>67108864))
-   this.baseline=new Map(files);
+  const expanded=files.size>500||[...files.keys()].some(name=>/\.pyd$/i.test(name))||[...files.values()].some(b=>!Buffer.isBuffer(b)||(bytes+=b.length)>67108864);
+  this.baseline=expanded?new Map(files):undefined;
+  this.checkpointId=expanded?randomUUID():undefined;
+  const marker=expanded?{checkpoint_id:this.checkpointId}:{};
   for(const [name,b] of files){
    safeName(name);
    if(b.length<=2*1024**2&&Buffer.isBuffer(b)){
-    await this.ask({op:'put',name,data:b.toString('base64')});
+    await this.ask({op:'put',name,data:b.toString('base64'),...marker});
     continue;
    }
    let offset=0;
    for(const block of blocks(b)){
-    const res=await this.ask({op:'put_block',name,size:b.length,offset,data:block.toString('base64')});
+    const res=await this.ask({op:'put_block',name,size:b.length,offset,data:block.toString('base64'),
+     ...(offset+block.length===b.length?marker:{})});
     offset+=block.length;
     if(res.next!==offset)fail('副本写入位置不一致');
    }
    if(offset!==b.length)fail('副本写入不完整');
   }
  }
- async collect():Promise<Files>{
-  return collectCopy(q=>this.ask(q),this.originals,this.baseline);
+ async collect(mode?:'checkpoint'):Promise<Files>{
+  return collectCopy(q=>this.ask(q),this.originals,this.baseline,mode==='checkpoint'?this.checkpointId:undefined);
  }
  async close(){
   if(this.closed)return;

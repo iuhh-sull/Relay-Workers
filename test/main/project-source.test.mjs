@@ -9,9 +9,13 @@ import {build} from 'esbuild';
 const base=fs.mkdtempSync(path.join(import.meta.dirname,'.project-source-'));
 after(()=>fs.rmSync(base,{recursive:true,force:true}));
 const outfile=path.join(base,'runtime','reader.mjs');
-await build({entryPoints:['src/permissions/project-source.ts'],outfile,format:'esm',platform:'node',
+await build({stdin:{contents:`
+ export {readProjectSource} from './src/permissions/project-source.ts';
+ export {readBundle,checkStoredContent} from './src/permissions/bundle.ts';
+ export {addWarning,addRestricted} from './src/permissions/copy-report.ts';
+ `,resolveDir:process.cwd()},outfile,format:'esm',platform:'node',
  bundle:true,packages:'external',target:'node24',define:{'process.env.LOCALAPPDATA':JSON.stringify(path.join(base,'control'))}});
-const {readProjectSource:read}=await import(pathToFileURL(outfile).href);
+const {readProjectSource:read,readBundle,checkStoredContent,addWarning,addRestricted}=await import(pathToFileURL(outfile).href);
 const project=()=>fs.mkdtempSync(path.join(base,'workspace-'));
 function write(folder,name,data='safe'){
  const dest=path.join(folder,name);
@@ -142,7 +146,7 @@ test('项目范围 · 拒绝根目录、运行与数据目录，目录替换后�
  assert.throws(()=>read(p,{expectedIdentity:before.identity}),/更换/);
 });
 
-test('本机筛选 · 跳过高风险材料、链接和未知二进制，指定时明确拒绝',()=>{
+test('本机筛选 · 内容只告警，链接、受限路径和未知二进制仍拒绝，分块快照完整校验',()=>{
  const p=project(),other=project();
  write(p,'src.ts');
  write(p,'AGENTS.md','contact=sample@example.org');
@@ -153,15 +157,49 @@ test('本机筛选 · 跳过高风险材料、链接和未知二进制，指定�
  fs.linkSync(external,path.join(p,'hard.txt'));
  fs.symlinkSync(other,path.join(p,'redirect'),'junction');
  const r=read(p);
- assert.deepEqual([...r.files.keys()],['src.ts']);
- assert.equal(r.skipped.unsafe,6);
- assert.deepEqual(r.notes,[]);
- assert.throws(()=>read(p,{notes:['AGENTS.md']}),/身份/);
- for(const file of ['redirect/info.txt','hard.txt','clip.bin','unknown.raw','auth.json'])
-  assert.throws(()=>read(p,pick(file)),/链接|身份|二进制|路径/);
+ assert.deepEqual([...r.files.keys()],['src.ts','clip.bin']);
+ assert.equal(r.skipped.unsafe,4);
+ assert.equal(r.restricted_count,4);
+ assert.deepEqual(r.restricted.map(v=>v.reason).sort(),['link','link','path','unsupported']);
+ assert.deepEqual(r.warnings,[{file:'clip.bin',reason:'identity'}]);
+ assert.equal(r.notes[0].file,'AGENTS.md');
+ const enabled=read(p,{notes:['AGENTS.md']});
+ assert.equal(enabled.warning_count,2);
+ assert.equal(enabled.files.get('AGENTS.md').toString(),'contact=sample@example.org');
+ assert.equal(enabled.files.copy_report.warnings,enabled.warnings);
+ assert.deepEqual(enabled.warnings[0],{file:'AGENTS.md',reason:'identity',line:1,column:9});
+ assert.doesNotMatch(JSON.stringify(enabled.files.copy_report),/sample@example/);
+ assert.equal(read(p,pick('src.ts')).files.copy_report,undefined);
+ assert.equal(read(p,pick('clip.bin')).files.get('clip.bin').length,27);
+ for(const file of ['redirect/info.txt','hard.txt','unknown.raw','auth.json'])
+  assert.throws(()=>read(p,pick(file)),/链接|二进制|路径/);
  assert.throws(()=>read(path.join(p,'redirect')),/普通项目文件夹/);
  fs.linkSync(external,path.join(p,'.relayprivacy'));
  assert.throws(()=>read(p),/忽略文件/);
+
+ const fixed=project(),file='code.ts',text='first\npassword="synthetic-value"';
+ write(fixed,'inbox/demo/'+file,text);
+ const bundle=readBundle(fixed,{bundle:'demo',network:'disabled'});
+ assert.equal(bundle.get(file).toString(),text);
+ assert.deepEqual(bundle.copy_report.warnings,[{file,reason:'credentials',line:2,column:1}]);
+ assert.throws(()=>readBundle(fixed,{bundle:'demo',network:'disabled',selected_files:[{file,sha256:'0'.repeat(64)}]}),/变化/);
+ assert.equal(checkStoredContent(Buffer.from('sample@example.org'),file,true),undefined);
+ assert.equal(checkStoredContent(Buffer.from([0,1]),'artifact.raw'),undefined);
+ const streamed={*chunks(){
+  yield Buffer.from('x\n'.repeat(5000)+'http://10.');
+  yield Buffer.from('3.1.1/test');
+ }};
+ assert.deepEqual(checkStoredContent(streamed,file),{file,reason:'private_address',line:5001,column:1});
+ assert.throws(()=>checkStoredContent({*chunks(){
+  yield Buffer.from(text);yield Buffer.from('tail');throw Error('digest mismatch');
+ }},file),/digest mismatch/);
+ const all=new Map();
+ for(let i=0;i<502;i++){
+  addWarning(all,{file,reason:'identity'});
+  addRestricted(all,{file,reason:'link'});
+ }
+ assert.deepEqual([all.copy_report.warnings.length,all.copy_report.restricted.length,
+  all.copy_report.warning_count,all.copy_report.restricted_count],[500,500,502,502]);
 });
 
 test('本机筛选 · 无法解析的隐私规则必须停止导入',()=>{

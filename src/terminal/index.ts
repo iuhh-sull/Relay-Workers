@@ -48,6 +48,8 @@ export class ScreenBuffer {
  constructor(private maxBytes=2*1024*1024,private maxFrames=512){
   if(!Number.isSafeInteger(maxBytes)||!Number.isSafeInteger(maxFrames)||maxBytes<4||maxFrames<1)throw RangeError()
  }
+ protected fullFrame():{data:string,rows:number,cols:number}|undefined{return}
+ protected clearFrames(){this.frames=[];this.bytes=0}
  write(b:Buffer,grid?:{rows:number,cols:number}){
   const size=Math.min(32768,Math.floor(this.maxBytes/4)*3);
   for(let i=0;i<b.length;i+=size){
@@ -65,7 +67,13 @@ export class ScreenBuffer {
  since(after=0){
   if(!Number.isSafeInteger(after)||after<0)throw RangeError();
   const gap=after>this.n||after<this.n-this.frames.length;
-  return {items:this.frames.filter(f=>gap||f.n>after).map(f=>({...f})),n:this.n,gap}
+  // A late viewer needs the actual display, not hundreds of spinner deltas.
+  if(this.n&&(gap||!after&&this.frames.length>12)){
+   const frame=this.fullFrame();
+   if(frame)return {items:[{n:this.n,...frame}],n:this.n,gap:true,snapshot:true};
+  }
+  const from=gap?0:this.frames.length-(this.n-after);
+  return {items:this.frames.slice(from).map(f=>({...f})),n:this.n,gap}
  }
 }
 

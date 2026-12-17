@@ -1,5 +1,6 @@
 import {type Content,contentHash,equalContent} from '../permissions/file-content.js';
-import {checkCopyText} from '../permissions/material.js';
+import {addWarning} from '../permissions/copy-report.js';
+import {checkStoredContent} from '../permissions/bundle.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
@@ -95,7 +96,7 @@ export function exportedArtifact(r:RecordJob,request:unknown){
 
 // Reconstruct a separate copy. Never trust the path in a worker response or apply a patch.
 export function inspect(r:RecordJob,base:Files){
- const result=r.result, files=new Map(base);
+ const result=r.result, files:Files=new Map(base);
  const changes:{file:string,status:string,base:string|null,sha256:string|null,bytes:number}[]=[];
  const unverified:string[]=[];
  if(result?.partial||result?.export_error||!['completed','answered','sleeping'].includes(r.status))
@@ -132,7 +133,7 @@ export function inspect(r:RecordJob,base:Files){
    else{
     const b=load(path.join(root,'files',file),bytes);
     if(b.length!==bytes||sha256(b)!==hash)fail('产物已变更，需要主端重新审查');
-    checkCopyText(textFile(b)??b.toString('latin1'));
+    addWarning(files,checkStoredContent(b,file));
     files.set(file,b);
    }
   }
@@ -292,7 +293,7 @@ function testsFor(r:RecordJob){
 export function review(r:RecordJob,commands:string[]=[],scope?:string[]){
  const base=snapshot(r);
  commands.forEach(checkText);
- const {changes,unverified,patch_sha256,manifest_sha256}=inspect(r,base);
+ const {files,changes,unverified,patch_sha256,manifest_sha256}=inspect(r,base);
  if(r.result?.patchSkipped)unverified.push('补丁未覆盖全部变更');
  // Browser uploads and explicit handoffs have no addressable source
  // directory. They can be compared only with the submitted snapshot.
@@ -330,7 +331,7 @@ export function review(r:RecordJob,commands:string[]=[],scope?:string[]){
     ['started','uncertain'].includes(r.context?.sdkExecution?.state))unverified.push('存在待核对的工具执行');
  const tests_sha256=r.result?.tests_sha256??null;
  const decision=decisionFor(r);
- return {baseline:r.staged,comparison,tests_sha256,verified_commands,manifest_sha256,patch_sha256,patch_skipped:r.result?.patchSkipped,
+ return {baseline:r.staged,comparison,copy_report:files.copy_report,tests_sha256,verified_commands,manifest_sha256,patch_sha256,patch_skipped:r.result?.patchSkipped,
   changes,conflicts,scope,commands,tests,tests_passed,unverified,verified:!unverified.length,
   answered:!!r.result?.answer&&!r.result.partial&&['answered','completed','sleeping'].includes(r.status),
   executed:tests.some(t=>t.finished&&t.code!==null),

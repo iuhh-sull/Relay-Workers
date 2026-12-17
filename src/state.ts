@@ -10,7 +10,7 @@ import {checkExtensions,instructionScope} from './permissions/active.js';
 export {checkExtensions};
 import fs from 'node:fs';
 import path from 'node:path';
-import {writeSnapshot,readSnapshot} from './permissions/input-snapshot.js';
+import {writeSnapshot,readSnapshot,type SnapshotOptions} from './permissions/input-snapshot.js';
 import {spawnSync} from 'node:child_process';
 import {safeEnv} from './gateway.js';
 import {type Files,type Job,config,fail,root,checkText,clean,resolveJobConfig} from './policy.js';
@@ -58,6 +58,7 @@ export function prepareJob(id:string,job:Job,provider:string,files:Files,from?:R
    threshold:resolved.snapshot?.continuity?.threshold,tokenRatio:resolved.snapshot?.continuity?.token_ratio,reserve:resolved.snapshot?.continuity?.provider_reserve},model:job.model??cfg.model,backend:cfg.backend,job:{...job,effort:job.effort??cfg.effort},
   created:new Date().toISOString(),updated:'',status:initialStatus??(cfg.backend==='codex'?'awaiting_confirmation':'running'),activity:[],
   meter:{turns:0,used:0,tools:0},revision:1,staged:''};
+ if(files.copy_report)entry.context!.copyReport=files.copy_report;
  if(job.bundle){
   const version=projectVersion??workspace(job.bundle)?.version;
   if(version!==undefined)entry.context!.workspaceVersion=version;
@@ -88,11 +89,11 @@ export function stageJob<T>(entry:RecordJob,files:Files,commit:()=>T):T{
   throw error;
  }
 }
-export function snapshot(rec:RecordJob):Files{
+export function snapshot(rec:RecordJob,options?:SnapshotOptions):Files{
  // Retain the original draft snapshot. Only the committed task can select
  // the immutable, content-addressed snapshot created by a later binding.
  const name=rec.context?.bundleBind?'snapshot-'+rec.staged+'.json':'snapshot.json';
- const all=readSnapshot(path.join(dir(rec.id),name),rec.id,rec.staged,store().vault);
+ const all=readSnapshot(path.join(dir(rec.id),name),rec.id,rec.staged,store().vault,options);
  const included=rIncluded(rec);
  if(!included)return all;
  const selected:Files=new Map();

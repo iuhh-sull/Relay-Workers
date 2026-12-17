@@ -1,6 +1,6 @@
 {
   "name": "relay-workers",
-  "version": "2.1.2",
+  "version": "2.1.3",
   "description": "按任务隔离外部模型，用户确认交互请求，主 Codex 验收成果。",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",

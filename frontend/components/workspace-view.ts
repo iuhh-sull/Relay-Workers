@@ -1,6 +1,6 @@
 import {t} from './i18n.js'
-import {btn,e} from './view.js'
-import type {WorkspaceMode,WorkspaceSummary} from './protocol.js'
+import {btn,copyReportMarkup,e} from './view.js'
+import type {CopyReport,WorkspaceMode,WorkspaceSummary} from './protocol.js'
 
 export const accessLabels={read:'只看文件',write:'修改副本',exec:'修改并测试'}
 export const modeLabels={auto:'自动开始',commands:'运行命令前问我',confirm:'每次开始前问我'}
@@ -30,15 +30,22 @@ export function workspaceHome(items:WorkspaceSummary[]){
 }
 export type ProjectNotes={file:string,text:string,truncated:boolean}
 export type ProjectSkip={ignored:number,limit:number,oversize:number,unsafe:number}
-export type ProjectPreview={bundle:string,version:number,identity:string,count:number,bytes:number,notes:ProjectNotes[],skipped:ProjectSkip,suggestions:string,files:string[]}
+export type ProjectPreview=Partial<CopyReport>&{bundle:string,version:number,identity:string,count:number,bytes:number,notes:ProjectNotes[],skipped:ProjectSkip,suggestions:string,files:string[],copy_report?:CopyReport}
 export function skippedNotice(s?:ProjectSkip){
   if(!s)return ''
   const names={ignored:'忽略规则',oversize:'文件过大',limit:'超过容量',unsafe:'受限文件'}
   return (Object.keys(names) as (keyof ProjectSkip)[]).filter(k=>s[k]).map(k=>t(names[k])+' '+s[k]).join(' · ')
 }
 export function previewMarkup(p:ProjectPreview,selected:Set<string>){
+  const skills=p.files.filter(file=>/(?:^|\/)SKILL\.md$/i.test(file)).length
+  const report=p.copy_report??{
+    warnings:p.warnings??[],warning_count:p.warning_count??p.warnings?.length??0,
+    restricted:p.restricted??[],restricted_count:p.restricted_count??Math.max(p.skipped.unsafe,p.restricted?.length??0)
+  }
   return `<div class="workPreviewHead"><b>${e(t(p.count+' 个文件 · '+amount(p.bytes)))}</b>
+      <small>${e(t('已带入技能'))} · ${skills}</small>
       <small>${e(skippedNotice(p.skipped))}</small></div>
+    ${copyReportMarkup(report)}
     ${p.skipped.oversize||p.skipped.limit?`<p class="alert">已跳过超限文件。若模型或素材过大，助手将无法使用这些文件。</p><button type="button" id="workExpand">切换大工程并重新预览</button>`:''}
     ${p.suggestions?`<details><summary>查看建议的忽略规则</summary><pre>${e(p.suggestions)}</pre>
       <button type="button" id="workSuggest">加入本项目的忽略规则</button></details>`:''}

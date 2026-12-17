@@ -4,8 +4,9 @@ import {CopyIgnore} from '../../shared/copy-ignore.js'
 import {pickedFiles,droppedFiles,localRules,type Candidate} from './copy-sources.js'
 import {e} from './view.js'
 import {localize,t} from './i18n.js'
+import {fileProgress} from './file-progress.js'
 
-type Queue={read:()=>{f:File,relative_path?:string}[]}
+type Queue={read:()=>{f:File,relative_path?:string,row:Candidate}[],removeUnreadable:(rows:Candidate[])=>void}
 const queues=new WeakMap<HTMLInputElement,Queue>()
 const prefix=(s:string)=>s.trim().replace(/\/+$/,'')
 const inFolder=(path:string,root:string)=>root&&path.startsWith(root)?path.slice(root.length):path
@@ -31,6 +32,7 @@ export function copyQueue(form:HTMLFormElement,update:()=>void){
  let batchError=''
  let all:Candidate[]=[],visible:Candidate[]=[],loose:CopyIgnore[]=[]
  let hidden=0,loaded=0,pending=0,revision=0,failed=false
+ let unreadable=0,unreadableFolders=0,ruleFailures=0
  const target=(row:Candidate)=>[prefix(base.value),row.path.trim()||row.original].filter(Boolean).join('/')
  const save=()=>{
   for(const box of names.querySelectorAll<HTMLInputElement>('[data-copy]')){
@@ -59,7 +61,14 @@ export function copyQueue(form:HTMLFormElement,update:()=>void){
   skip.disabled=!!(pending||loading||failed)
   undo.hidden=download.hidden=!skipped.size
   skipHint.textContent=skipped.size?t('筛选已应用。可将下载的规则放到原项目根目录，或合并到已有规则中。'):''
-  if(!failed)error.textContent=batchError||(tooLarge?t('已超过浏览器上传上限。自动筛选会优先保留项目说明与代码。'):'')
+  if(!failed)error.textContent=[
+   batchError,
+   unreadable?t('无法读取，已跳过的文件')+' '+unreadable:'',
+   unreadableFolders?t('无法读取，已跳过的文件夹')+' '+unreadableFolders:'',
+   ruleFailures?t('忽略规则读取失败，已跳过的目录及子目录')+' '+ruleFailures:'',
+   unreadable||unreadableFolders||ruleFailures?t('其余文件已保留。可检查权限后重新选择。'):'',
+   tooLarge?t('已超过浏览器上传上限。自动筛选会优先保留项目说明与代码。'):''
+  ].filter(Boolean).join(' · ')
   summary.textContent=t(`已选 ${n.length} 个 · ${n.reduce((s,x)=>s+x.file.size,0).toLocaleString()} 字节 · 已忽略 ${hidden+all.length-visible.length} 个 · 已载入 ${loaded+Number(!!imported)} 份规则`+
    (loose.length?' · 单独追加的规则用于整份清单，清空选择后移除':'')+
    (pending||loading?' · 正在读取本机规则':''))
@@ -103,7 +112,7 @@ export function copyQueue(form:HTMLFormElement,update:()=>void){
    const body=preview.querySelector('pre')!
    body.textContent=''
    try{
-    const bytes=await row.file.slice(0,65536).arrayBuffer()
+    const bytes=await fileProgress('正在读取项目说明…',()=>row.file.slice(0,65536).arrayBuffer(),preview)
     if(seq===previewIndex)body.textContent=new TextDecoder('utf-8').decode(bytes)
    }catch{if(seq===previewIndex)body.textContent=t('无法预览说明，请重新选择文件')}
    if(seq===previewIndex)preview.scrollIntoView({block:'nearest'})
@@ -130,6 +139,9 @@ export function copyQueue(form:HTMLFormElement,update:()=>void){
    if(result.loose)loose.push(result.loose)
    all=all.concat(result.accepted)
    hidden+=result.excluded
+   unreadable+=result.unreadable
+   unreadableFolders+=result.unreadableFolders
+   ruleFailures+=result.ruleFailures
    draw()
   }catch{
    if(version===revision)batchError=t('本批没有添加。请检查相对路径和忽略文件，规则文件应为 1 MiB 以内的 UTF-8 文本。')
@@ -139,15 +151,16 @@ export function copyQueue(form:HTMLFormElement,update:()=>void){
  }
  for(const input of [picker,folder])input.onchange=()=>{
   const files=Array.from(input.files??[])
+  // Capture webkitRelativePath in pickedFiles before resetting the picker.
+  if(files.length)void append(()=>fileProgress('正在筛选本地文件…',report=>pickedFiles(files,report),picker))
   input.value=''
-  if(files.length)void append(()=>pickedFiles(files))
  }
  dropped.ondragover=ev=>{ev.preventDefault();dropped.classList.add('hover')}
  dropped.ondragleave=()=>dropped.classList.remove('hover')
  dropped.ondrop=ev=>{
   ev.preventDefault();dropped.classList.remove('hover')
   const data=ev.dataTransfer
-  if(data)void append(()=>droppedFiles(data))
+  if(data)void append(()=>fileProgress('正在扫描拖入的文件和目录…',()=>droppedFiles(data),picker))
  }
  rules.onchange=async()=>{
   const file=rules.files?.[0]
@@ -182,9 +195,21 @@ export function copyQueue(form:HTMLFormElement,update:()=>void){
  custom.oninput=base.oninput=draw
  el('clearCopies').onclick=()=>{
   revision++;batchError='';all=[];skipped.clear();loose=[];pending=hidden=loaded=0
+  unreadable=unreadableFolders=ruleFailures=0
   draw()
  }
- queues.set(picker,{read(){
+ queues.set(picker,{removeUnreadable(rows){
+  if(!form.contains(picker))return
+  const bad=new Set(rows.filter(row=>all.includes(row)))
+  if(!bad.size)return
+  all=all.filter(row=>!bad.has(row))
+  for(const row of bad)skipped.delete(row)
+  hidden+=bad.size
+  unreadable+=bad.size
+  const names=rows.slice(0,3).map(row=>row.original.slice(0,200)).join(' · ')
+  batchError=t('已移除无法读取的文件')+' · '+names+(rows.length>3?' …':'')
+  draw()
+ },read(){
   if(ruleError)throw Error(invalidImport)
   if(pending||loading)throw Error('本机忽略规则尚未读取完毕，请稍候再核对')
   save()
@@ -197,7 +222,7 @@ export function copyQueue(form:HTMLFormElement,update:()=>void){
    const name=target(row)
    if(name.split('/').at(-1)!==row.file.name||blockedCopyPath(name))
     throw Error('请保留原始文件名，使用非保留的相对路径，最多 200 字符')
-   return {f:row.file,relative_path:name===row.file.name?undefined:name}
+   return {f:row.file,relative_path:name===row.file.name?undefined:name,row}
   })
  }})
  count()
@@ -207,16 +232,36 @@ export function copyQueue(form:HTMLFormElement,update:()=>void){
 export async function chosenCopies(form:HTMLFormElement,level:string,binary=false){
  const input=form.querySelector<HTMLInputElement>('#inputCopies')!
  if(input.disabled||!['read','write','exec'].includes(level))return []
- const files=queues.get(input)!.read()
+ const queue=queues.get(input)!
+ const files=queue.read()
  if(new Set(files.map(x=>(x.relative_path||x.f.name).normalize('NFC').toLowerCase())).size!==files.length)throw Error('文件重名，请填写不同的相对路径')
  const size=files.reduce((sum,{f})=>sum+f.size,0)
  if(files.some(({f})=>f.size>32*1024*1024)||size>64*1024*1024)throw Error('副本单个最多 32 MiB，合计最多 64 MiB')
  if(level==='read'&&!files.length)throw Error('请先选择可供助手读取的文件')
- if(binary||size>6*1024*1024)return files.map(({f,relative_path})=>({file:f.name,relative_path,data:'',blob:f}))
- return Promise.all(files.map(async ({f,relative_path})=>{
-  const data=new Uint8Array(await f.arrayBuffer())
-  let result=''
-  for(let i=0;i<data.length;i+=24576)result+=btoa(String.fromCharCode(...data.subarray(i,i+24576)))
-  return {file:f.name,relative_path,data:result}
- }))
+ const upload=binary||size>6*1024*1024
+ return fileProgress('正在读取附件…',async report=>{
+  const copies=[],unreadable:Candidate[]=[]
+  for(const [index,{f,relative_path,row}] of files.entries()){
+   report(index,files.length)
+   let bytes:ArrayBuffer
+   try{
+    bytes=await f.arrayBuffer()
+    if(bytes.byteLength!==f.size)throw Error('文件大小发生变化')
+   }catch{unreadable.push(row);continue}
+   if(upload){
+    // Bind hashing and upload to the same bytes, even if the source disappears.
+    copies.push({file:f.name,relative_path,data:'',blob:new File([bytes],f.name)})
+    continue
+   }
+   const data=new Uint8Array(bytes)
+   let result=''
+   for(let i=0;i<data.length;i+=24576)result+=btoa(String.fromCharCode(...data.subarray(i,i+24576)))
+   copies.push({file:f.name,relative_path,data:result})
+  }
+  if(unreadable.length){
+   queue.removeUnreadable(unreadable)
+   throw Error(t('未提交。无法读取的文件已移除，请重新选择或用剩余文件提交。'))
+  }
+  return copies
+ },input)
 }

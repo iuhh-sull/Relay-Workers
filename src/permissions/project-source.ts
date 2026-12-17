@@ -5,20 +5,23 @@ import {CopyIgnore,readRule,ruleFile,ruleFiles} from '../../shared/copy-ignore.j
 import {localPath} from '../config/location.js';
 import {dataRoot,root,state} from '../config/paths.js';
 import {fail,WorkerError} from '../core/errors.js';
-import {textFile} from './bundle.js';
-import {checkCopyText,checkText,safeName} from './material.js';
+import {textFile,type Files} from './bundle.js';
+import {checkText,safeName} from './material.js';
+import {addRestricted,recordInput,emptyCopyReport,textWarning,type CopyFinding} from './copy-report.js';
+import {BinaryFinding,checkBinary,isBinaryAsset,scanChunks} from './binary-scan.js';
 
 import {MiB,standardCapacity,validCapacity,type ProjectCapacity} from '../../shared/project-capacity.js';
 import {blockBytes,type Content,type StreamFile} from './file-content.js';
-const binary=/\.(png|jpe?g|webp|wav|ogg|mp3|mp4|glb|blend|stl|pdf|bin|zip|pak|dds)$/i;
-const source=/\.(?:[cm]?[jt]sx?|pyi?|rs|go|java|kt|c(?:pp|xx|s)?|h(?:pp)?|swift|lua|sh|rb|php|html?|css|vue|svelte|sql|glsl|wgsl|gd|json|toml|ya?ml|md|txt)$/i;
+const skill=/(?:^|\/)\.agents\/skills\/[^/]+\/(?:[^/]+\/)*SKILL\.md$/i;
+const source=/\.(?:[cm]?[jt]sx?|pyi?|ps1|rs|go|java|kt|c(?:pp|xx|s)?|h(?:pp)?|swift|lua|sh|rb|php|html?|css|vue|svelte|sql|glsl|wgsl|gd|json|toml|ya?ml|md|txt)$/i;
 const note=/(?:^|\/)(?:AGENTS\.md|MEMORY\.md|RULES\.md|SKILL\.md|rules\/(?:[^/]+\/)*[^/]+\.md)$/i;
 const digest=(value:string|Buffer)=>createHash('sha256').update(value).digest('hex');
 const changed='项目文件已变化，请重新导入';
 const unavailable='请选择本机普通项目文件夹，避开盘符根目录、链接及 Relay 安装和数据目录';
 type Selection={file:string,sha256?:string};
 export type ProjectSourceOptions={
- selected?:readonly Selection[],notes?:readonly string[],ignore?:string,expectedIdentity?:string,capacity?:ProjectCapacity
+ selected?:readonly Selection[],notes?:readonly string[],ignore?:string,expectedIdentity?:string,capacity?:ProjectCapacity,
+ include_skills?:boolean
 };
 type Preview={file:string,text:string,truncated:boolean};
 
@@ -80,24 +83,12 @@ function readBytes(filename:string,st:fs.BigIntStats){
 
 // Inspect a bounded window on both sides of every block boundary. The
 // descriptor is validated again when encrypted staging consumes the file.
-function streamEntry(file:string,filename:string,st:fs.BigIntStats):StreamFile{
+function streamEntry(file:string,filename:string,st:fs.BigIntStats){
  const chunks=()=>readChunks(filename,st);
- const hash=createHash('sha256'),decoder=new TextDecoder('utf-8',{fatal:true});
- let text=true,tail='';
- const media=binary.test(file);
- for(const part of chunks()){
-  hash.update(part);
-  if(text){
-   try{if(part.includes(0))text=false;else decoder.decode(part,{stream:true})}catch{text=false}
-  }
-  if(!media&&!text)fail('不支持的二进制输入');
-  const current=tail+part.toString(media?'latin1':'utf8');
-  if(media)checkText(current);else checkCopyText(current,file);
-  tail=current.slice(-8192);
- }
- if(text)try{decoder.decode()}catch{text=false}
- if(!media&&!text)fail('不支持的二进制输入');
- return {length:Number(st.size),sha256:hash.digest('hex'),chunks,text};
+ const hash=createHash('sha256');
+ const {text,warning}=scanChunks(file,chunks(),part=>hash.update(part));
+ const item:StreamFile={length:Number(st.size),sha256:hash.digest('hex'),chunks,text};
+ return {item,warning};
 }
 
 // The caller owns the local grant. No source path, absolute or relative,
@@ -113,8 +104,18 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
  if(enabled.size>maxCount||[...enabled].some(file=>!note.test(safeName(file))))fail('请核对项目说明清单');
  if(ignore.length>131072||ignore.includes('\0'))fail('请核对本次忽略规则');
  const policy=new CopyIgnore(ignore),loaded=new Set<string>();
- const files=new Map<string,Content>(),notes:Preview[]=[],names=new Set<string>();
+ const files:Files=new Map<string,Content>(),notes:Preview[]=[],names=new Set<string>();
  const skipped={ignored:0,oversize:0,limit:0,unsafe:0};
+ function restrict(file:string,reason:CopyFinding['reason']){
+  skipped.unsafe++;
+  // Local preview only. Never echo sensitive path fragments, system errors
+  // (which can include absolute paths) or the matching file contents.
+  if(reason==='path'){
+   try{checkText(file)}catch{file=''}
+   if(file.length>200||/[\\\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(file))file='';
+  }
+  addRestricted(files,{file,reason});
+ }
  let bytes=0,resident=0,previewBytes=0,suggestions='';
  const candidates:(Selection&{rank:number})[]=[];
  function skip(file:string,reason:'oversize'|'limit'){
@@ -144,7 +145,7 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
   const key=file.normalize('NFC').toLowerCase();
   if(names.has(key))fail('项目文件名重复或大小写冲突');
   names.add(key);
-  candidates.push({file,sha256,rank:enabled.has(file)?0:source.test(file)?1:binary.test(file)?3:2});
+  candidates.push({file,sha256,rank:enabled.has(file)?0:source.test(file)?1:isBinaryAsset(file)?3:2});
  }
  function walk(sub:string){
   rules(sub);
@@ -153,12 +154,13 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
    const {name}=item,file=sub+name;
    const rule=ruleFile(name);
    if(rule&&rule!==name&&!fs.existsSync(path.join(dir,rule)))fail('项目中的忽略文件名请使用小写');
-   if(file.includes('\\')){skipped.unsafe++;continue}
+   if(file.includes('\\')){restrict(file,'path');continue}
+   if(name==='.agents'&&options.include_skills===false){skipped.ignored++;continue}
    if(policy.excludes(file,item.isDirectory())){skipped.ignored++;continue}
-   try{safeName(file)}catch{skipped.unsafe++;continue}
+   try{safeName(file,item.isDirectory())}catch{restrict(file,'path');continue}
    if(item.isDirectory())walk(file+'/');
    else if(item.isFile())add(file);
-   else skipped.unsafe++;
+   else restrict(file,'link');
   }
  }
  if(selected){
@@ -166,7 +168,8 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
   // files and exclusion rules along their parent directories.
   for(const item of selected){
    const file=safeName(item.file);
-   if(note.test(file)&&!enabled.has(file))fail('请先勾选指定的项目说明');
+   if(options.include_skills===false&&file.split('/').includes('.agents'))fail('该工作区没有开启项目技能');
+   if(note.test(file)&&!skill.test(file)&&!enabled.has(file))fail('请先勾选指定的项目说明');
    let sub='';
    rules(sub);
    for(const part of file.split('/').slice(0,-1)){
@@ -182,7 +185,7 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
   candidates.sort((a,b)=>a.rank-b.rank||(a.file<b.file?-1:a.file>b.file?1:0));
  }
  for(const {file,sha256} of candidates){
-  const isNote=note.test(file),previewOnly=isNote&&!enabled.has(file);
+  const isNote=note.test(file)&&!skill.test(file),previewOnly=isNote&&!enabled.has(file);
   const filename=path.join(folder,file);
   try{
    const st=ordinary(filename);
@@ -194,8 +197,9 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
     previewBytes+=size;
    }else if(files.size>=maxCount||bytes+size>maxBytes){skip(file,'limit');continue}
    if(!isNote&&(size>32*MiB||resident+size>64*MiB)){
-    const item=streamEntry(file,filename,st);
+    const {item,warning}=streamEntry(file,filename,st);
     if(sha256!==undefined&&item.sha256!==sha256)fail(changed);
+    recordInput(files,file,warning);
     files.set(file,item);
     bytes+=size;
     continue;
@@ -204,11 +208,8 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
    const buf=readBytes(filename,st);
    if(sha256!==undefined&&digest(buf)!==sha256)fail(changed);
    const text=textFile(buf);
-   if(text!==undefined)checkCopyText(text,file);
-   else{
-    if(isNote||!binary.test(file))fail('不支持的二进制输入');
-    checkText(buf.toString('latin1'));
-   }
+   if(text===undefined&&(isNote||!isBinaryAsset(file)))throw new BinaryFinding('unsupported');
+   if(!previewOnly)recordInput(files,file,text===undefined?checkBinary(buf,file):textWarning(text,file));
    if(isNote&&text!==undefined)notes.push({file,text:text.slice(0,4096),truncated:text.length>4096});
    if(!previewOnly){files.set(file,buf);bytes+=size;resident+=size}
   }catch(error){
@@ -216,10 +217,11 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
     if(error instanceof WorkerError)throw error;
     fail('指定的文件不能读取，请检查文件和项目目录');
    }
-   skipped.unsafe++;
+   restrict(file,error instanceof BinaryFinding?error.kind:
+    error instanceof WorkerError&&error.message.includes('链接')?'link':'unreadable');
   }
  }
  if(!selected&&[...enabled].some(file=>!files.has(file)))fail('项目说明已变化或被忽略，请重新选择');
  if(identity(folder)!==id)fail(changed);
- return {files,skipped,notes,bytes,ignore:suggestions,identity:id};
+ return {files,skipped,...(files.copy_report??emptyCopyReport()),notes,bytes,ignore:suggestions,identity:id};
 }

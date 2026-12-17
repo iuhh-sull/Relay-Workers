@@ -534,7 +534,7 @@ dialog:has(#comparison) {width:min(1000px,94vw)}
 #composer.cli>.compose {display:none}
 #console .terminal-tools {flex-wrap:wrap;gap:5px;border-bottom:1px solid var(--line)}
 #console .terminal-tools #owner {max-width:15em;text-overflow:ellipsis;overflow:hidden}
-#console .terminal-tools #frames {margin-left:auto;font-variant-numeric:tabular-nums}
+#console .terminal-tools #frames {flex:1 1 8em;min-width:0;overflow:hidden;text-overflow:ellipsis;text-align:right;font-variant-numeric:tabular-nums}
 #console #cliHelp {position:fixed;inset:0;margin:auto;width:min(380px,calc(100vw - 24px));max-height:85dvh;
   padding:16px 20px;border:1px solid var(--line);border-radius:12px;background:var(--paper);color:var(--ink);
   white-space:normal;font-size:14px;box-shadow:var(--shadow)}
@@ -542,8 +542,10 @@ dialog:has(#comparison) {width:min(1000px,94vw)}
 #console #cliHelp .row {justify-content:space-between}
 #console #cliHelp p {margin:10px 0 0;color:var(--muted)}
 #console #cliHelp dl>div {padding:7px 0}
-#console #xterm {padding:0;overflow:auto}
-#console #xterm>.xterm {box-sizing:border-box;padding:6px;height:fit-content;min-height:100%;min-width:fit-content}
+/* Keep the live prompt visible when an observer's pane is shorter than the
+   shared PTY. A larger pane leaves spare space above the last line. */
+#console #xterm {display:flex;flex-direction:column-reverse;padding:0;overflow:auto;overscroll-behavior:contain}
+#console #xterm>.xterm {box-sizing:border-box;flex:none;padding:6px;height:fit-content;min-width:fit-content}
 #termMatch{min-width:42px;font-variant-numeric:tabular-nums}
 #snapshot mark{background:#ddd;color:#111}
 .patchIndex{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0}
@@ -622,7 +624,12 @@ button.jobMore {position:absolute;right:4px;top:3px;height:34px;width:34px;paddi
 #workEditor p {line-height:1.5;margin:8px 0}
 #workEditor .workProposal,#workHint {color:var(--ink)}
 #workFiles pre {max-height:190px;overflow:auto;padding:8px;font-size:13px}
-#workFiles input[type=checkbox] {width:auto}
+#workEditor input[type=checkbox] {width:auto;flex:none}
+.copyReport {min-width:0;overflow-wrap:anywhere}
+.copyReport ul {list-style:none;padding:0 6px;margin:4px 0;max-height:14rem;overflow:auto}
+.copyReport li {display:flex;flex-wrap:wrap;gap:3px 12px;align-items:baseline;padding:7px 0;border-top:1px solid var(--line)}
+.copyReport code {min-width:0;flex:1 1 13rem;font-size:12px;white-space:normal;overflow-wrap:anywhere}
+.copyReport small {overflow-wrap:anywhere}
 .workNotes {margin:10px 0}
 .workNotes>div {border-bottom:1px solid var(--line)}
 .workPreviewHead {display:flex;flex-wrap:wrap;gap:6px 14px;margin-block:10px;align-items:baseline}
@@ -693,3 +700,10 @@ button.jobMore {position:absolute;right:4px;top:3px;height:34px;width:34px;paddi
   #workCustom {grid-template-columns:minmax(0,1fr);gap:4px}
   #workExpand {white-space:normal}
 }
+
+/* File operations stay visible outside the scrolling form fields. */
+.fileProgress {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:5px 12px;flex:none;padding:9px 0;font-size:13px;pointer-events:none}
+.fileProgress small {font-variant-numeric:tabular-nums}
+.fileProgress progress {grid-column:1/-1;margin:0;height:7px}
+.fileProgress:has(~.fileProgress) {display:none}
+body>.fileProgress {position:fixed;z-index:90;top:16px;left:50%;transform:translateX(-50%);width:min(400px,92vw);padding:12px 16px;border:1px solid var(--line);border-radius:12px;background:var(--paper);box-shadow:var(--shadow)}

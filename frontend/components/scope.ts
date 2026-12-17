@@ -1,6 +1,7 @@
 import {action,post,type Detail} from './protocol.js'
 import {e,pre} from './view.js'
-import {t} from './i18n.js'
+import {localize,t} from './i18n.js'
+import {fileProgress} from './file-progress.js'
 
 type Dialog=(title:string,html:string,caption?:string,submit?:(fields:Record<string,string>)=>Promise<void>)=>void
 import {copyQueue,chosenCopies} from './copy-queue.js'
@@ -85,7 +86,7 @@ export function bindDraftDialog(d:Detail,dialog:Dialog,form:HTMLFormElement,chec
    if(!encode||changes!==when)throw Error('副本选择已变化，请重新核对')
    check()
    const operation=crypto.randomUUID()
-   const receipt=await post('bind',{},encode(operation))
+   const receipt=await fileProgress('正在上传到本机并绑定副本…',()=>post('bind',{},encode(operation)))
    if(receipt.ok!==true||receipt.operation_id!==operation||receipt.job_id!==d.job_id||receipt.bundle!==fields.bundle||
       receipt.revision!==d.revision+1||receipt.version!==d.event+1)throw Error('未收到匹配的绑定回执，请核对草稿')
    refresh()
@@ -141,9 +142,21 @@ export async function editTaskScope(d:Detail,dialog:Dialog,refresh:()=>void,inde
  if(index!==undefined){
   const file=items[Number(index)]
   if(!file?.text)throw Error('只可预览清单内的文字副本')
-  const result=await action('local_task_scope',{...scope,op:'preview',file:file.file,sha256:file.sha256})
-  if(result.sha256!==file.sha256||typeof result.text!=='string')throw Error('副本已变更，请重新核对')
-  dialog('本机预览 · '+file.file,`<p>SHA-256　${e(file.sha256)}</p>${result.truncated?'<p class="alert">仅显示前 65536 个字符，授权时包含完整文件。</p>':''}${pre(result.text)}`)
+  dialog('本机预览 · '+file.file,`<p>SHA-256　${e(file.sha256)}</p><div id="previewContent"></div>`)
+  const target=document.getElementById('previewContent')!
+  // Release the interaction lock immediately. Dismissing this preview detaches
+  // its target, so a slow response cannot reopen it or replace a newer one.
+  void fileProgress('正在读取并校验文件…',async()=>{
+   const result=await action('local_task_scope',{...scope,op:'preview',file:file.file,sha256:file.sha256})
+   if(!target.isConnected)return
+   if(result.sha256!==file.sha256||typeof result.text!=='string')throw Error(t('副本已变更，请重新核对'))
+   target.innerHTML=localize((result.truncated?'<p class="alert">仅显示前 65536 个字符，授权时包含完整文件。</p>':'')+pre(result.text))
+  },target).catch(err=>{
+   if(target.isConnected){
+    target.setAttribute('role','alert')
+    target.textContent=t('无法预览文件，请重新核对。')+' '+t(String(err))
+   }
+  })
   return
  }
  const current=d.level||'text'

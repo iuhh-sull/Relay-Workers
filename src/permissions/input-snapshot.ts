@@ -84,7 +84,10 @@ export function writeSnapshot(file:string,id:string,files:Files,vault:Vault){
  return staged;
 }
 
-export function readSnapshot(file:string,id:string,staged:string,vault:Vault):Files{
+// In lazy mode a v2 entry exposes only its authenticated metadata until a
+// consumer asks for chunks. Legacy snapshots have one envelope for all files.
+export type SnapshotOptions={lazy?:boolean};
+export function readSnapshot(file:string,id:string,staged:string,vault:Vault,options?:SnapshotOptions):Files{
  const {fd,size}=open(file);
  const label='snapshot:'+id;
  try{
@@ -104,9 +107,11 @@ export function readSnapshot(file:string,id:string,staged:string,vault:Vault):Fi
   const entries:Entry[]=JSON.parse(src);
   if(!Array.isArray(entries)||entries.length>maxCapacity.files)fail(invalid);
   const files:Files=new Map();
-  let pos=12+indexBytes,resident=0;
+  let pos=12+indexBytes,resident=0,total=0;
   for(const [i,{name,length,sha256,text}] of entries.entries()){
-   if(files.has(safeName(name))||!Number.isSafeInteger(length)||length<0||length>maxCapacity.file_mib*MiB)fail(invalid);
+   if(typeof name!=='string'||files.has(safeName(name))||!Number.isSafeInteger(length)||length<0||
+      length>maxCapacity.file_mib*MiB||(total+=length)>maxCapacity.total_mib*MiB||
+      typeof sha256!=='string'||!/^[a-f0-9]{64}$/.test(sha256)||typeof text!=='boolean')fail(invalid);
    const offset=pos;
    pos+=length+Math.ceil(length/blockBytes)*overhead;
    function* parts(input:number){
@@ -119,7 +124,7 @@ export function readSnapshot(file:string,id:string,staged:string,vault:Vault):Fi
     }
     if(digest.digest('hex')!==sha256)fail(invalid);
    }
-   if(length<=32*MiB&&resident+length<=64*MiB){
+   if(!options?.lazy&&length<=32*MiB&&resident+length<=64*MiB){
     files.set(name,Buffer.concat([...parts(fd)]));
     resident+=length;
    }else files.set(name,{length,sha256,text,*chunks(){

@@ -1,6 +1,30 @@
 import {isRecord,action,type Detail} from './protocol.js'
 import {btn,e,label,excludedNotice} from './view.js'
 import {t} from './i18n.js'
+import {fileProgress} from './file-progress.js'
+
+const requestFile=(url:string,options:RequestInit)=>fileProgress('正在准备下载…',()=>fetch(url,options))
+const downloadBytes=(res:Response,size:number)=>fileProgress('正在下载文件…',async report=>{
+  if(!res.body)return res.arrayBuffer()
+  // Use the validated manifest size as an allocation and streaming limit.
+  const reader=res.body.getReader(),bytes=new Uint8Array(size)
+  let offset=0
+  try{
+    for(;;){
+      const next=await reader.read()
+      if(next.done)break
+      if(offset+next.value.byteLength>size){
+        await reader.cancel().catch(()=>{})
+        throw Error('文件长度与清单不符，已停止下载')
+      }
+      bytes.set(next.value,offset)
+      offset+=next.value.byteLength
+      report(offset,size,'bytes')
+    }
+  }finally{reader.releaseLock()}
+  if(offset!==size)throw Error('文件长度与清单不符，已停止下载')
+  return bytes.buffer
+})
 
 type Artifact=NonNullable<Detail['files']>[number]
 export async function readArtifact(d:Detail,f:Artifact) {
@@ -14,7 +38,7 @@ async function checkedFile(endpoint:'artifact'|'recovery-file',stamp:object,f:Ar
       f.bytes<0||f.bytes>33554432||!/^[0-9a-f]{64}$/.test(f.sha256)||
       parts.some(part=>!part||part==='.'||part==='..'||/[\\:\x00-\x1f\x7f]/.test(part)))
     throw Error('成果信息不完整，请重新读取变更')
-  const res=await fetch('./'+endpoint,{
+  const res=await requestFile('./'+endpoint,{
     method:'POST',mode:'same-origin',credentials:'same-origin',redirect:'error',
     headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(30000),
     body:JSON.stringify({...stamp,file:f.file,sha256:f.sha256})
@@ -27,7 +51,7 @@ async function checkedFile(endpoint:'artifact'|'recovery-file',stamp:object,f:Ar
     throw Error('未收到文件副本，请刷新后核对')
   if(res.headers.has('content-length')&&Number(res.headers.get('content-length'))!==f.bytes)
     throw Error('文件长度与清单不符，已停止下载')
-  const bytes=await res.arrayBuffer()
+  const bytes=await downloadBytes(res,f.bytes)
   if(bytes.byteLength!==f.bytes)throw Error('文件长度与清单不符，已停止下载')
   const sha=await crypto.subtle.digest('SHA-256',bytes)
   const actual=Array.from(new Uint8Array(sha),b=>b.toString(16).padStart(2,'0')).join('')
@@ -44,13 +68,13 @@ export async function downloadArtifact(d:Detail,name:string,stillValid:()=>boole
 export async function downloadPatch(d:Detail,valid:()=>boolean){
   const sha256=d.patch_sha256
   if(!sha256||!valid()||!Number.isSafeInteger(d.reply)||d.partial_manifest)throw Error('请重新核对补丁')
-  const res=await fetch('./changes-patch',{method:'POST',mode:'same-origin',credentials:'same-origin',redirect:'error',
+  const res=await requestFile('./changes-patch',{method:'POST',mode:'same-origin',credentials:'same-origin',redirect:'error',
     headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(30000),
     body:JSON.stringify({id:d.job_id,reply:d.reply,sha256})})
   const size=Number(res.headers.get('content-length'))
   if(!res.ok||!/^attachment;/i.test(res.headers.get('content-disposition')??'')||
     !Number.isSafeInteger(size)||size<=0||size>8388608)throw Error('本轮补丁未就绪或已变化')
-  const bytes=await res.arrayBuffer()
+  const bytes=await downloadBytes(res,size)
   const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('')
   if(bytes.byteLength!==size||hash!==sha256||!valid())throw Error('补丁校验失败或答复已变化')
   saveFile({name:'changes.patch',bytes})
@@ -61,7 +85,7 @@ export async function downloadArchive(d:Detail,valid:()=>boolean,recovery=false)
   const stamp={id:d.job_id,expected_version:d.event}
   const body=recovery?{...stamp,point:source,revision:d.revision}:
     {...stamp,manifest:source,reply:d.reply,partial:d.partial_manifest?true:undefined}
-  const res=await fetch(recovery?'./recovery-zip':'./changes-zip',{
+  const res=await requestFile(recovery?'./recovery-zip':'./changes-zip',{
     method:'POST',mode:'same-origin',credentials:'same-origin',redirect:'error',
     headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(60000),body:JSON.stringify(body)
   })
@@ -75,7 +99,7 @@ export async function downloadArchive(d:Detail,valid:()=>boolean,recovery=false)
       !hash||!/^[0-9a-f]{64}$/.test(hash)||res.headers.get('x-relay-source')!==source||
       !Number.isSafeInteger(length)||length<1||length>70*1024*1024)
     throw Error('变更包与本轮清单不匹配')
-  const bytes=await res.arrayBuffer()
+  const bytes=await downloadBytes(res,length)
   const actual=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),
     b=>b.toString(16).padStart(2,'0')).join('')
   if(bytes.byteLength!==length||actual!==hash||!valid())throw Error('变更包校验失败或答复已变化')
@@ -93,7 +117,7 @@ function saveFile(result:{name:string;bytes:ArrayBuffer}){
 export async function recoveryCopies(d:Detail,valid:()=>boolean,dialog:(title:string,html:string)=>void){
   if(!d.recovery_files)throw Error('没有可取回的副本')
   const stamp={id:d.job_id,revision:d.revision,expected_version:d.event,point:d.recovery_files.point}
-  const items=await action('local_recovery_files',stamp)
+  const items=await fileProgress('正在核对中断副本…',()=>action('local_recovery_files',stamp))
   if(!valid()||items.id!==stamp.id||items.revision!==stamp.revision||items.expected_version!==stamp.expected_version||
     items.point!==stamp.point||items.partial!==true||!Array.isArray(items.changes)||items.changes.length!==d.recovery_files.changed)
     throw Error('中断副本清单不匹配，请重新读取')

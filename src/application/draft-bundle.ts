@@ -102,6 +102,7 @@ export function commitDraft<T>(r:RecordJob,q:Pick<Payload,'expected_version'|'re
    const now=Date.now(),revision=prior.revision+1;
    const next:Scheduled={...prior,job,staged,revision,event:q.expected_version+1,context:{...prior.context,
     projectId:job.bundle,workspaceVersion,bundleBind:{operation_id,revision}}};
+   if(files.copy_report)next.context!.copyReport=files.copy_report;
    delete next.context!.projectProposal;
    if(!job.command_review)delete next.context!.commandRules;
    if(workspaceVersion!==undefined)next.context!.extensions=loadInstructions(instructionScope(next),files);

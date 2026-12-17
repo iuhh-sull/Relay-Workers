@@ -21,6 +21,7 @@ export const projectCapacity=z.strictObject({
 }).refine(validCapacity,'单文件上限不能超过总容量');
 export const projectOptions={
  capacity:projectCapacity.optional(),
+ include_skills:z.boolean().optional(),
  assistant_id:assistantId,provider:z.string().regex(/^[a-z][a-z0-9_-]{1,30}$/),
  access:z.enum(accessLevels),mode:z.enum(reviewModes),
  notes:z.array(z.string().min(1).max(200)).max(500).default([]),
@@ -104,7 +105,8 @@ export function workspaceIssue(w:Workspace,j:Job,provider?:Provider){
 export function projectFiles(w:Workspace,j:Job,provider?:Provider){
  const issue=workspaceIssue(w,j,provider);
  if(issue)fail(issue);
- const {files}=readProjectSource(w.folder,{expectedIdentity:w.identity,notes:w.notes,ignore:w.ignore,selected:j.selected_files,capacity:w.capacity});
+ const {files}=readProjectSource(w.folder,{expectedIdentity:w.identity,notes:w.notes,ignore:w.ignore,selected:j.selected_files,
+  capacity:w.capacity,include_skills:w.include_skills??false});
  if(!files.size)fail('未找到可交付的项目文件，请检查忽略规则或在工作台重新导入');
  return files;
 }

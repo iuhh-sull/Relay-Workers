@@ -11,16 +11,27 @@ declare global {
   }
 }
 export type Frame={n:number;data:string;rows?:number;cols?:number}
-type Screen={live:boolean;gap?:boolean;items?:Frame[];n?:number}
+type Screen={live:boolean;gap?:boolean;snapshot?:boolean;items?:Frame[];n?:number}
 const rootStyle=()=>typeof document!=='undefined'&&typeof getComputedStyle==='function'?getComputedStyle(document.documentElement):undefined
 const cssValue=(style:CSSStyleDeclaration|undefined,name:string,fallback:string)=>style?.getPropertyValue(name).trim()||fallback
 export async function consume(after:number, frames:Frame[], write:(bytes:Uint8Array,frame:Frame)=>Promise<void>, gap:()=>void) {
-  for (const frame of frames) {
+  for (let i=0;i<frames.length;i++) {
+    const frame=frames[i]
     if (!Number.isSafeInteger(frame.n) || frame.n<=after) continue
     if (frame.n!==after+1) gap()
-    const bytes=Uint8Array.from(atob(frame.data),c=>c.charCodeAt(0))
+    // Waiting for an xterm callback on each tiny PTY read costs hundreds of
+    // browser timer turns on reconnect. Keep resize and gap boundaries intact.
+    let binary=atob(frame.data)
+    while (i+1<frames.length && binary.length<65536) {
+      const next=frames[i+1]
+      if (!Number.isSafeInteger(next.n)||next.n!==frames[i].n+1||next.rows!==frame.rows||next.cols!==frame.cols) break
+      binary+=atob(next.data)
+      i++
+    }
+    const bytes=new Uint8Array(binary.length)
+    for(let j=0;j<bytes.length;j++)bytes[j]=binary.charCodeAt(j)
     await write(bytes,frame)
-    after=frame.n
+    after=frames[i].n
   }
   return after
 }
@@ -220,11 +231,14 @@ export class ConsoleView {
     this.sending=true
     try {
       while (this.buffer && this.writable && this.epoch===epoch) {
+        // A lease can arrive before the first screen on a freshly opened tab.
+        // Keep unsent keys until watch is acknowledged on this same socket.
+        if(this.socket&&!this.ready)break
         const input=this.buffer, auth=credentials(this.lease)
         if (!auth) break
         this.buffer=''
         if(this.socket){
-          if(!this.ready||this.socket.readyState!==1)throw Error('终端连接尚未恢复')
+          if(this.socket.readyState!==1)throw Error('终端连接尚未恢复')
           await this.writeKeys(this.socket,{input,...auth})
         }else await acknowledge('keys',{id:this.id,input,...auth})
       }
@@ -273,9 +287,12 @@ export class ConsoleView {
         if(data.op==='error')throw Error(data.error)
         if(data.op==='ack'&&this.pending?.seq===data.seq){this.pending!.finish();return}
         if(data.op!=='screen'||!data.live||!Number.isSafeInteger(data.n))throw Error('终端返回异常')
-        window.clearTimeout(timer)
-        this.ready=true
-        this.resize()
+        if(!this.ready){
+          window.clearTimeout(timer)
+          this.ready=true
+          this.resize()
+          void this.flush(epoch)
+        }
         await this.draw(epoch,data,ws)
         if(same()&&ws.readyState===1)ws.send(JSON.stringify({op:'seen',n:data.n}))
       }catch(error){
@@ -303,13 +320,17 @@ export class ConsoleView {
     const term=this.term
     if(!term)return
     const active=()=>epoch===this.epoch&&(!ws||ws===this.socket)
-    if(screen.gap)this.missed=true
-    if(screen.n!==undefined&&screen.n<this.after){
-      term.reset()
-      this.after=0
-      this.missed=true
+    let after=this.after
+    if(screen.gap || (screen.n!==undefined&&screen.n<this.after)){
+      // A serialized grid replaces our old cursor, attributes and scrollback.
+      // Older servers only have a truncated ring, so keep their warning.
+      if(this.after)term.reset()
+      const first=screen.items?.[0]?.n
+      const restored=screen.snapshot===true&&first!==undefined&&Number.isSafeInteger(first)&&first>0
+      after=restored?first-1:0
+      this.missed=!restored
     }
-    const next=await consume(this.after,screen.items??[],(bytes,{cols,rows})=>new Promise(resolve=>{
+    const next=await consume(after,screen.items??[],(bytes,{cols,rows})=>new Promise(resolve=>{
       if(!active())return resolve()
       if(cols!==undefined&&rows!==undefined&&Number.isSafeInteger(cols)&&Number.isSafeInteger(rows)&&
         cols>=30&&cols<=400&&rows>=10&&rows<=200){

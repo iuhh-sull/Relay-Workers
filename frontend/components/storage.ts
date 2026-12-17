@@ -1,6 +1,7 @@
 import {post,type StorageSummary} from './protocol.js'
 import {btn,e,pairs,pre} from './view.js'
 import {t} from './i18n.js'
+import {fileProgress} from './file-progress.js'
 
 type Dialog=(name:string,fields:string,action?:string,submit?:(v:Record<string,string>)=>Promise<void>)=>void
 type Settings=StorageSummary&{version:number;distro:string;effective_distro:string;windows:boolean;distros:string[]
@@ -45,7 +46,7 @@ export async function storageDialog(dialog:Dialog,refresh:()=>void){
     ${wsl}<details><summary>保留在原位置的内容</summary><p>本机凭据、加密密钥、配置和插件注册保持原位。迁移成功后保留原数据，请核对新目录后再处理旧副本。</p>
     ${pairs([['控制目录',info.control],['工作台运行目录',info.runtime]])}</details>`,'预览更改',async fields=>{
     const args={expected_version:info.version,folder:fields.folder.trim(),distro:(fields.distro??info.distro).trim()}
-    const plan=await post<Preview>('storage',{op:'preview',...args})
+    const plan=await fileProgress('正在检查可用空间和待迁移文件…',()=>post<Preview>('storage',{op:'preview',...args}))
     if(!plan.move&&info.distro===args.distro)throw Error('保存位置没有变化')
     dialog('核对保存位置',pairs([['当前目录',plan.previous],['新目录',plan.folder],['目标盘可用',size(plan.free_bytes)],
      ['预计复制',plan.move?plan.files+' 个文件 · '+size(plan.bytes):'仅更改发行版'],
@@ -54,6 +55,9 @@ export async function storageDialog(dialog:Dialog,refresh:()=>void){
      btn('storage','返回设置'),plan.move?'复制并切换':'保存发行版',async()=>{
       const progress=document.getElementById('storageProgress')!
       progress.textContent=t(plan.move?'正在复制并校验文件，请保持当前页面打开。':'正在保存…')
+      const bar=document.createElement('progress')
+      bar.setAttribute('aria-label',progress.textContent)
+      progress.append(bar)
       try{
         const done=await post<{folder:string}>('storage',{op:'apply',...args,preview:plan.preview})
         dialog('保存位置已更新',pairs([['生效目录',done.folder]])+

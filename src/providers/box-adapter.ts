@@ -38,7 +38,7 @@ function canonical(name:BoxName,args:any,live:LiveTools,kind:string){
   if(typeof value!=='string')return reject('format');
   if(dir&&['.','/work','./','/work/'].includes(value))return '';
   const relative=value.replace(/^\/work\//,'').replace(/^(?:\.\/)+/,'');
-  try{return safeName(dir?relative.replace(/\/$/,''):relative)}catch{return reject('path')}
+  try{return safeName(dir?relative.replace(/\/$/,''):relative,dir)}catch{return reject('path')}
  };
  if(name==='list_files'){
   if(!only('path'))reject('format');

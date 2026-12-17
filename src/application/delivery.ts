@@ -3,19 +3,20 @@ import {checkText,fail} from '../policy.js';
 import {claimMessage,settleMessage,read} from '../state.js';
 import {acknowledgeInput,messageReceipt,prepareDraft} from '../sessions/queue.js';
 import type {View} from '../attend.js';
-import {ControlLease,ScreenBuffer} from '../terminal/index.js';
+import {LiveScreen} from '../terminal/live-screen.js';
+import {ControlLease} from '../terminal/index.js';
 import type {EffortChoice} from '../runtime/effort.js';
 import {validEffort} from '../providers/effort.js';
 
 export class DeskSession implements View {
  rows=34;cols=102;
  readonly lease=new ControlLease();
- readonly screen=new ScreenBuffer();
+ readonly screen=new LiveScreen();
  keys?:View['keys'];
  private pending?:{id:string,message:string};
  private choice?:EffortChoice&{owner:string,leaseGeneration:number};
  constructor(readonly id:string,readonly revision:number){}
- write=(b:Buffer)=>this.screen.write(b,{rows:this.rows,cols:this.cols});
+ write=(b:Buffer,grid={rows:this.rows,cols:this.cols},replay=false)=>this.screen.present(b,grid,replay);
  controlled=()=>this.lease.controlled();
  assert(owner:string,generation:number){
   try{this.lease.assert(owner,generation)}catch{fail('控制权已过期，请重新接管')}

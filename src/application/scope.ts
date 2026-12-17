@@ -1,6 +1,7 @@
 import {contentHash,smallContent} from '../permissions/file-content.js';
 import {maskCopyIdentity} from '../privacy.js';
-import {checkCopyText} from '../permissions/material.js';
+import {recordInput,textWarning} from '../permissions/copy-report.js';
+import {checkBinary,isBinaryAsset} from '../permissions/binary-scan.js';
 import {CopyIgnore} from '../../shared/copy-ignore.js';
 import {z} from 'zod';
 import {access,cancelled,persist,read,snapshot,type RecordJob} from '../state.js';
@@ -63,9 +64,11 @@ export function deskSubmission(input:unknown,content?:readonly Buffer[]){
   if(content?data!=='':bytes.toString('base64')!==data)fail('文件内容不完整');
   if(bytes.length>32*1024*1024||(received+=bytes.length)>64*1024*1024)fail('副本单个最多 32 MiB，合计最多 64 MiB');
   const txt=textFile(bytes);
-  if(txt===undefined&&!/\.(png|jpe?g|webp|wav|ogg|mp3|mp4|glb|blend|stl|pdf|bin|zip|pak|dds)$/i.test(name))fail('不支持的二进制文件');
-  const checked=checkCopyText(txt??bytes.toString('latin1'),name,!!mask_identity&&txt!==undefined);
-  const copy=mask_identity&&txt!==undefined?Buffer.from(maskCopyIdentity(checked)):bytes;
+  if(txt===undefined){
+   if(!isBinaryAsset(name))fail('不支持的二进制文件');
+   recordInput(files,name,checkBinary(bytes,name));
+  }else recordInput(files,name,textWarning(txt,name,!!mask_identity));
+  const copy=mask_identity&&txt!==undefined?Buffer.from(maskCopyIdentity(txt,name)):bytes;
   size+=copy.length;
   if(copy.length>32*1024*1024||size>64*1024*1024)fail('遮蔽后副本单个最多 32 MiB，合计最多 64 MiB');
   names.add(key);files.set(name,copy);
@@ -104,15 +107,15 @@ export function localScope(input:unknown){
  if(!(r.status==='awaiting_confirmation'||r.status==='queued'&&r.schedule)||r.pid||
     r.event!==q.expected_version||r.revision!==q.revision||cancelled(r.id))
   fail('任务已变化，请重新核对权限');
- const files=snapshot(r);
  if(q.op==='preview'){
-  const b=files.get(q.file);
+  const b=snapshot(r,{lazy:true}).get(q.file);
   if(!b||q.sha256!==digest(b))fail('文件不在本次范围内或摘要不匹配');
   const body=textFile(smallContent(b));
   if(body===undefined)fail('二进制文件请在本机检查，或从此次授权中移除');
   return {file:q.file,sha256:q.sha256,bytes:b.length,text:body.slice(0,65536),truncated:body.length>65536};
  }
  if(r.from)fail('接力材料请在原站重新选择');
+ const files=snapshot(r);
  const before=taskScope(r.job);
  if(levels.indexOf(q.level)>levels.indexOf(currentLevel(r))||
     q.search&&r.job.network!=='public-search'||q.keep_backup&&!r.job.fallback)fail('只能缩小当前任务权限');
@@ -134,6 +137,11 @@ export function localScope(input:unknown){
  const included=[...files.keys()].filter(k=>selected.has(k));
  if(r.schedule)r.schedule.input_bytes=included.reduce((total,name)=>total+files.get(name)!.length,0);
  r.context={...r.context,included};
+ if(r.context.copyReport&&selected.size!==files.size){
+  const report=r.context.copyReport;
+  const warnings=report.warnings.filter((w:{file:string})=>selected.has(w.file));
+  r.context.copyReport={...report,warnings,warning_count:warnings.length};
+ }
  if(!q.keep_backup)delete r.context.autoRoute;
  if(!job.command_review)delete r.context.commandRules;
  // Do not retain instructions extracted from an excluded material.

@@ -86,7 +86,7 @@ function warn(text:string) {
 const terminal=new ConsoleView($('xterm'),$('frames'),controls,warn)
 const findTerminal=terminalSearch(terminal)
 const surface=consoleLayout()
-const projectsFlow=workspaceFlow({form,dialog,run,refresh,openJob,warn,current:()=>current,guard:assertCurrent,
+const projectsFlow=workspaceFlow({form,dialog,working:()=>working,refresh,openJob,warn,current:()=>current,guard:assertCurrent,
   page:()=>metadata,assistant:()=>assigned||'default',provider:()=>preference('provider'),remember:value=>preference('provider',value)})
 function preference(key:string,write?:string) {
   try {
@@ -220,7 +220,9 @@ function saveScroll() {
   else scrolls.delete(key)
 }
 function renderPane(restore=false) {
-  if (!current) return
+  // A live terminal receives several preview updates per second. Avoid
+  // reparsing the conversation and highlighting code in an invisible pane.
+  if (!current || tab==='terminal'&&!split) return
   const patchKey=[current.job_id,current.reply,current.patch_sha256].join('/')
   if(patchKey!==diffKey){diffKey=patchKey;diffFile=0}
   const before=content.scrollTop, follow=content.scrollHeight-content.clientHeight-before<36
@@ -899,10 +901,12 @@ async function handle(op:string,arg:string) {
       else body.classList.toggle('collapsed')
       return
     case 'focus':body.classList.toggle('focus');return
-    case 'full':body.classList.toggle('full');return
-    case 'split':split=!split;return display(true)
-    case 'smaller':return setFont(fontSize-1)
-    case 'larger':return setFont(fontSize+1)
+    case 'full':case 'split':case 'smaller':case 'larger':
+      if(op==='full')body.classList.toggle('full')
+      else if(op==='split'){split=!split;display(true)}
+      else setFont(fontSize+(op==='larger'?1:-1))
+      if(tab==='terminal'&&terminal.writable)terminal.focus()
+      return
     case 'createAssistant':
       return dialog('创建独立助手',`<label>助手编号<input name="assistant_id" required maxlength="64" placeholder="例如 建模助手"></label>
         <div class="grid"><label>默认模型<input name="assistant_model" list="assistantModels" maxlength="96" placeholder="跟随渠道">

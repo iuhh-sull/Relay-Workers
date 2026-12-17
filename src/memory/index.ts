@@ -12,7 +12,7 @@ const action=z.object({
  id:z.string().uuid().optional(),operation_id:label.optional(),expected_version:timestamp.optional(),
  kind:z.enum(['context','session','assistant','project','task','handoff','archive']).optional(),
  text:z.string().trim().min(1).max(16000).transform(checkText).optional(),
- tags:z.array(label).max(32).optional(),file:z.string().transform(safeName).optional(),
+ tags:z.array(label).max(32).optional(),file:z.string().transform(file=>safeName(file)).optional(),
  source:label.optional(),evidence:z.string().max(2000).transform(checkText).optional(),topic:label.optional(),
  expires_at:timestamp.nullable().optional(),pinned:z.boolean().optional(),disabled:z.boolean().optional(),
  query:z.string().max(512).optional(),include_disabled:z.boolean().default(false),

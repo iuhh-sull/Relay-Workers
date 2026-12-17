@@ -91,3 +91,53 @@ test('只读终端按 PTY 尺寸重放，忽略非法尺寸，保持纯黑底并
   assert.equal(term.options.disableStdin,true)
   view.stop()
 })
+
+test('接管首屏前保留按键，重连完整快照替换旧画面，同尺寸增量按顺序批量渲染',async t=>{
+  const sent=[],writes=[],status={}
+  let term,socket
+  class Terminal{
+    constructor(options){this.options=options;term=this}
+    open(){} loadAddon(){} focus(){} dispose(){}
+    onData(callback){this.type=callback}
+    reset(){writes.push('reset')}
+    resize(cols,rows){writes.push(cols+'x'+rows)}
+    write(bytes,done){writes.push(Buffer.from(bytes).toString());done()}
+  }
+  class Socket{
+    constructor(){socket=this}
+    readyState=1
+    close(){}
+    send(data){sent.push(JSON.parse(data))}
+    receive(data){return this.onmessage({data:JSON.stringify(data)})}
+  }
+  const old=globalThis.WebSocket
+  globalThis.WebSocket=Socket
+  globalThis.location=new URL('http://127.0.0.1/w/mock/')
+  globalThis.window={location,WebSocket:Socket,Terminal,FitAddon:{FitAddon:class{}},setTimeout(){},clearTimeout(){}}
+  globalThis.ResizeObserver=class{observe(){}}
+  t.after(()=>{globalThis.WebSocket=old;delete globalThis.location;delete globalThis.window;delete globalThis.ResizeObserver})
+  t.mock.method(globalThis,'fetch',async path=>{
+    assert.equal(path,'./control')
+    return Response.json({generation:3,expiresAt:Date.now()+10000})
+  })
+  const view=new ConsoleView({replaceChildren(){}},status,()=>{},assert.fail)
+  const screen=(items,extra)=>socket.receive({op:'screen',live:true,n:items.at(-1).n,items,...extra})
+  const frame=(n,data,rows=34)=>({n,data:Buffer.from(data).toString('base64'),cols:102,rows})
+  view.open('task',14)
+  socket.onopen()
+  await view.acquire()
+  term.type('你好')
+  assert.deepEqual(sent.map(p=>p.op),['watch'])
+  await screen([frame(1,'old')])
+  assert.equal(sent.find(p=>p.op==='keys').input,'你好')
+  await socket.receive({op:'ack',seq:1})
+  await screen([frame(800,'完整画面'),frame(801,' 15s'),frame(802,'!',28)],{gap:true,snapshot:true})
+  assert.deepEqual(writes,['102x34','old','reset','102x34','完整画面 15s','102x28','!'])
+  assert.match(status.textContent,/序号 802/)
+  assert.doesNotMatch(status.textContent,/缺帧/)
+  await screen([frame(900,'delta')],{gap:true})
+  assert.match(status.textContent,/缺帧/)
+  assert.equal(sent.filter(p=>p.op==='keys').length,1)
+  await view.giveBack()
+  view.stop()
+})
