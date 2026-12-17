@@ -1,4 +1,4 @@
-# Relay Workers 2.0.3
+# Relay Workers 2.0.4
 
 把筛选过的文本或独立副本交给外部助手，原项目留在你或可信主进程手里。助手只能在隔离工作区里读文件、写代码、跑测试或做公开检索，每一笔启动、扩权和回收都由你本人确认。
 
@@ -6,7 +6,7 @@
 
 ## 它不做什么
 
-正式版 2.0.3 有几条硬边界，先说在前面：
+正式版 2.0.4 有几条硬边界，先说在前面：
 
 - 不会自动合代码。下载回来的副本和 `changes.patch` 只停在审查区，既不会写回原项目，也不会替你跑测试脚本。
 - 不代管账单和余额。Relay 查不到真实账户余额，也无法保证 503、断流或中途取消的请求不被站方计费。
@@ -55,7 +55,7 @@
 
 ### 1. 解压并校验安装包
 
-把 [Relay-Workers-2.0.3.zip](https://github.com/iuhh-sull/Relay-Workers/releases/download/v2.0.3/Relay-Workers-2.0.3.zip) 完整解压到一个新的空目录，保留 `.agents` 等隐藏目录，不要覆盖旧版 `1.1.0` 目录。在解压根目录打开 PowerShell 7 核对随包 [SHA256SUMS](https://github.com/iuhh-sull/Relay-Workers/releases/download/v2.0.3/SHA256SUMS) 与脚本语法（如从 Release 页面下载压缩包，可先对压缩包本身核对 [发版说明](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.0.3#release) 中的 SHA-256）：
+把 [Relay-Workers-2.0.4.zip](https://github.com/iuhh-sull/Relay-Workers/releases/download/v2.0.4/Relay-Workers-2.0.4.zip) 完整解压到一个新的空目录，保留 `.agents` 等隐藏目录，不要覆盖旧版 `1.1.0` 目录。在解压根目录打开 PowerShell 7 核对随包 [SHA256SUMS](https://github.com/iuhh-sull/Relay-Workers/releases/download/v2.0.4/SHA256SUMS) 与脚本语法（如从 Release 页面下载压缩包，可先对压缩包本身核对 [发版说明](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.0.4#release) 中的 SHA-256）：
 
 ```powershell
 Get-Content -LiteralPath .\SHA256SUMS | ForEach-Object {
@@ -120,19 +120,19 @@ node.exe --check .\plugins\relay-workers\client.mjs
 |---|---|---|
 | 任务库、副本、本地记忆与监测记录 | `%LOCALAPPDATA%\CodexWorkersV2` | 可通过「设置 → 保存位置与 WSL」将任务数据迁移到独立空目录，本机设置与客户端授权仍留在默认目录 |
 | Windows DPAPI 密钥库 | `%LOCALAPPDATA%\CodexWorkerVaultV2` | 由 Windows DPAPI 按当前用户加密保存（`.dpapi` 与 `.bak`），不随任务目录迁移 |
-| 旧版 1.1.0 数据 | `%LOCALAPPDATA%\CodexWorkers` | 与 2.0.3 完全分开，互不覆盖 |
+| 旧版 1.1.0 数据 | `%LOCALAPPDATA%\CodexWorkers` | 与 2.0.4 完全分开，互不覆盖 |
 
 ## 文档导航
 
-- 入门与参考：[使用手册](docs/使用手册.md) · [功能说明](docs/功能说明.md) · [发版说明](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.0.3#release)
+- 入门与参考：[使用手册](docs/使用手册.md) · [功能说明](docs/功能说明.md) · [发版说明](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.0.4#release)
 - 沙箱、调度与排查：[沙箱与材料](SANDBOX.md) · [调度与用量](SCHEDULING.md) · [故障排查](TROUBLESHOOTING.md)
 - 本机网关接入：[本机回环网关与 Magpie](LOCAL-GATEWAY.md) · [Magpie 轮次适配与开源许可](MAGPIE.md)
 - 记忆、扩展与兼容：[本地记忆](MEMORY.md) · [扩展与规则](EXTENSIONS.md) · [配置兼容清单（106 项）](../src/config/COMPATIBILITY.md)
-- 多端接入与运维：[受限客户端指南](clients/README.md) · [架构与接口](ARCHITECTURE.md) · [模块维护](MAINTENANCE.md) · [升级与回退](MIGRATION.md) · [第三方声明](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.0.3)
+- 多端接入与运维：[受限客户端指南](clients/README.md) · [架构与接口](ARCHITECTURE.md) · [模块维护](MAINTENANCE.md) · [升级与回退](MIGRATION.md) · [第三方声明](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.0.4)
 
 ## 已验证范围与限制
 
-2.0.3 版在隔离环境中通过 3 项发行包检查和 20 项基础测试，跳过 1 项需要 Windows 与 WSL 实机的测试。离线工作台首页返回 HTTP 200。
+2.0.4 版在隔离环境中通过 3 项发行包检查和 20 项基础测试，跳过 1 项需要 Windows 与 WSL 实机的测试。离线工作台首页返回 HTTP 200。
 
 以下为 2.0.0 历史联测记录，本次未重跑完整套件。
 

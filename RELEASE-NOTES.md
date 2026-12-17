@@ -1,6 +1,6 @@
-# Relay Workers v2.0.3 发版说明
+# Relay Workers v2.0.4 发版说明
 
-Relay Workers 2.0.3（工作台协议 `27`、受限客户端协议 `1`）是面向 Windows 的外部助手隔离调度插件与本地工作台。原项目留在本地，工作台只把你核对过的文本或隔离副本放进 WSL2 容器，由本人确认启动并验收回传成果。
+Relay Workers 2.0.4（工作台协议 `27`、受限客户端协议 `1`）是面向 Windows 的外部助手隔离调度插件与本地工作台。原项目留在本地，工作台只把你核对过的文本或隔离副本放进 WSL2 容器，由本人确认启动并验收回传成果。
 
 ## 下载与完整性核对
 
@@ -8,12 +8,12 @@ Relay Workers 2.0.3（工作台协议 `27`、受限客户端协议 `1`）是面�
 
 | 文件名 | 大小 | 包内文件数 | SHA-256 |
 |---|---|---|---|
-| `Relay-Workers-2.0.3.zip` | 2,000,212 B | 51 | `c892a6a0d7e2563534cb30c5d67af77e7066c53de92527ad2002b4e8b4e0e9f0` |
+| `Relay-Workers-2.0.4.zip` | 2,028,719 B | 51 | `356540815ca9c1e5a709147835e79b16a28fdebf0a57454c64af05d34dac7f73` |
 
 下载后请在 PowerShell 7 中核对压缩包摘要，再完整解压到新的空目录（保留 `.agents` 等隐藏目录），对照包内 `SHA256SUMS` 与脚本语法检查：
 
 ```powershell
-(Get-FileHash -Algorithm SHA256 -LiteralPath .\Relay-Workers-2.0.3.zip).Hash -eq 'c892a6a0d7e2563534cb30c5d67af77e7066c53de92527ad2002b4e8b4e0e9f0'
+(Get-FileHash -Algorithm SHA256 -LiteralPath .\Relay-Workers-2.0.4.zip).Hash -eq '356540815ca9c1e5a709147835e79b16a28fdebf0a57454c64af05d34dac7f73'
 
 # 进入解压后的新目录执行：
 Get-Content -LiteralPath .\SHA256SUMS | ForEach-Object {
@@ -24,11 +24,12 @@ node.exe --check .\plugins\relay-workers\server.mjs
 node.exe --check .\plugins\relay-workers\client.mjs
 ```
 
-## 2.0.3 新增与更新
+## 2.0.4 更新内容
 
-- **工作台中英文界面一键切换（i18n）**：新增前端中英双语切换（`zh` / `en`），覆盖导航、会话列表、任务状态、终端与操作提示，方便海外用户直接使用英文工作台。
-- **会话历史管理（归档 / 回收站 / 永久删除）**：新增对已结束会话的归档、取消归档、移入回收站、恢复、永久删除与清理重试能力；操作受版本锁与二次确认保护，自动拦截仍处于运行/投递/前置依赖状态的会话，避免误删。
-- **保留 2.0.2 启动器与路径修复**：`打开子代理工作台.cmd` 内置 `-ExecutionPolicy Bypass`，`manage.ps1` 兼容 Windows `\\?\` 扩展路径前缀。
+- **全英文工作台 UI 补全**：补齐约 480+ 条静态中英映射与 50+ 条动态规则，完整覆盖待确认发送核对卡片（`Task scope`）、新建任务弹窗（`New task`）、登记新站点弹窗（`Register new site`）、任务看板（`Board`）、`↻` 自动重试倒计时与状态抽屉。
+- **英文任务自动匹配英文系统 Prompt**：任务正文不含中文时，后端自动输出等价英文角色与安全约束指令；中文任务保持原有中文不变。
+- **更新英文版 README 截图**：补充 4 张全新全英文脱敏工作台截图（主界面安全审查、新建任务副本核对、回环网关登记、任务看板）。
+- **包含 2.0.2 / 2.0.3 全部能力**：双击 `打开子代理工作台.cmd` 内置 `-ExecutionPolicy Bypass`、`manage.ps1` 兼容 Windows `\\?\` 路径、中英文一键切换与已结束会话的归档/回收站/永久删除管理。
 
 ## 从源码构建
 
