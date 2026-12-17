@@ -8,11 +8,10 @@ import {z} from 'zod';
 import {rehearsal} from '../core/variant.js';
 import {config,fail,root,state} from '../policy.js';
 import {continuityDefaults,effectiveContinuity} from '../config/runtime.js';
-import {editing,removing,changeSite,registration,registerSite,registryHash,syncRegisteredSites} from '../config/registered.js';
+import {editing,removing,changeSite,registration,registerSite,registryHash,syncRegisteredSites,magpieSetting,setMagpie} from '../config/registered.js';
+import {magpieInfo} from './magpie-start.js';
 import {budgetSchema,readBudgetAt,siteSchema,sharedPool,type Budget} from '../config/budget.js';
-import {providerBudget} from '../orchestration/resources.js';
-import {capacity} from '../orchestration/leases.js';
-import {siteSlots} from '../orchestration/scheduler.js';
+import {siteCapacity} from '../orchestration/scheduler.js';
 import {displayedUsage} from '../transport/accounting.js';
 import {stageFile} from '../storage/crypto.js';
 import {once,transaction} from '../storage/database.js';
@@ -20,7 +19,7 @@ import {once,transaction} from '../storage/database.js';
 const provider=z.string().regex(/^[a-z][a-z0-9_-]{1,30}$/);
 const request=z.discriminatedUnion('op',[
  z.strictObject({op:z.literal('list')}),
- registration,editing,removing,
+ registration,editing,removing,magpieSetting,
  z.strictObject({op:z.literal('save'),provider,expected_hash:z.string().regex(/^[0-9a-f]{64}$/),operation_id:z.uuid(),
   policy:siteSchema.nullable()})
 ]);
@@ -48,19 +47,23 @@ export function siteCommands(folder:string,hasFile=existsSync){
 export function localSites(input:unknown){
  if(rehearsal)fail('本地演练不配置模型站点');
  const q=request.parse(input);
- if(q.op==='register')return {...registerSite(q),commands:siteCommands(root)};
- if(q.op==='edit'||q.op==='remove')return {...changeSite(q),commands:siteCommands(root)};
+ if(q.op==='magpie'||q.op==='register'||q.op==='edit'||q.op==='remove'){
+  const result=q.op==='magpie'?setMagpie(q):q.op==='register'?registerSite(q):changeSite(q);
+  const p=config.providers[q.provider];
+  const magpie=p&&magpieInfo(q.provider,p,readBudgetAt(state)?.sites?.[q.provider]?.paused);
+  return {...result,commands:siteCommands(root),...(magpie?{magpie,registry_hash:registryHash()}:{})};
+ }
  syncRegisteredSites();
  if(q.op==='list'){
-  const registry_hash=registryHash(),{budget,hash}=read(),slots=siteSlots();
+  const registry_hash=registryHash(),{budget,hash}=read(),slots=siteCapacity(budget);
   const sites=Object.entries(config.providers).map(([id,p])=>({
    provider:id,backend:p.backend,...siteFlags(p),credential_name:p.secret,credential_available:p.auth_mode!=='none'&&process.platform==='win32'?!!vaultStamp(p.secret):null,model:p.model,site:new URL(p.baseURL).host,policy:budget.sites?.[id]??null,
    ...(p.registered?{baseURL:p.baseURL,manual_model:p.manual_model}:{}),
+   magpie:magpieInfo(id,p,budget.sites?.[id]?.paused),
    continuity_defaults:continuityDefaults(id,p.relay_default,p.upstream_gateway),
    effective_continuity:effectiveContinuity(id,p.relay_default,budget.sites?.[id]?.continuity,undefined,p.upstream_gateway),
    pool:sharedPool(id,budget)?'shared':'independent',
-   budget:providerBudget(id,capacity(id),budget),legacy_limit:budget.byProvider?.[id],
-   available:slots[id]??0,rolling:displayedUsage(id)
+   ...slots[id],legacy_limit:budget.byProvider?.[id],rolling:displayedUsage(id)
   }));
   return {hash,registry_hash,sites,commands:siteCommands(root),inbox:path.join(dataRoot,'inbox')};
  }

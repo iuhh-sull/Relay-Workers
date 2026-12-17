@@ -170,6 +170,50 @@ def write_copy(name, data):
             raise
 
 
+def put_block(q):
+    # Host-only staging, before any shell or CLI can observe a partial copy.
+    if terminal or candidate:
+        raise ValueError('invalid arguments')
+    name, offset, size = q['name'], q['offset'], q['size']
+    data = base64.b64decode(q['data'], validate=True)
+    if (type(offset) is not int or type(size) is not int or
+            not 0 <= offset < size <= 16 * 1024**3 or
+            len(data) != min(size - offset, 2 * 1024**2)):
+        raise ValueError('invalid arguments')
+    with parent(name, True) as (fd, leaf):
+        flags = os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+        flags |= os.O_APPEND if offset else os.O_CREAT | os.O_EXCL
+        target = os.open(leaf, flags, 0o600, dir_fd=fd)
+        with os.fdopen(target, 'ab') as stream:
+            st = os.fstat(target)
+            regular(st)
+            if st.st_size != offset:
+                raise ValueError('invalid arguments')
+            stream.write(data)
+    return {'next':offset+len(data)}
+
+
+def copy_digest(name, size):
+    with parent(name) as (fd, leaf):
+        source = os.open(leaf, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=fd)
+        with os.fdopen(source, 'rb') as stream:
+            st = os.fstat(source)
+            regular(st)
+            if st.st_size != size or size > 16*1024**3:
+                raise ValueError('file changed')
+            digest = hashlib.sha256()
+            remaining = size
+            while remaining:
+                data = stream.read(min(remaining, 2*1024**2))
+                if not data:
+                    raise ValueError('file changed')
+                digest.update(data)
+                remaining -= len(data)
+            if os.fstat(source).st_ctime_ns != st.st_ctime_ns:
+                raise ValueError('file changed')
+            return digest.hexdigest()
+
+
 def check_argv(argv):
     if (not isinstance(argv, list) or not 1 <= len(argv) <= 256 or
             any(not isinstance(a, str) or '\x00' in a for a in argv) or not argv[0].strip()):
@@ -370,6 +414,13 @@ def dispatch(q):
         if set(q) != {'op', 'rules', 'argv'}:
             raise ValueError('invalid policy request')
         return check_execpolicy(q['rules'], q['argv'])
+    if op=='put_block':
+        return put_block(q)
+    if op=='digest':
+        try:
+            return {'sha256':copy_digest(q['name'],q['size'])}
+        except (ValueError, OSError):
+            return {'unavailable':True}
     if op=='put':
         write_copy(q['name'], base64.b64decode(q['data'],validate=True))
         return {'ok':True}
@@ -384,11 +435,11 @@ def dispatch(q):
     if op=='edit':
         return edit_copy(q['path'], q['old_text'], q['new_text'])
     if op=='list':
-        return list_copy(q.get('path'))
+        return list_copy(q.get('path'), 22500 if q.get('expanded') else 2500)
     raise ValueError()
 
 
-def list_copy(path=None):
+def list_copy(path=None, maximum=2500):
     with directory(path) as base:
         files=[]
         omitted=0
@@ -419,7 +470,7 @@ def list_copy(path=None):
                     files.append([relative,entry.st_size])
                 except (ValueError,OSError):
                     omitted+=1
-                if len(files)>=2500:
+                if len(files)>=maximum:
                     return {'files':files,'omitted':omitted+1}
         return {'files':files,'omitted':omitted}
 

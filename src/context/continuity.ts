@@ -7,8 +7,10 @@ export const settings=(r:RecordJob):Partial<ReturnType<typeof effectiveContinuit
  r.context?.configSnapshot?.continuity??r.job?.continuity??{};
 export const automaticHandoff=(r:RecordJob)=>settings(r).fallback!==false;
 export function idleDelay(r:RecordJob){
- const {idle,idle_minutes=10}=settings(r);
- return idle===false||!Number.isSafeInteger(idle_minutes)||idle_minutes<1?Infinity:idle_minutes*60000;
+ // Idle resource release is a lifecycle policy. Keep it independent from the
+ // optional continuity features controlled by `enabled`.
+ const policy=settings(r),idle_minutes=policy.idle_minutes??10;
+ return policy.idle===false||!Number.isSafeInteger(idle_minutes)||idle_minutes<1?Infinity:idle_minutes*60000;
 }
 export function markers(r:RecordJob){
  const c=settings(r),n=r.context?.threshold??c.threshold??90;

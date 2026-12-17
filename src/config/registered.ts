@@ -14,6 +14,7 @@ const entry=z.strictObject({
  baseURL:z.string().min(1).max(1024),model:modelSchema,
  endpoint_scope:z.enum(['public','loopback']).default('public'),auth_mode:z.enum(['vault','none']).default('vault'),
  upstream_gateway:z.boolean().default(false),strict_destination:z.boolean().default(false),
+ magpie_autostart:z.boolean().optional(),
  manual_model:z.boolean().default(false),continuity:z.strictObject({enabled:z.boolean()}).optional()
 });
 const record=entry.extend({dedicated:z.boolean().optional()});
@@ -36,6 +37,7 @@ function checked(input:Entry,providers:Record<string,Provider>){
  if(/^sk-/i.test(model)||/^sk-/i.test(id))fail('请填写站点编号和模型名称，勿输入密钥');
  const baseURL=endpointFor(input.baseURL,input.endpoint_scope);
  if(input.endpoint_scope==='public'){
+  if(input.magpie_autostart!==undefined)fail('仅本机回环站点可配置 Magpie 联动');
   checkText(baseURL);
   if(input.auth_mode!=='vault')fail('公开站点必须使用本机凭据库');
  }
@@ -46,7 +48,7 @@ function checked(input:Entry,providers:Record<string,Provider>){
   if(p.secret===slot||p.secret===slotName(id)||p.secret.startsWith(slotName(id)+"_"))fail('站点编号对应的凭据名称已被占用，请更换编号');
   if(new URL(p.baseURL).href.replace(/\/+$/,'')===new URL(baseURL).href.replace(/\/+$/,''))fail('此 API 地址已登记，可在派单时选择不同模型');
  }
- return {baseURL,model,backend:'codex' as const,secret:slot,registered:true as const,...siteFlags(input),manual_model:input.manual_model,relay_default:input.continuity?.enabled};
+ return {baseURL,model,backend:'codex' as const,secret:slot,registered:true as const,...siteFlags(input),manual_model:input.manual_model,relay_default:input.continuity?.enabled,magpie_autostart:input.magpie_autostart};
 }
 
 // The built-in and hand-configured profiles are read-only here. This local
@@ -93,7 +95,7 @@ export function registerSite(input:z.input<typeof registration>){
   if(q.expected_hash!==hash)fail('站点列表已变更，请重新打开核对');
   const dedicated=retired(s,q.provider);
   const p=checked({...q,dedicated},providers);
-  entries.push({provider:q.provider,baseURL:p.baseURL,model:p.model,...siteFlags(p),manual_model:q.manual_model,continuity:q.continuity,dedicated});
+  entries.push({provider:q.provider,baseURL:p.baseURL,model:p.model,...siteFlags(p),manual_model:q.manual_model,continuity:q.continuity,dedicated,magpie_autostart:p.magpie_autostart});
   s.db.prepare('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)').run(key,s.vault.seal(key,entries));
   return {ok:true,operation_id:q.operation_id,provider:q.provider,baseURL:p.baseURL,model:p.model,
    ...siteFlags(p),manual_model:p.manual_model,credential_name:p.secret};
@@ -128,10 +130,29 @@ export function changeSite(input:z.input<typeof editing>|z.input<typeof removing
    delete providers[id];
    const dedicated=prior.dedicated||q.auth_mode!==prior.auth_mode||endpointFor(q.baseURL,q.endpoint_scope)!==prior.baseURL;
    next=checked({...q,dedicated},providers);
-   entries[pos]={provider:id,baseURL:next.baseURL,model:next.model,...siteFlags(next),manual_model:q.manual_model,continuity:q.continuity??prior.continuity,dedicated};
+   const magpie_autostart=q.magpie_autostart??(next.baseURL===prior.baseURL?prior.magpie_autostart:undefined);
+   entries[pos]={provider:id,baseURL:next.baseURL,model:next.model,...siteFlags(next),manual_model:q.manual_model,continuity:q.continuity??prior.continuity,dedicated,magpie_autostart};
   }
   s.db.prepare('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)').run(key,s.vault.seal(key,entries));
   return {ok:true,operation_id:q.operation_id,provider:id,credential_name:next?.secret,baseURL:next?.baseURL,model:next?.model,...(next?siteFlags(next):{}),manual_model:next?.manual_model};
+ }));
+ syncRegisteredSites();
+ return result;
+}
+
+// Changing only the launcher does not rebind a site or affect pending tasks.
+export const magpieSetting=z.strictObject({...stamp,provider:entry.shape.provider,enabled:z.boolean(),op:z.literal('magpie')});
+export function setMagpie(input:z.input<typeof magpieSetting>){
+ const q=magpieSetting.parse(input);
+ if(rehearsal||profileIssue)fail('当前模式无法修改 Magpie 联动');
+ const result=transaction(s=>once(s,'desk:register-site',q.operation_id,q,()=>{
+  const {entries,hash}=read(s);
+  if(hash!==q.expected_hash)fail('站点列表已变更，请重新打开核对');
+  const entry=entries.find(item=>item.provider===q.provider);
+  if(!entry||entry.endpoint_scope!=='loopback')fail('仅本机回环站点可配置 Magpie 联动');
+  entry.magpie_autostart=q.enabled;
+  s.db.prepare('UPDATE meta SET value=? WHERE key=?').run(s.vault.seal(key,entries),key);
+  return {ok:true,operation_id:q.operation_id,provider:q.provider,enabled:q.enabled};
  }));
  syncRegisteredSites();
  return result;

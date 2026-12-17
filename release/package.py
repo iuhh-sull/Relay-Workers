@@ -165,6 +165,12 @@ def main():
     data['.agents/plugins/marketplace.json'] = (windows / 'marketplace.json').read_bytes()
     for name in ('manage.ps1','Open-Workbench.ps1','打开子代理工作台.cmd','Maintain-Module.ps1','module-manager.mjs'):
         data[name] = (windows / name).read_bytes()
+    # Keep the installed-plugin shortcut and the extracted-copy shortcut in sync.
+    launcher = data['打开子代理工作台.cmd']
+    entry = b'Open-Workbench.ps1" %*'
+    if launcher.count(entry) != 1:
+        raise ValueError('请检查工作台启动参数和本目录启动入口')
+    data['启动本目录新版.cmd'] = launcher.replace(entry, b'Open-Workbench.ps1" -Local %*')
     for name in ('README','TROUBLESHOOTING','MIGRATION','MAGPIE','LOCAL-GATEWAY','EXTENSIONS','ARCHITECTURE','SCHEDULING','MEMORY','MAINTENANCE','SANDBOX'):
         data[name+'.md'] = (root / 'release' / (name+'.md')).read_bytes()
     for name in ('README.md','policy.example.json'):

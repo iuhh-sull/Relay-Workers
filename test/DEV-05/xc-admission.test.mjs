@@ -63,8 +63,8 @@ async function fixture(t){
 
 test('默认为主端预留兼容站 A一席，显式零和插件上限各自生效',async t=>{
  const {api,configure}=await fixture(t);
- assert.deepEqual(api.providerBudget('xingchi',api.capacity('xingchi')),{ceiling:10,external:1,limit:9});
- assert.deepEqual(api.providerBudget('keyruo',api.capacity('keyruo')),{ceiling:5,external:0,limit:5});
+ assert.deepEqual(api.providerBudget('xingchi',api.capacity('xingchi')),{ceiling:10,external:1,limit:9,occupied:0,occupied_job_ids:[]});
+ assert.deepEqual(api.providerBudget('keyruo',api.capacity('keyruo')),{ceiling:5,external:0,limit:5,occupied:0,occupied_job_ids:[]});
  api.assertAdmission([...needs(9),...needs(5,'keyruo'),...needs(2,'mock')]);
  let registered=false;
  assert.throws(()=>api.withAdmission(needs(10),()=>{registered=true}),/站点并发/);
@@ -97,14 +97,15 @@ test('共用 SQLite 的创建预留和排队公平轮转均受外部席位约束
    try{api.withAdmission(need,()=>console.log('duplicate'))}catch(e){console.log(e.message)}`);
   assert.match(out,/^0\r?\n站点并发/);
   const details=api.scheduling(api.read(a));
-  assert.deepEqual(details.provider_budget,{ceiling:10,external:9,limit:1});
+  assert.deepEqual(details.provider_budget,{ceiling:10,external:9,limit:1,occupied:0,occupied_job_ids:[]});
   assert.equal(details.provider_slots,0);
   assert.equal(details.resources.occupied,1);
   assert.ok(details.wait_reasons.includes('provider_slots'));
  });
  child('api.withAdmission(need,()=>process.exit(0))');
  assert.deepEqual(api.dispatch(now),[a]);
- assert.throws(()=>api.assertAdmission(needs(1)),/站点并发/);
+ // Awaiting a user's confirmation does not itself consume a provider slot.
+ assert.doesNotThrow(()=>api.assertAdmission(needs(1)));
  const finished=api.read(a);
  finished.status='completed';api.persist(finished,finished.event);
  api.closeStorage();
@@ -131,6 +132,23 @@ test('超额预留只暂停对应站点，非法配置阻止新任务，改正�
  assert.deepEqual(api.dispatch(),[a]);
 });
 
+test('仅运行中的会话占 provider slot，历史和待确认记录保留但不占位',async t=>{
+ const {api,configure,create,queue}=await fixture(t);
+ configure({externalSlots:{xingchi:0},sites:{xingchi:{concurrency:1}}});
+ for(const status of ['answered','completed','failed','interrupted','sleeping','awaiting_confirmation','paused']){
+  const r=api.read(create('xingchi'));r.status=status;
+  if(['answered','completed','sleeping'].includes(status))r.result={answer:'已保留'};
+  api.persist(r);
+ }
+ const pending=queue('next');
+ assert.deepEqual(api.providerOccupiedJobs('xingchi'),[]);
+ assert.equal(api.scheduling(api.read(pending)).provider_slots,1);
+ const running=api.read(create('xingchi'));running.status='running';running.pid=process.pid;api.persist(running);
+ assert.deepEqual(api.providerOccupiedJobs('xingchi'),[running.id]);
+ assert.equal(api.scheduling(api.read(pending)).provider_slots,0);
+ assert.deepEqual(api.scheduling(api.read(pending)).provider_budget.occupied_job_ids,[running.id]);
+});
+
 test('另一进程在采样和写入之间抢到最后一席时，旧快照不得再创建',async t=>{
  const {api,configure,queue,child}=await fixture(t);
  configure({externalSlots:{xingchi:9}});
@@ -141,9 +159,9 @@ test('另一进程在采样和写入之间抢到最后一席时，旧快照不�
   promoted=child('console.log(api.dispatch().join())');
   return {diskFreeBytes:2**30};
  };
- assert.throws(()=>api.withAdmission(needs(1),()=>{created=true},{sample}),/占位已变化/);
+ assert.doesNotThrow(()=>api.withAdmission(needs(1),()=>{created=true},{sample}));
  assert.equal(promoted,waiting);
- assert.equal(created,false);
+ assert.equal(created,true);
  assert.equal(api.read(waiting).status,'awaiting_confirmation');
 });
 

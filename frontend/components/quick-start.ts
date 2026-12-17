@@ -1,4 +1,6 @@
-import {action} from './protocol.js'
+import {action,type StorageSummary,type WorkspaceSummary} from './protocol.js'
+import {workspaceHome} from './workspace-view.js'
+import {storageNotice} from './storage.js'
 import {btn,e,icon,pairs} from './view.js'
 import {t} from './i18n.js'
 
@@ -12,13 +14,15 @@ const presets=[
   {id:'exec',name:'测试或建模',scope:'副本内执行 · 断网',icon:'terminal',level:'exec',role:'analyst',
     hint:'提供公开样本和测试标准，列明希望取回的文件。'}
 ]
-export function quickStart(){
-  return `<section class="quickStart">
+export function quickStart(storage?:StorageSummary,workspaces?:WorkspaceSummary[]){
+  return `${workspaces?workspaceHome(workspaces):''}<section class="quickStart${workspaces?' workPresets':''}">
     <div class="row"><h2>按任务选权限</h2>${btn('environment','检查本机环境')}</div>
-    <p>原项目留在本机。只交付你选中的副本，启动前可以再缩小范围。</p>
+    ${workspaces?'':'<p>原项目留在本机。只交付你选中的副本，启动前可以再缩小范围。</p>'}
     <div class="quickGrid">${presets.map(p=>`<button type="button" data-do="preset" data-arg="${p.id}">
       ${icon(p.icon)}<strong>${p.name}</strong><small>${p.scope}</small></button>`).join('')}</div>
-    <div class="wrap">${btn('quickSites','管理站点与限额')}${btn('quickAssistants','设置助手权限上限')}</div>
+    ${storageNotice(storage)}
+    <div class="wrap">${btn('storage','保存位置与 WSL')}${storage&&!storage.fallback?`<small class="storageSummary">${e(storage.folder)}</small>`:''}
+      ${workspaces?'':btn('quickSites','管理站点与限额')+btn('quickAssistants','设置助手权限上限')}</div>
   </section>`
 }
 

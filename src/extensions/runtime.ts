@@ -1,3 +1,4 @@
+import {type Content,smallContent} from '../permissions/file-content.js';
 import {assistantId} from '../config/fields.js';
 import {checkText,fail,reason,safeName,textFile} from '../task-policy.js';
 import {read,type Entry} from './index.js';
@@ -27,7 +28,7 @@ function verify(ctx:InstructionContext,e:Entry){
 }
 
 // Only immutable task snapshot bytes are eligible. No path supplied by a manifest is opened.
-export function loadInstructions(input:InstructionContext,files:ReadonlyMap<string,Buffer>,selected?:ReadonlySet<string>){
+export function loadInstructions(input:InstructionContext,files:ReadonlyMap<string,Content>,selected?:ReadonlySet<string>){
  const receipts:Receipt[]=[],issues:{id:string,reason:string}[]=[],parts:string[]=[],resources:string[]=[];
  let size=0;
  if(!input.project)return {text:'',receipts,issues,resources};
@@ -37,7 +38,8 @@ export function loadInstructions(input:InstructionContext,files:ReadonlyMap<stri
   if(!e.enabled||!['skill','rules'].includes(kind)||selected&&!selected.has(id))continue;
   try{
    const {receipt,scope}=verify(input,e);
-   const bytes=files.get(scope.resource);
+   const entry=files.get(scope.resource);
+   const bytes=entry&&smallContent(entry,32768);
    if(!bytes||bytes.length>32768||size+bytes.length>65536)fail('说明文件缺失或容量超限');
    if(hashBytes(bytes)!==sha256)fail('已批准的说明文件哈希不符');
    const text=textFile(bytes);

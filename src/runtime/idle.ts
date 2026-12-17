@@ -1,3 +1,4 @@
+import {equalContent} from '../permissions/file-content.js';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {followupCopy} from '../artifacts/review.js';
@@ -15,7 +16,7 @@ export function verifiedCopy(r:RecordJob){
  return access(r.job)?followupCopy(r):snapshot(r)
 }
 export function matchWorkspace(expected:Files,actual:Files){
- if(actual.excluded||actual.size!==expected.size||[...actual].some(([key,b])=>!expected.get(key)?.equals(b)))
+ if(actual.excluded||actual.size!==expected.size||[...actual].some(([key,b])=>!equalContent(expected.get(key),b)))
   fail('工作副本与已保存成果不一致，保留环境待核对')
 }
 export function wakePlan(r:RecordJob,revision:number,message:string){

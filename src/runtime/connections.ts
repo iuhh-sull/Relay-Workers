@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {checkText,fail} from '../policy.js';
-import {dir,read,messages,enqueue,claimMessage,settleMessage,type RecordJob} from '../state.js';
+import {dir,read,messages,enqueue,claimMessage,settleMessage,lease,type RecordJob} from '../state.js';
+import {CapacityBusy,tryTurn} from '../orchestration/leases.js';
 import {canRollover,shouldRollover,handoffText} from '../context/index.js';
 import {compactJob} from '../context/coordinator.js';
 import {acceptSteer} from '../sessions/steer.js';
@@ -167,6 +168,18 @@ function canCompact(job:RecordJob,b:Binding){
   canRollover(job)&&!messages(job.id).some(m=>m.delivery_id)
 }
 async function runCompaction(job:RecordJob,b:Binding,signal:AbortSignal){
+ // A connected client may have kept an idle PTY or have no PTY at all.
+ // Acquire before publishing a checkpoint, so a busy site consumes no turn.
+ let release:(()=>void)|undefined;
+ if(job.status==='answered'){
+  try{release=job.pid?tryTurn(job.id):lease(job.id)}
+  catch(error){if(error instanceof CapacityBusy)return 'blocked' as const;throw error}
+  if(!release)return 'blocked' as const;
+ }
+ try{return await compactAndHandoff(job,b,signal)}
+ finally{release?.()}
+}
+async function compactAndHandoff(job:RecordJob,b:Binding,signal:AbortSignal){
  const active=AbortSignal.any([signal,b.abort.signal]);
  const result=await compactJob(job,{threadId:b.threadId,...selectCompactor(b.server,b.adapter),verify:b.verify!,
   signal:active,allowed:()=>allowed(read(job.id),b)});

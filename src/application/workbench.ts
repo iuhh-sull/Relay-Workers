@@ -1,3 +1,9 @@
+import {localWorkspace} from './workspaces.js';
+import {pendingProposal} from './project-intent.js';
+import {allWorkspaces,publicWorkspace} from '../permissions/workspaces.js';
+import {projectIssue} from '../permissions/active.js';
+import {localInstructionProfile} from './instruction-profile.js';
+import {localProcessSettings,processSummary} from './process-settings.js';
 import {automaticDestinations} from '../runtime/direct-route.js';
 import {siteFlags} from '../config/site-access.js';
 import {registryHash} from '../config/registered.js';
@@ -8,7 +14,7 @@ import {inventory,toolPolicy} from '../permissions/live-tools.js';
 import {scopedJob} from '../permissions/toolset.js';
 import {dependencySummary} from '../orchestration/dependencies.js';
 import {readBudgetAt} from '../config/budget.js';
-import {state} from '../config/paths.js';
+import {state,dataRoot,storageSettings} from '../config/paths.js';
 import {instructionIssue,projectOf,siteIssue} from '../permissions/active.js';
 import {scopeConflict} from '../permissions/assistant.js';
 import {localEnvironment} from './environment.js';
@@ -24,8 +30,10 @@ import {submissionReceipt} from './submissions.js';
 import {previewRebuild,rebuildBlock,rebuildReceipt} from './rebuild.js';
 import {recoveryFiles,recoveryFilesInfo} from './recovery-files.js';
 import {localSites} from './sites.js';
+import {retryMagpie} from './magpie-start.js';
 import {localTransfer} from './transfer.js';
 import {inputManifest,localScope} from './scope.js';
+import {canBindDraft} from './draft-bundle.js';
 import {localRetentionAction} from '../memory/retention.js';
 import {localMemoryAction} from '../memory/index.js';
 import fs from 'node:fs';
@@ -63,7 +71,7 @@ export function listJobs(offset=0,limit=60,view:unknown='main',after?:number){
   title:clean(r.job.task).slice(0,110),provider:r.provider,model:r.model,role:r.job.role,effort:r.job.effort,
   awaiting_input:r.status==='interrupted'&&!!r.pid&&r.context?.awaitingInput===true&&!cancelled(r.id),
   status:cancelled(r.id)?'cancelled':r.status,updated:r.updated,created:r.created,tokens:r.meter.used,reply:r.reply??0}));
- return {demo:rehearsal,profile_issue:profileIssue,jobs,bucket,...delta,cleanup:bucket==='trash'?pendingCleanup():undefined,
+ return {demo:rehearsal,workspaces:rehearsal?undefined:allWorkspaces().map(publicWorkspace),storage:rehearsal?undefined:{folder:dataRoot,fallback:storageSettings().fallback},profile_issue:profileIssue,jobs,bucket,...delta,cleanup:bucket==='trash'?pendingCleanup():undefined,
   hasMore:rows.length>limit,roles:Object.keys(config.roles),
   providers:Object.entries(config.providers).filter(([,p])=>p.backend==='codex').map(([id,p])=>({id,...siteFlags(p),model:p.model,paused:sites?.[id]?.paused,models:sites?.[id]?.models,
    effective_continuity:effectiveContinuity(id,p.relay_default,sites?.[id]?.continuity,undefined,p.upstream_gateway),
@@ -93,8 +101,9 @@ export function describe(id:string,live:boolean){
   catch{files=undefined;export_error='无法核对完整成果清单，请检查本地存储'}
  }
  return {...status(r),...recordState(store(),id),demo:rehearsal,command:undefined,assistant_id:r.assistant_id,task:r.job.task,role:r.job.role,tools:effective.tools,network:effective.network,
-  project:projectOf(r),dependencies:dependencySummary(r),instruction_files:r.context?.extensions?.resources,instruction_issue:notesIssue,
-  scope_conflict:staged||r.pid||r.context?.restorable||r.context?.workPoint?siteIssue(r)??scopeConflict(r.job,r.provider)??notesIssue:undefined,
+  process_settings:processSummary(r),
+  project:projectOf(r),bundle:r.job.bundle,project_proposal:pendingProposal(r),can_bind:!rehearsal&&!live&&canBindDraft(r)&&staged?.size===0,dependencies:dependencySummary(r),instruction_files:r.context?.extensions?.resources,instruction_issue:notesIssue,
+  scope_conflict:staged||r.pid||r.context?.restorable||r.context?.workPoint?siteIssue(r)??projectIssue(r)??scopeConflict(r.job,r.provider)??notesIssue:undefined,
   recovery_files:!live?recoveryFilesInfo(r):undefined,
   rebuild:!live&&!r.pid&&r.status==='interrupted'&&r.context?.workPoint&&!r.from&&!r.handoff&&!r.limit&&
     !r.context?.terminal?.uncertain&&!r.context?.terminal?.pending?.length?
@@ -124,6 +133,9 @@ export async function deskAction(q:any){
   if(q.expected_hash!==registryHash()||!Object.hasOwn(config.providers,q.provider))fail('站点已变化，请重新核对');
   return health(q.provider,AbortSignal.timeout(15000));
  }
+ if(name==='local_workspace')return localWorkspace(args);
+ if(name==='local_instruction_profile')return localInstructionProfile(args);
+ if(name==='local_process_settings')return localProcessSettings(args);
  if(name==='local_task_tools')return taskTools(args);
  if(name==='local_history')return localHistory(args);
  if(name==='local_command')return reviewCommand(args);
@@ -141,6 +153,7 @@ export async function deskAction(q:any){
  if(name==='local_submission_receipt')return submissionReceipt(args);
  if(name==='local_assistant_ceiling')return localAssistantCeiling(args);
  if(name==='local_sites')return localSites(args);
+ if(name==='local_magpie')return retryMagpie(args);
  if(name==='local_transfer')return localTransfer(args);
  if(name==='local_task_scope')return localScope(args);
  if(name==='local_message_receipt')return messageReceipt(args.job_id,args.operation_id);

@@ -1,3 +1,4 @@
+import {smallContent,equalContent,contentHash} from '../permissions/file-content.js';
 // Local recovery is an independent read path. It acquires no execution lease,
 // changes no task status and cannot ask a model to resume a task.
 import {createHash} from 'node:crypto';
@@ -37,9 +38,9 @@ function list({files,original,point}:ReturnType<typeof open>){
  const changes=[];
  for(const file of new Set([...original.keys(),...files.keys()])){
   const before=original.get(file),after=files.get(file);
-  if(after&&before?.equals(after))continue;
+  if(equalContent(before,after))continue;
   changes.push({file:safeName(file),status:after?before?'modified':'added':'deleted',
-   bytes:after?.length??0,sha256:after?digest(after):'',text:!!after&&textFile(after)!==undefined});
+   bytes:after?.length??0,sha256:after?contentHash(after):'',text:!!after&&textFile(after)!==undefined});
  }
  if(changes.length!==point.changed)fail('中断副本的文件数量不一致');
  return changes;
@@ -51,13 +52,13 @@ export function recoveryFiles(input:unknown){
 export function recoveryArchive(input:unknown){
  const q=stamp.parse(input),saved=open(q);
  return changesArchive({kind:'recovery',id:q.id,source:q.point,excluded:saved.point.excluded,
-  uncertain:recoveryFilesInfo(saved.r)?.uncertain},list(saved),item=>saved.files.get(item.file)!);
+  uncertain:recoveryFilesInfo(saved.r)?.uncertain},list(saved),item=>smallContent(saved.files.get(item.file)!));
 }
 export function recoveryFile(input:unknown){
  const q=selected.parse(input);
  const {files,original}=open(q);
  const file=safeName(q.file),data=files.get(file);
- if(!data||data.length>33554432||original.get(file)?.equals(data)||digest(data)!==q.sha256)
+ if(!Buffer.isBuffer(data)||data.length>33554432||equalContent(original.get(file),data)||digest(data)!==q.sha256)
   fail('请选择中断副本清单中的变更文件');
  // Never send a path to the browser. Serving this as an attachment keeps
  // generated HTML, scripts and binary model files out of the page origin.

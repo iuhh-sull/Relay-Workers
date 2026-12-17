@@ -1,3 +1,4 @@
+import {blocks} from './permissions/file-content.js';
 import {collectCopy} from './artifacts/collect.js';
 import {spawn,ChildProcessWithoutNullStreams} from 'node:child_process';
 import path from 'node:path';
@@ -19,17 +20,18 @@ export class Box {
  private pending?:{id:string,renew:()=>void,resolve:(v:any)=>void,reject:(e:unknown)=>void};
  private closed=false;
  private exhausted=false;
+ private storageFull=false;
  private msg='';
  private args:string[];
  private exe:string;
- constructor(seconds=60,signal?:AbortSignal){
+ constructor(seconds=60,signal?:AbortSignal,diskBytes=0){
   if(signal?.aborted)fail('沙箱启动已取消');
   if(!process.env.SystemRoot||process.platform!=='win32')fail('当前平台未提供 Windows WSL 环境');
   this.exe=path.join(process.env.SystemRoot,'System32','wsl.exe');
   const script=wslPath(path.join(root,'sandbox','launch.sh'),safeEnv());
   this.args=[...wslArgs(),'--exec','/bin/bash',script,this.id,String(seconds?seconds+30:0)];
   const settings=sandboxSettings();
-  this.child=spawn(this.exe,[...this.args,'run',String(settings.memory_gib),settings.loopback?'1':'0'],{windowsHide:true,env:safeEnv(),stdio:'pipe'});
+  this.child=spawn(this.exe,[...this.args,'run',String(settings.memory_gib),settings.loopback?'1':'0',...(diskBytes?[String(diskBytes)]:[])],{windowsHide:true,env:safeEnv(),stdio:'pipe'});
   this.child.on('error',()=>this.stop());
   this.child.stdin.on('error',()=>this.stop());
   // Only recognize systemd's own result, never echo stderr or infer an OOM
@@ -37,6 +39,7 @@ export class Box {
   let status='';
   this.child.stderr.setEncoding('utf8').on('data',(chunk:string)=>{
    status+=chunk;
+   if(status.includes('relay-workspace-full'))this.storageFull=true;
    if(/(?:^|[\r\n])Finished with result: oom-kill\.?\r?\n/.test(status))this.exhausted=true;
    status=status.slice(-128);
   });
@@ -63,7 +66,7 @@ export class Box {
      else p.resolve(obj);
     }
   });
-  this.child.on('close',()=>{this.closed=true;this.pending?.reject(this.exhausted?new BridgeError('sandbox_oom'):new WorkerError('隔离进程已退出，请检查 WSL 与镜像'));this.pending=undefined});
+  this.child.on('close',()=>{this.closed=true;this.pending?.reject(this.storageFull?new BridgeError('storage_full'):this.exhausted?new BridgeError('sandbox_oom'):new WorkerError('隔离进程已退出，请检查 WSL 与镜像'));this.pending=undefined});
   const abort=()=>this.stop();
   signal?.addEventListener('abort',abort,{once:true});
   this.child.once('close',()=>signal?.removeEventListener('abort',abort));
@@ -75,11 +78,11 @@ export class Box {
   const id=randomUUID(),data=JSON.stringify({...q,rpc_id:id})+'\n';
   if(Buffer.byteLength(data)>48000000)fail('容器请求过大');
   const timeout=q.op==='exec'?Number(q.seconds)?Number(q.seconds)*1000+30000:0:
-    ['get','put','list'].includes(String(q.op))?120000:q.op==='poll'?5000:30000;
+    ['get','put','list','put_block','digest'].includes(String(q.op))?120000:q.op==='poll'?5000:30000;
   // Only poll is repeatable. The Python bridge caches the completed reply
   // under this exact ID, including frames, key acknowledgements and decisions.
   for(let n=0;;n++){
-   if(this.closed)throw new BridgeError(this.exhausted?'sandbox_oom':'offline');
+   if(this.closed)throw new BridgeError(this.storageFull?'storage_full':this.exhausted?'sandbox_oom':'offline');
    if(this.pending)fail('容器忙，请等待当前操作');
    let timer:ReturnType<typeof setTimeout>|undefined;
    try{
@@ -112,12 +115,29 @@ export class Box {
   return res
  }
  private originals=new Set<string>();
+ private baseline?:Files;
  async stage(files:Files){
   this.originals=new Set(files.keys());
-  for(const [name,b] of files)await this.ask({op:'put',name:safeName(name),data:b.toString('base64')})
+  let bytes=0;
+  if(files.size>500||[...files.values()].some(b=>!Buffer.isBuffer(b)||(bytes+=b.length)>67108864))
+   this.baseline=new Map(files);
+  for(const [name,b] of files){
+   safeName(name);
+   if(b.length<=2*1024**2&&Buffer.isBuffer(b)){
+    await this.ask({op:'put',name,data:b.toString('base64')});
+    continue;
+   }
+   let offset=0;
+   for(const block of blocks(b)){
+    const res=await this.ask({op:'put_block',name,size:b.length,offset,data:block.toString('base64')});
+    offset+=block.length;
+    if(res.next!==offset)fail('副本写入位置不一致');
+   }
+   if(offset!==b.length)fail('副本写入不完整');
+  }
  }
  async collect():Promise<Files>{
-  return collectCopy(q=>this.ask(q),this.originals);
+  return collectCopy(q=>this.ask(q),this.originals,this.baseline);
  }
  async close(){
   if(this.closed)return;

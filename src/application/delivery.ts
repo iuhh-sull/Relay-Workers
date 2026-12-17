@@ -15,7 +15,7 @@ export class DeskSession implements View {
  private pending?:{id:string,message:string};
  private choice?:EffortChoice&{owner:string,leaseGeneration:number};
  constructor(readonly id:string,readonly revision:number){}
- write=(b:Buffer)=>this.screen.write(b);
+ write=(b:Buffer)=>this.screen.write(b,{rows:this.rows,cols:this.cols});
  controlled=()=>this.lease.controlled();
  assert(owner:string,generation:number){
   try{this.lease.assert(owner,generation)}catch{fail('控制权已过期，请重新接管')}

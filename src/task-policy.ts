@@ -1,4 +1,6 @@
+import {equalContent} from './permissions/file-content.js';
 import {safeName,checkText} from './permissions/material.js';
+import {projectFiles,workspace} from './permissions/workspaces.js';
 import {readBundle,textFile,type Files} from './permissions/bundle.js';
 export {textFile,type Files};
 export {safeName,checkText};
@@ -11,7 +13,7 @@ export {effortSchema};
 import fs from 'node:fs';
 import path from 'node:path';
 import {state,root,dataRoot} from './config/paths.js';
-import {fail,reason} from './core/errors.js';
+import {fail,reason,WorkerError} from './core/errors.js';
 import {rehearsal} from './core/variant.js';
 export {state,root};
 export * from './core/errors.js';
@@ -29,7 +31,7 @@ const settings=path.join(state,'profiles.json');
 const template=path.join(root,'profiles.json');
 type Profiles=z.infer<typeof profiles>;
 export type Provider=Profiles['providers'][string]&{registered?:true,endpoint_scope?:'public'|'loopback',auth_mode?:'vault'|'none',
- upstream_gateway?:boolean,strict_destination?:boolean,manual_model?:boolean,relay_default?:boolean};
+ upstream_gateway?:boolean,strict_destination?:boolean,manual_model?:boolean,relay_default?:boolean,magpie_autostart?:boolean};
 export let profileIssue:string|undefined;
 function loadProfiles():Profiles{
  try{
@@ -67,7 +69,7 @@ export const jobInput=z.object({
  classification:z.enum(['public','sanitized','approved-copy']),approved_providers:z.array(z.string()).min(1).max(8),
  workspace:z.enum(['text','isolated-copy']).default('text'),bundle:projectId.optional(),
  file_access:z.enum(['read','write']).optional(),
- selected_files:z.array(z.strictObject({file:z.string().min(1).max(200),sha256:z.string().regex(/^[a-f0-9]{64}$/).optional()})).min(1).max(500).optional(),
+ selected_files:z.array(z.strictObject({file:z.string().min(1).max(200),sha256:z.string().regex(/^[a-f0-9]{64}$/).optional()})).min(1).max(20000).optional(),
  tools:z.array(z.enum(toolNames)).max(13).default([]),network:z.enum(['disabled','public-search']).default('disabled'),
  timeout:z.number().int().min(0).max(604800).default(0),max_turns:z.number().int().min(0).max(100000).default(0),
  max_tokens:z.number().int().min(64).max(1000000).optional(),token_budget:z.number().int().min(0).max(50000000).default(0),
@@ -75,6 +77,17 @@ export const jobInput=z.object({
  command_review:z.boolean().optional(),continuity:continuity.optional(),stream:z.boolean().default(false),fallback:z.boolean().default(false)
 }).strict();
 export type Job=z.infer<typeof jobInput>;
+export type JobPolicyIssue={
+ path:string,fields:string[],code:'missing'|'conflict'|'unsupported',constraint:string,allowed:string[]
+};
+export class JobPolicyError extends WorkerError{
+ readonly issues:JobPolicyIssue[];
+ constructor(issues:JobPolicyIssue[]){
+  super(issues.map(i=>i.constraint).join('；'));
+  this.name='JobPolicyError';
+  this.issues=issues;
+ }
+}
 export function clean(s:string){return redact(s)}
 export function validate(j:Job){
  if(profileIssue)fail(profileIssue);
@@ -87,12 +100,36 @@ export function validate(j:Job){
     !j.tools.some(t=>!['research','filesystem'].includes(t))||
     j.approved_providers.some(id=>config.providers[id].backend!=='codex')))
   fail('逐条命令确认需要支持交互的隔离执行任务');
- if(j.workspace==='text'&&(j.bundle||j.tools.some(t=>t!=='research')))fail('文件和执行工具要求 isolated-copy');
- if(j.file_access&&(j.workspace!=='isolated-copy'||!j.tools.includes('filesystem')||j.tools.some(t=>t!=='filesystem'&&t!=='research')||
-   j.role==='reviewer'&&j.file_access==='write'))fail('文件权限要求单独启用文件工具，审查员仅可只读');
- if(j.selected_files&&(!j.bundle||j.workspace!=='isolated-copy'||!j.tools.some(t=>t!=='research')))
-  fail('文件清单需要指定副本与文件访问范围');
- if(j.bundle&&j.classification!=='approved-copy')fail('材料包要求 approved-copy');
+ const issues:JobPolicyIssue[]=[];
+ const issue=(fields:string[],code:JobPolicyIssue['code'],constraint:string,allowed:string[])=>
+  issues.push({path:fields[0],fields,code,constraint,allowed});
+ if(j.workspace==='text'&&(j.bundle||j.tools.some(t=>t!=='research')))
+  issue(['workspace',...(j.bundle?['bundle']:[]),...(j.tools.some(t=>t!=='research')?['tools']:[])],
+   'conflict','workspace=text 不能同时使用 bundle 或文件/执行工具',[
+    '纯文本任务使用 workspace=text，不传 bundle，tools 仅可为空或 research',
+    '文件或执行任务设置 workspace=isolated-copy，并使用已登记的 bundle'
+   ]);
+ if(j.file_access){
+  if(j.workspace!=='isolated-copy')issue(['file_access','workspace'],'conflict',
+   'file_access 需要 workspace=isolated-copy',['workspace=isolated-copy']);
+  if(!j.tools.includes('filesystem'))issue(['file_access','tools'],'missing',
+   'file_access 需要 tools 包含 filesystem',['tools 至少包含 filesystem']);
+  if(j.tools.some(t=>t!=='filesystem'&&t!=='research'))issue(['file_access','tools'],'conflict',
+   '指定 file_access 时，tools 只能包含 filesystem 和可选的 research',['tools=["filesystem"]','tools=["filesystem","research"]']);
+  if(j.role==='reviewer'&&j.file_access==='write')issue(['role','file_access'],'unsupported',
+   'reviewer 角色仅允许只读文件权限',['role=reviewer 且 file_access=read','写入任务使用 developer 角色']);
+ }
+ if(j.selected_files){
+  if(!j.bundle)issue(['selected_files','bundle'],'missing',
+   'selected_files 必须关联一个已登记的 bundle',['在 worker_list 返回的 inbox 中登记材料包并设置 bundle']);
+  if(j.workspace!=='isolated-copy')issue(['selected_files','workspace'],'conflict',
+   'selected_files 只能用于 workspace=isolated-copy',['workspace=isolated-copy']);
+  if(!j.tools.some(t=>t!=='research'))issue(['selected_files','tools'],'missing',
+   'selected_files 需要至少一种文件或执行工具',['tools 包含 filesystem 或其他隔离执行工具']);
+ }
+ if(j.bundle&&j.classification!=='approved-copy')issue(['bundle','classification'],'conflict',
+  'bundle 需要 classification=approved-copy',['classification=approved-copy']);
+ if(issues.length)throw new JobPolicyError(issues);
  const approvedCopy=j.classification==='approved-copy'&&j.workspace==='isolated-copy'&&
   j.provider!=='auto'&&config.providers[j.provider]?.backend==='codex';
  if((j.network==='public-search')!==j.tools.includes('research')||
@@ -100,7 +137,10 @@ export function validate(j:Job){
   fail('公开检索需要启用 research，副本应由本人在指定站点核对');
  if(j.role==='reviewer'&&j.tools.some(t=>!['filesystem','research'].includes(t)))fail('审查角色只允许只读文件或公开检索');
 }
-export function inputs(j:Job):Files{return readBundle(dataRoot,j)}
+export function inputs(j:Job):Files{
+ const project=j.bundle?workspace(j.bundle):undefined;
+ return project?projectFiles(project,j,config.providers[project.provider]):readBundle(dataRoot,j);
+}
 export function save(id:string,before:Files,after:Files,j:Job,tests:unknown[],turn=0){
  const parent=path.join(dataRoot,'jobs',id,...(turn?['turns']:[]));
  fs.mkdirSync(parent,{recursive:true});
@@ -148,7 +188,8 @@ function writeResults(folder:string,before:Files,after:Files,j:Job,tests:unknown
  for(const file of new Set([...before.keys(),...after.keys()])){
   const a=before.get(file),b=after.get(file);
   if(!b&&after.excluded)continue;
-  if(a&&b&&a.equals(b))continue;
+  if(equalContent(a,b))continue;
+  if(b&&!Buffer.isBuffer(b))fail('大文件变更超出产物回收上限');
   const status=!b?'deleted':!a?'added':'modified';
   const sha256=b?createHash('sha256').update(b).digest('hex'):'';
   artifacts.push({file,bytes:b?.length||0,sha256,status});

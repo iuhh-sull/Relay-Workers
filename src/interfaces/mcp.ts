@@ -68,11 +68,11 @@ function intents(defs:Map<string,Definition>){
    }:undefined)});
   };
  }
- const discover=group('worker_discover','按 view 查询 list 站点、角色和任务，health 健康，assistants 助手，capabilities 能力。仅 health 显式指定 provider 时查询模型目录。','view','list');
+ const discover=group('worker_discover','按 view 查询 list 站点、角色、任务、已登记 bundle 名称和占用详情，health 健康，assistants 助手，capabilities 能力。仅 health 显式指定 provider 时查询模型目录。','view','list');
  for(const [choice,target] of Object.entries({list:'worker_list',health:'worker_health',assistants:'assistant_list',capabilities:'assistant_capabilities'}))discover(choice,target);
 
- const spawn=group('worker_spawn','op=spawn 提交一单，batch 提交 jobs，enqueue 以 job 或 job_id 和 message 排队。新单 expected_version=0。交互任务需本人确认。','op','spawn');
- for(const [op,target] of [['spawn','worker_spawn'],['batch','worker_batch']]){
+ const spawn=group('worker_spawn','op=project 一键派单，已有工作区传 bundle 和 task，首次传 folder、provider 和 task 预填本机目录，可加 capacity 设置 files、file_mib、total_mib。按项目策略确认或自动开始。op=spawn 自定义任务，batch 提交 jobs，enqueue 排队。副本查 worker_discover(view=list) 的 bundles。错误见 issues。','op','spawn');
+ for(const [op,target] of [['spawn','worker_spawn'],['batch','worker_batch'],['project','worker_project']]){
   spawn(op,target,{...shape(target),...write,expected_version:z.literal(0)});
  }
  spawn('enqueue','worker_enqueue');
@@ -117,7 +117,18 @@ export function registry(definitions:Map<string,Definition>,full:boolean){
  const groups=full?undefined:intents(definitions);
  let tools:Tool[]|undefined;
  const build=():Tool[]=>{
-  if(!groups)return [...definitions].map(([name,d])=>({name,description:d.description,inputSchema:describe(d.schema,serviceDefaults.get(name))}));
+  if(!groups)return [...definitions].filter(([name])=>name!=='worker_project').map(([name,d])=>{
+   const tool={name,description:d.description,inputSchema:describe(d.schema,serviceDefaults.get(name))};
+   // Keep the original 35 full-profile names. The workspace shortcut is a
+   // branch of worker_spawn in both profiles, with the same strict validator.
+   if(name==='worker_spawn'){
+    const project=definitions.get('worker_project')!;
+    const branch=asObject(project.schema).extend({op:z.literal('project')});
+    tool.inputSchema=combine({oneOf:[tool.inputSchema,describe(branch)]});
+    tool.description+=' op=project '+project.description;
+   }
+   return tool;
+  });
   return [...groups].map(([name,d])=>{
    const rows=[...d.routes.values()].map(r=>describe(r.schema,serviceDefaults.get(r.target)));
    const inputSchema=rows.length===1?rows[0]:combine({oneOf:rows});
@@ -149,7 +160,11 @@ export function registry(definitions:Map<string,Definition>,full:boolean){
  };
  function resolve(name:string,raw:Input){
   if(!groups){
-   if(!definitions.has(name))fail('未知工具，请核对 tools/list');
+   if(name==='worker_spawn'&&raw.op==='project'){
+    const {op:_,...args}=raw;
+    return {target:'worker_project',args};
+   }
+   if(name==='worker_project'||!definitions.has(name))fail('未知工具，请核对 tools/list');
    return {target:name,args:raw};
   }
   const group=groups.get(name)??fail('当前入口未列出此工具，请查询 tools/list。原独立工具可由本人设置 RELAY_MCP_PROFILE=full 后重启。');

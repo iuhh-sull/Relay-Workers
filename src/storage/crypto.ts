@@ -70,21 +70,27 @@ export function localKey(root:string,allowCreate:boolean){
 export class Vault {
  constructor(private readonly key:Buffer){}
  digest(text:string){return createHmac('sha256',this.key).update(text).digest('hex')}
- seal(label:string,value:unknown){
+ sealBytes(label:string,value:Buffer){
   const iv=randomBytes(12);
   const cipher=createCipheriv('aes-256-gcm',this.key,iv);
   cipher.setAAD(Buffer.from('relay-v2:'+label));
-  const bytes=cipher.update(JSON.stringify(value),'utf8');
-  return Buffer.concat([iv,bytes,cipher.final(),cipher.getAuthTag()]).toString('base64');
+  const bytes=cipher.update(value);
+  return Buffer.concat([iv,bytes,cipher.final(),cipher.getAuthTag()]);
  }
- open<T>(label:string,body:unknown):T {
+ openBytes(label:string,data:Buffer){
   try{
-   const data=Buffer.from(String(body),'base64');
    const cipher=createDecipheriv('aes-256-gcm',this.key,data.subarray(0,12));
    cipher.setAAD(Buffer.from('relay-v2:'+label));
    cipher.setAuthTag(data.subarray(-16));
-   return JSON.parse(Buffer.concat([cipher.update(data.subarray(12,-16)),cipher.final()]).toString('utf8'));
+   return Buffer.concat([cipher.update(data.subarray(12,-16)),cipher.final()]);
   }catch{fail('存储数据认证失败，请核对密钥和备份')}
+ }
+ seal(label:string,value:unknown){
+  return this.sealBytes(label,Buffer.from(JSON.stringify(value))).toString('base64');
+ }
+ open<T>(label:string,body:unknown):T{
+  const bytes=this.openBytes(label,Buffer.from(String(body),'base64'));
+  try{return JSON.parse(bytes.toString('utf8'))}catch{fail('存储数据认证失败，请核对密钥和备份')}
  }
  destroy(){this.key.fill(0)}
 }

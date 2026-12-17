@@ -4,7 +4,7 @@ import {fail} from '../policy.js';
 import {read} from '../state.js';
 import {once,transaction} from '../storage/database.js';
 
-export const legacyWrites=new Set(['worker_spawn','worker_batch','worker_message','worker_cancel','worker_close']);
+export const legacyWrites=new Set(['worker_project','worker_spawn','worker_batch','worker_message','worker_cancel','worker_close']);
 export const optionalVersion={
  operation_id:z.string().trim().min(1).max(128).optional(),expected_version:z.int().nonnegative().optional()
 };

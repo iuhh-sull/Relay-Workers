@@ -14,7 +14,8 @@ const extra=`
  export {localSites} from './src/application/sites.ts';
  export {dispatch,scheduleJob,scheduling,pendingJobs,assertAdmission} from './src/orchestration/scheduler.ts';
  export {providerBudget} from './src/orchestration/resources.ts';
- export {leaseProbe} from './src/orchestration/leases.ts';
+ export {leaseProbe,tryTurn} from './src/orchestration/leases.ts';
+ export {bindAppServer,compactConnected} from './src/runtime/connections.ts';
  export {requestStop} from './src/orchestration/control.ts';
  export {clientFor,catalog,observeSdk} from './src/gateway.ts';
  export {shared,MemoryCircuits} from './src/transport/circuit.ts';
@@ -58,25 +59,98 @@ const complete=(tokens=9)=>new Response('data: '+JSON.stringify({type:'response.
 
 test('跨进程争用同一站 10−1−2 席，另一站独立；取消和重新放行不重排已确认记录',async t=>{
  const {a,enqueue,child}=await setup(t,{sites:{xingchi:{concurrency:10,reserved:{main:1,other:2}},alt:{concurrency:4},third:{concurrency:3}}});
- assert.deepEqual(a.providerBudget('xingchi',10),{ceiling:10,external:3,limit:7});
+ assert.deepEqual(a.providerBudget('xingchi',10),{ceiling:10,external:3,limit:7,occupied:0,occupied_job_ids:[]});
  a.assertAdmission([...demand('xingchi',7),...demand('alt',4),...demand('third',3)]);
  assert.throws(()=>a.assertAdmission(demand('xingchi',8)),/站点并发/);
  const ids=Array.from({length:10},()=>enqueue('xingchi'));
  const alt=Array.from({length:5},()=>enqueue('alt'));
- const waves=await Promise.all(Array.from({length:5},()=>child('console.log(JSON.stringify(a.dispatch()));')));
- const all=[...waves.flat(),...a.dispatch()];
+ const all=await child('console.log(JSON.stringify(a.dispatch()));');
  assert.equal(new Set(all).size,all.length);
  assert.equal(all.filter(x=>ids.includes(x)).length,7);
  assert.equal(all.filter(x=>alt.includes(x)).length,4);
+ assert.equal(a.scheduling(a.read(all[0])).provider_budget.occupied,0);
+ const leases=new Map(all.map(id=>[id,a.lease(id)]));
+ t.after(()=>{for(const release of leases.values())release()});
+ const waves=await Promise.all(Array.from({length:5},()=>child('console.log(JSON.stringify(a.dispatch()));')));
+ assert.deepEqual(waves.flat(),[]);
  const blocked=a.pendingJobs();
  assert.equal(blocked.length,4);
  assert.ok(blocked.every(x=>x.wait_reasons.includes('provider_slots')));
  const target=all.find(x=>ids.includes(x));
  a.requestStop(target,'cancel');
+ assert.deepEqual(a.dispatch(),[],'实际运行者完成退出前保留并发名额');
+ leases.get(target)();
  const promoted=await child('console.log(JSON.stringify(a.dispatch()));');
  assert.equal(promoted.length,1);assert.ok(ids.includes(promoted[0]));
  assert.equal(a.read(target).status,'cancelled');
  assert.equal(a.pendingJobs().filter(x=>x.provider==='alt').length,1);
+});
+
+test('有主终端已答复或中断立即让位，续聊与压缩重新申请，取消空闲终端不倒占',async t=>{
+ const {a,create,child}=await setup(t,{sites:{demo:{concurrency:1}}});
+ const first=create('demo'),second=create('demo');
+ const view=()=>a.localSites({op:'list'}).sites.find(site=>site.provider==='demo');
+ const own=a.lease(first.id);
+ let other;
+ try{
+  first.status='running';first.pid=process.pid;a.persist(first);
+  assert.deepEqual(view().budget.occupied_job_ids,[first.id]);
+  first.status='answered';first.result={answer:'保留答复'};a.persist(first);
+  assert.equal(view().available,1);
+  other=a.lease(second.id);
+  assert.equal(a.tryTurn(first.id),undefined);
+  assert.throws(()=>a.lease(first.id),/正在执行/);
+  assert.deepEqual(view().budget.occupied_job_ids,[second.id]);
+  other();
+  const compact=a.tryTurn(first.id);
+  assert.equal(a.tryTurn(first.id),undefined);
+  assert.equal(await child(`try{a.lease('${second.id}')();console.log(true)}catch{console.log(false)}`),false);
+  compact();
+  const follow=a.tryTurn(first.id);
+  compact();
+  assert.deepEqual(view().budget.occupied_job_ids,[first.id]);
+  first.status='running';a.persist(first);
+  follow();
+  assert.equal(view().available,0);
+  first.status='interrupted';a.persist(first);
+  assert.equal(view().available,1);
+  other=a.lease(second.id);
+  a.requestStop(first.id,'cancel');
+  assert.deepEqual(view().budget.occupied_job_ids,[second.id]);
+ }finally{other?.();own()}
+ assert.equal(view().available,1);
+ assert.equal(a.read(first.id).result.answer,'保留答复');
+});
+
+test('已答复任务的 App Server 压缩先抢运行名额，站点满载时不记账，不发请求',async t=>{
+ const {a,create}=await setup(t,{sites:{demo:{concurrency:1}}});
+ const r=create('demo');
+ r.status='answered';r.result={answer:'原答复'};a.persist(r);
+ let calls=0,occupied=[];
+ const listeners=new Set();
+ const unbind=a.bindAppServer(r.id,{threadId:'thread',generation:0,revision:r.revision,authorized:()=>true,
+  methods:['thread/compact/start'],verify:async()=>true,currentTurn:()=>undefined,
+  connection:{subscribe(fn){listeners.add(fn);return ()=>listeners.delete(fn)},async request(){
+   calls++;
+   occupied=a.scheduling(a.read(r.id)).provider_budget.occupied_job_ids;
+   for(const fn of listeners){
+    fn({method:'turn/started',params:{threadId:'thread',turn:{id:'compact'}}});
+    fn({method:'item/completed',params:{threadId:'thread',turnId:'compact',item:{id:'i',type:'contextCompaction'}}});
+    fn({method:'turn/completed',params:{threadId:'thread',turn:{id:'compact',status:'completed'}}});
+   }
+   return {};
+  }}});
+ const other=a.lease(create('demo').id),signal=AbortSignal.timeout(3000);
+ try{
+  assert.equal(await a.compactConnected(r.id,signal),'blocked');
+  assert.equal(calls,0);
+  assert.equal(a.read(r.id).event,r.event);
+  other();
+  assert.equal(await a.compactConnected(r.id,signal),'compacted');
+  assert.equal(calls,1);
+  assert.deepEqual(occupied,[r.id]);
+  assert.equal(a.scheduling(a.read(r.id)).provider_slots,1);
+ }finally{other();unbind()}
 });
 
 test('显式配置站点的运行租约彼此独立，查询共享站点预算，旧池继续约束未配置站点',async t=>{

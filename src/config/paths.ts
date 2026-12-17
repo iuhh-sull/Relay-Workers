@@ -4,6 +4,7 @@ import {fileURLToPath} from 'node:url';
 import {rehearsal} from '../core/variant.js';
 import {checkedFolder,initial,readLocation} from './location.js';
 import {fail} from '../core/errors.js';
+import {firstStorage} from './first-storage.js';
 export const root=path.dirname(fileURLToPath(import.meta.url));
 const local=process.env.LOCALAPPDATA || (process.env.USERPROFILE
  ?path.join(process.env.USERPROFILE,'AppData','Local')
@@ -14,16 +15,18 @@ export const state=path.resolve(local,rehearsal?'CodexWorkersV2-Demo':'CodexWork
 // market, local profiles, client grants and the user-bound encryption key.
 // Resolve the active disk at the entry point so a missing disk or broken
 // pointer can be reported through the normal CLI or MCP error channel.
-let current=initial;
+let current=initial,first=true;
 export let dataRoot=state;
 const listeners=new Set<()=>void>();
 export function onLocationChange(fn:()=>void){listeners.add(fn)}
 export const storageSettings=()=>current;
 export function refreshLocation(){
  if(rehearsal)return false;
- const next=readLocation(state);
+ let next=readLocation(state);
+ if(first&&process.platform==='win32'&&next===initial)next=firstStorage(state);
+ first=false;
  const folder=checkedFolder(state,next);
- if(current.revision===next.revision&&current.marker===next.marker&&dataRoot===folder&&current.distro===next.distro)return false;
+ if(current.revision===next.revision&&current.marker===next.marker&&current.fallback===next.fallback&&dataRoot===folder&&current.distro===next.distro)return false;
  current=next;
  dataRoot=folder;
  for(const update of listeners)update();

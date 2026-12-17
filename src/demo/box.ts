@@ -94,7 +94,7 @@ export class Box {
  private files:Files=new Map();
  private active?:Session;
  private candidate?:Session;
- constructor(_seconds=0,private signal?:AbortSignal){}
+ constructor(_seconds=0,private signal?:AbortSignal,_diskBytes=0){}
  async info(){return {demo:true,available:['codex','codex-code-mode-host']}}
  async stage(files:Files){this.files=new Map(files)}
  async collect(){return new Map(this.files)}

@@ -38,7 +38,11 @@ test('同一槽位的预留同时约束其他进程创建和排队晋级，异�
  assert.equal(api.withAdmission(need,()=>true,budget),true);
  assert.equal(api.store().db.prepare("SELECT count(*) n FROM meta WHERE key GLOB 'scheduler:hold:*'").get().n,0);
  assert.deepEqual(api.dispatch(Date.now(),budget),[r.job_id]);
- assert.throws(()=>api.withAdmission(need,()=>{},budget),/全局环境不足/);
+ assert.equal(api.withAdmission(need,()=>true,budget),true,'待确认不占位');
+ const release=api.lease(r.job_id);
+ try{assert.throws(()=>api.withAdmission(need,()=>{},budget),/全局环境不足/)}
+ finally{release()}
+ assert.equal(api.withAdmission(need,()=>true,budget),true);
 });
 test('无主答复可封存，未核实执行及排队消息保留现场，不误报中断完成',async t=>{
  const {api,make}=await use(t);

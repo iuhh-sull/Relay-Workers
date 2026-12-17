@@ -36,9 +36,9 @@ function binding(r,request,currentTurn=()=> 'turn'){
  return host.bind(r.id,{apiVersion:1,methods:['turn/steer'],threadId:'thread',generation:0,
   revision:r.revision,authorized:()=>true,currentTurn,connection:{subscribe(){return ()=>{}},request}});
 }
-function child(code){
+function child(code,{url:entry=url,tmp:dir=tmp}={}){
  const p=spawnSync(process.execPath,['--input-type=module','-e',
-  'import * as api from '+JSON.stringify(url)+';'+code],{env:childEnv,cwd:tmp,timeout:10000,encoding:'utf8'});
+  'import * as api from '+JSON.stringify(entry)+';'+code],{env:Object.fromEntries(Object.keys(childEnv).map(key=>[key,dir])),cwd:dir,timeout:10000,encoding:'utf8'});
  assert.equal(p.status,0,p.stderr);
  return JSON.parse(p.stdout);
 }
@@ -328,6 +328,13 @@ async function simulatedTerminal(){
 }
 
 test('交互终端关闭窗口内跨进程追加消息，拒绝入队或保留可恢复的队首',async()=>{
+ // Use an independent database. Earlier tests intentionally retain many
+ // simulated running tasks, which count against the same provider budget.
+ const isolated=await fixture(`
+  export {requestStop} from './src/orchestration/control.js';
+  export {wakePlan} from './src/runtime/idle.js';
+ `);
+ const {api,make}=isolated;
  const terminal=await simulatedTerminal();
  const r=make('关闭前最后一条消息');
  let polls=0,prompt,duringClose,requested=false;
@@ -348,7 +355,7 @@ test('交互终端关闭窗口内跨进程追加消息，拒绝入队或保留�
   close(){
    duringClose=child(`const id='${r.id}';
     try{console.log(JSON.stringify({mid:api.enqueue(id,'保留未完成要求')}))}
-    catch(e){console.log(JSON.stringify({refused:e.message}))}`);
+    catch(e){console.log(JSON.stringify({refused:e.message}))}`,isolated);
   }
  };
  try{
@@ -366,5 +373,5 @@ test('交互终端关闭窗口内跨进程追加消息，拒绝入队或保留�
    assert.equal(saved.status,'completed');
    assert.deepEqual(api.messages(r.id),[]);
   }
- }finally{delete globalThis.xcQa;terminal.closeStorage()}
+ }finally{delete globalThis.xcQa;terminal.closeStorage();isolated.close()}
 });

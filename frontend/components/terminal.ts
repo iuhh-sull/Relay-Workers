@@ -10,16 +10,16 @@ declare global {
     FitAddon?:{FitAddon:typeof FitAddon}
   }
 }
-export type Frame={n:number;data:string}
+export type Frame={n:number;data:string;rows?:number;cols?:number}
 type Screen={live:boolean;gap?:boolean;items?:Frame[];n?:number}
 const rootStyle=()=>typeof document!=='undefined'&&typeof getComputedStyle==='function'?getComputedStyle(document.documentElement):undefined
 const cssValue=(style:CSSStyleDeclaration|undefined,name:string,fallback:string)=>style?.getPropertyValue(name).trim()||fallback
-export async function consume(after:number, frames:Frame[], write:(bytes:Uint8Array)=>Promise<void>, gap:()=>void) {
+export async function consume(after:number, frames:Frame[], write:(bytes:Uint8Array,frame:Frame)=>Promise<void>, gap:()=>void) {
   for (const frame of frames) {
     if (!Number.isSafeInteger(frame.n) || frame.n<=after) continue
     if (frame.n!==after+1) gap()
     const bytes=Uint8Array.from(atob(frame.data),c=>c.charCodeAt(0))
-    await write(bytes)
+    await write(bytes,frame)
     after=frame.n
   }
   return after
@@ -42,6 +42,7 @@ export class ConsoleView {
   private pending?:{seq:number,finish:(error?:Error)=>void}
   private missed=false
   private size=''
+  private remoteGrid=false
   private observer:ResizeObserver
   private stopping=false
   constructor(private host:HTMLElement,private status:HTMLElement,private changed:()=>void,
@@ -122,6 +123,7 @@ export class ConsoleView {
     this.after=0
     this.sending=false
     this.missed=false
+    this.remoteGrid=false
     this.status.textContent=''
   }
   open(id:string,fontSize:number) {
@@ -133,7 +135,7 @@ export class ConsoleView {
       return
     }
     this.id=id
-    const term=this.term=new window.Terminal({disableStdin:true,allowProposedApi:true,fontSize,scrollback:5000,
+    const term=this.term=new window.Terminal({disableStdin:true,allowProposedApi:true,fontSize,scrollback:5000,minimumContrastRatio:4.5,
       fontFamily:'Consolas, "Cascadia Mono", monospace, "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC"',cursorBlink:false,
       theme:this.colors()})
     this.fit=new window.FitAddon.FitAddon()
@@ -201,10 +203,13 @@ export class ConsoleView {
     this.resize()
   }
   private resize() {
-    if (this.term && this.host.clientWidth && this.host.clientHeight) this.fit?.fit()
+    if (!this.term || !this.host.clientWidth || !this.host.clientHeight) return
+    // Only the controller can resize the shared PTY. A viewer must replay
+    // cursor movements at the producer's size even on a narrower display.
+    if (!this.remoteGrid) this.fit?.fit()
     const auth=credentials(this.lease)
     if(this.term&&auth&&this.ready&&this.socket?.readyState===1){
-      const {cols,rows}=this.term,size=cols+'x'+rows
+      const {cols,rows}=this.fit?.proposeDimensions()??this.term,size=cols+'x'+rows
       if(size!==this.size){
         this.socket.send(JSON.stringify({op:'resize',...auth,cols,rows}))
         this.size=size
@@ -305,8 +310,13 @@ export class ConsoleView {
       this.after=0
       this.missed=true
     }
-    const next=await consume(this.after,screen.items??[],bytes=>new Promise(resolve=>{
+    const next=await consume(this.after,screen.items??[],(bytes,{cols,rows})=>new Promise(resolve=>{
       if(!active())return resolve()
+      if(cols!==undefined&&rows!==undefined&&Number.isSafeInteger(cols)&&Number.isSafeInteger(rows)&&
+        cols>=30&&cols<=400&&rows>=10&&rows<=200){
+        this.remoteGrid=true
+        if(cols!==term.cols||rows!==term.rows)term.resize(cols,rows)
+      }
       term.write(bytes,resolve)
     }),()=>{if(active())this.missed=true})
     if(!active())return
@@ -320,7 +330,7 @@ export class ConsoleView {
     try {
       if (this.lease && !this.writable) this.lost('控制权已到期')
       const auth=credentials(this.lease)
-      const {cols,rows}=term, size=cols+'x'+rows
+      const {cols,rows}=this.host.clientWidth&&this.host.clientHeight?this.fit?.proposeDimensions()??term:term, size=cols+'x'+rows
       const resize=auth && size!==this.size ? {...auth,cols,rows} : undefined
       const screen=await post<Screen>('screen',{id:this.id,after:this.after,...resize})
       if (epoch!==this.epoch) return

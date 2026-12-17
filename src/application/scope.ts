@@ -1,7 +1,7 @@
+import {contentHash,smallContent} from '../permissions/file-content.js';
 import {maskCopyIdentity} from '../privacy.js';
 import {checkCopyText} from '../permissions/material.js';
 import {CopyIgnore} from '../../shared/copy-ignore.js';
-import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import {access,cancelled,persist,read,snapshot,type RecordJob} from '../state.js';
 import {checkText,config,fail,jobInput,safeName,textFile,validate,type Files} from '../policy.js';
@@ -11,7 +11,7 @@ import {checkInstructionReceipts,loadInstructions,type Receipt} from '../extensi
 import {planInput} from '../orchestration/plan.js';
 import type {Scheduled} from '../orchestration/scheduler.js';
 
-const digest=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
+const digest=contentHash;
 const levels=['text','read','write','exec'] as const;
 const submitted=z.strictObject({task:z.string(),provider:z.string(),role:z.string().optional(),assistant_id:z.string().optional(),
  operation_id:z.uuid().optional(),schedule:planInput.optional(),
@@ -80,14 +80,14 @@ export function deskSubmission(input:unknown,content?:readonly Buffer[]){
 }
 
 export function inputManifest(files:Files){
- return Array.from(files,([file,b])=>({file,bytes:b.length,sha256:digest(b),text:textFile(b)!==undefined}));
+ return Array.from(files,([file,b])=>({file,bytes:b.length,sha256:digest(b),text:Buffer.isBuffer(b)?textFile(b)!==undefined:b.text&&b.length<=33554432}));
 }
 
 const pending={job_id:z.uuid(),revision:z.int().positive(),expected_version:z.int().positive()};
 const request=z.discriminatedUnion('op',[
  z.strictObject({...pending,op:z.literal('preview'),file:z.string().min(1).max(200),sha256:z.string().regex(/^[a-f0-9]{64}$/)}),
  z.strictObject({...pending,op:z.literal('narrow'),operation_id:z.uuid(),level:z.enum(levels),search:z.boolean(),
-  files:z.array(z.string().min(1).max(200)).max(500),keep_backup:z.boolean().default(false)})
+  files:z.union([z.array(z.string().min(1).max(200)).max(20000),z.array(z.int().nonnegative()).max(20000)]),keep_backup:z.boolean().default(false)})
 ]);
 
 function currentLevel(r:RecordJob){return access(r.job)||'text'}
@@ -108,7 +108,7 @@ export function localScope(input:unknown){
  if(q.op==='preview'){
   const b=files.get(q.file);
   if(!b||q.sha256!==digest(b))fail('文件不在本次范围内或摘要不匹配');
-  const body=textFile(b);
+  const body=textFile(smallContent(b));
   if(body===undefined)fail('二进制文件请在本机检查，或从此次授权中移除');
   return {file:q.file,sha256:q.sha256,bytes:b.length,text:body.slice(0,65536),truncated:body.length>65536};
  }
@@ -116,14 +116,17 @@ export function localScope(input:unknown){
  const before=taskScope(r.job);
  if(levels.indexOf(q.level)>levels.indexOf(currentLevel(r))||
     q.search&&r.job.network!=='public-search'||q.keep_backup&&!r.job.fallback)fail('只能缩小当前任务权限');
- const selected=new Set(q.files);
- if(selected.size!==q.files.length||q.files.some(f=>!files.has(f))||q.level==='text'&&q.files.length)
+ // Compact indices reference only this immutable, revision-bound snapshot.
+ const names=[...files.keys()];
+ const keepFiles=q.files.map(item=>typeof item==='string'?item:names[item]);
+ const selected=new Set(keepFiles);
+ if(selected.size!==keepFiles.length||keepFiles.some(f=>!files.has(f))||q.level==='text'&&q.files.length)
   fail('文件清单超出当前范围，纯文字模式不能携带文件');
  const approved=q.keep_backup?r.job.approved_providers:[r.provider];
  const copy=q.level!=='text';
  const job=jobInput.parse({...r.job,classification:!selected.size&&r.job.classification==='approved-copy'?'sanitized':r.job.classification,command_review:q.level==='exec'?r.job.command_review:undefined,provider:r.provider,fallback:q.keep_backup,approved_providers:approved,
   workspace:copy?'isolated-copy':'text',bundle:copy&&selected.size?r.job.bundle:undefined,
-  selected_files:copy&&selected.size&&r.job.bundle?q.files.map(file=>({file,sha256:digest(files.get(file)!)})):undefined,
+  selected_files:copy&&selected.size&&r.job.bundle?keepFiles.map(file=>({file,sha256:digest(files.get(file)!)})):undefined,
   tools:q.level==='exec'?r.job.tools.filter(t=>q.search||t!=='research'):copy?['filesystem',...(q.search?['research']:[])]:q.search?['research']:[],
   file_access:copy&&q.level!=='exec'?q.level:undefined,
   network:q.search?'public-search':'disabled'});
@@ -140,7 +143,7 @@ export function localScope(input:unknown){
   const keep=receipts.filter((receipt,i)=>{
    const resource=notes.resources?.[i];
    if(resource)return selected.has(resource);
-   return q.files.some(f=>digest(files.get(f)!)===receipt.sha256);
+   return keepFiles.some(f=>digest(files.get(f)!)===receipt.sha256);
   });
   if(!keep.length)delete r.context.extensions;
   else{

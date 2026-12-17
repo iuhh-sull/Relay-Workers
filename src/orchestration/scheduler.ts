@@ -1,3 +1,4 @@
+import {equalContent} from '../permissions/file-content.js';
 import {instructionIssue,destinationIssue} from '../permissions/active.js';
 import {enforceCeiling,scopeConflict} from '../permissions/assistant.js';
 import {randomUUID} from 'node:crypto';
@@ -9,6 +10,7 @@ import {once,store,transaction} from '../storage/database.js';
 import {append,cancelled,head,mutate} from '../sessions/events.js';
 import {put} from '../sessions/records.js';
 import {budgetMatches,providerBudget,resourceLimits,type Budget,type Sampler} from './resources.js';
+import {activeJobs,activeProbes} from './leases.js';
 import {inspect,type WindowInspection} from '../transport/window.js';
 import {sharedPool} from '../config/budget.js';
 import {metric,route} from '../gateway.js';
@@ -91,9 +93,19 @@ export function paused(id:string){return fs.existsSync(path.join(dir(id),'pause'
 const queued=()=>store().db.prepare("SELECT id FROM tasks WHERE phase='queued' ORDER BY rowid").all();
 // Compare the occupied slots again under the SQLite writer lock. Separate desk
 // and MCP processes must not both admit a task based on the same last slot.
-const occupied=()=>store().db.prepare(`SELECT id FROM tasks
- WHERE phase IN ('running','answered','awaiting_confirmation','interrupted','paused') ORDER BY id`)
- .all().map(row=>String(row.id));
+export function providerOccupancy(active=activeJobs(store())){
+ const occupancy=new Map<string,string[]>();
+ for(const {id,provider} of active){
+  const ids=occupancy.get(provider);
+  if(ids)ids.push(id);
+  else occupancy.set(provider,[id]);
+ }
+ return occupancy;
+}
+export function providerOccupiedJobs(provider:string){
+ return providerOccupancy().get(provider)??[];
+}
+const occupancyKey=(jobs:RecordJob[])=>jobs.map(r=>r.id+':'+r.provider).join();
 const historyKey='scheduler:recent';
 function recentGroups(){
  const s=store(),row=s.db.prepare('SELECT value FROM meta WHERE key=?').get(historyKey);
@@ -118,9 +130,11 @@ function reservations(){
  return {keys,stale,tasks};
 }
 function capacitySnapshot(resources:Resources){
- const holds=reservations(),active=occupied(),count=active.length+holds.tasks.length;
+ const holds=reservations(),active:Scheduled[]=activeJobs(store()),probes=activeProbes(store());
+ const count=active.length+holds.tasks.length+probes.length;
  const guard=resourceLimits(count,resources.sample,resources.budget);
  const {budget}=guard;
+ const occupiedByProvider=providerOccupancy(active);
  const limits:Limits={recent:recentGroups(),sharedProviders:new Set(Object.keys(config.providers).filter(id=>sharedPool(id,budget))),sharedSlots:Math.min(2,resources.sharedSlots??2),
   slots:Math.min(guard.free,(resources.slots??budget.slots)-count),byProvider:{},byGroup:new Map(),
   perGroup:Math.min(budget.perGroup??budget.slots,resources.perGroup??budget.slots),
@@ -128,7 +142,7 @@ function capacitySnapshot(resources:Resources){
   tokens:Math.min(budget.tokens??Infinity,resources.tokens??Infinity),environmentReady:resources.environmentReady??true};
  const providers:Record<string,ReturnType<typeof providerBudget>>={};
  for(const id of Object.keys(config.providers)){
-  const policy=providerBudget(id,capacity(id),guard.blocked.includes('invalid_budget')?null:budget);
+  const policy=providerBudget(id,capacity(id),guard.blocked.includes('invalid_budget')?null:budget,occupiedByProvider.get(id)??[]);
   const limit=Math.min(policy.limit,resources.byProvider?.[id]??Infinity);
   providers[id]={...policy,limit};
   limits.byProvider[id]=limit;
@@ -139,8 +153,11 @@ function capacitySnapshot(resources:Resources){
   if(Number.isFinite(limits.tokens))limits.tokens-=t.tokens||Infinity;
   if(Number.isFinite(limits.bytes))limits.bytes-=t.bytes;
  }
- for(const id of active){
-  const r:Scheduled=read(id);
+ for(const {provider} of probes){
+  limits.byProvider[provider]--;
+  if(usesSharedPool(limits,provider))limits.sharedSlots=limits.sharedSlots!-1;
+ }
+ for(const r of active){
   limits.byProvider[r.provider]--;
   if(usesSharedPool(limits,r.provider))limits.sharedSlots=limits.sharedSlots!-1;
   if(Number.isFinite(limits.tokens))limits.tokens-=r.job.token_budget||Infinity;
@@ -158,11 +175,12 @@ function capacitySnapshot(resources:Resources){
   if(!windows.has(id))windows.set(id,inspect(id,policy,now));
   return windows.get(id)!;
  };
- return {active,limits,guard,holds,providers,configured:resources.budget,rolling};
+ return {active,probes,limits,guard,holds,providers,configured:resources.budget,rolling};
 }
 type Snapshot=ReturnType<typeof capacitySnapshot>;
 function sameOccupancy(snap:Snapshot){
- return occupied().join()===snap.active.join()&&reservations().keys.join()===snap.holds.keys.join()&&
+ return occupancyKey(activeJobs(store()))===occupancyKey(snap.active)&&
+  JSON.stringify(activeProbes(store()))===JSON.stringify(snap.probes)&&reservations().keys.join()===snap.holds.keys.join()&&
   budgetMatches(snap.guard.budget,snap.configured);
 }
 function dependenciesForRead(){
@@ -219,10 +237,11 @@ export function queueWait(r:Scheduled,now=Date.now()){
  const end=r.schedule?.admitted_at??(r.status==='queued'?now:undefined);
  return end===undefined?null:Math.max(0,end-Date.parse(r.created));
 }
-export function siteSlots(){
- const {limits}=capacitySnapshot({});
- return Object.fromEntries(Object.entries(limits.byProvider).map(([id,left])=>[id,
-  Math.max(0,Math.min(left,limits.slots,usesSharedPool(limits,id)?limits.sharedSlots??2:Infinity))]));
+export function siteCapacity(budget?:Budget){
+ const {limits,providers}=capacitySnapshot({budget});
+ return Object.fromEntries(Object.entries(limits.byProvider).map(([id,left])=>[id,{
+  budget:providers[id],available:Math.max(0,Math.min(left,limits.slots,usesSharedPool(limits,id)?limits.sharedSlots??2:Infinity))
+ }]));
 }
 export function scheduling(r:Scheduled,now=Date.now(),resources:Resources={}){
  const snap=capacitySnapshot(resources);
@@ -231,8 +250,8 @@ export function scheduling(r:Scheduled,now=Date.now(),resources:Resources={}){
   provider_slots:Math.max(0,Math.min(pool,snap.limits.byProvider[r.provider]??0)),
   queue_wait_ms:queueWait(r,now),wait_reasons:reasons(r,now,snap,dependenciesForRead())};
 }
-// A newer reply or decision must not leave an obsolete confirmation
-// occupying the slot needed by the previous stage. Never interrupt a lease.
+// An obsolete approval must return to the queue when its prerequisite changes.
+// Never interrupt a terminal that has begun taking ownership.
 function requeueChanged(){
  const s=store();
  for(const row of s.db.prepare("SELECT id FROM tasks WHERE phase='awaiting_confirmation'").all()){
@@ -255,7 +274,7 @@ export function dispatch(now=Date.now(),resources:Resources={}){
  requeueChanged();
  const waiting=queued();
  if(!waiting.length)return [];
- const snap=capacitySnapshot(resources),{active,limits}=snap;
+ const snap=capacitySnapshot(resources),{limits}=snap;
  const candidates:Candidate[]=[];
  const dependency=dependenciesForRead(),records=new Map<string,Scheduled>();
  for(const {id} of waiting){
@@ -279,7 +298,7 @@ export function dispatch(now=Date.now(),resources:Resources={}){
    const files=snapshot(r);
    if(r.job.bundle){
     const current=inputs(r.job);
-    if(current.size!==files.size||[...files].some(([k,v])=>!current.get(k)?.equals(v)))fail('输入已变化');
+    if(current.size!==files.size||[...files].some(([k,v])=>!equalContent(current.get(k),v)))fail('输入已变化');
    }
   }catch{
    r.status='failed';r.error='排队材料或授权发生变化，需重新核对';persist(r,r.event);continue;
@@ -306,7 +325,7 @@ export function dispatch(now=Date.now(),resources:Resources={}){
     .run(historyKey,s.vault.seal(historyKey,history));
    return true;
   });
-  if(promotedNow){active.push(r.id);active.sort();promoted.push(r.id)}
+  if(promotedNow)promoted.push(r.id);
  }
  return promoted;
 }

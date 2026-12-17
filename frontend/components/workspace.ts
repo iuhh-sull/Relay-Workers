@@ -1,0 +1,362 @@
+import {capacityFields,mountCapacity} from './workspace-capacity.js'
+import {sameCapacity} from '../../shared/project-capacity.js'
+import {action,acknowledge,validId,type Data,type Detail,type Page,type WorkspaceAccess,type WorkspaceMode,type WorkspaceSummary} from './protocol.js'
+import {btn,e} from './view.js'
+import {localize,t} from './i18n.js'
+import {accessLabels,amount,modeLabels,option,previewMarkup,skippedNotice,startLabel,summary,type ProjectPreview,type ProjectSkip} from './workspace-view.js'
+
+type Workspace=WorkspaceSummary&{folder:string,destination:string,identity:string,notes:string[],ignore:string}
+type List={items:Workspace[],bundles:string[],can_pick:boolean,sites:{provider:string,host:string,destination:string}[]}
+type Assistant={assistant_id:string,ceiling?:{policy?:{max_access:string,providers?:string[]}}}
+type Receipt={bundle:string,version:number,count:number,bytes:number,skipped:ProjectSkip,job_id?:string,revision?:number,event?:number}
+type Host={
+  form:HTMLFormElement,
+  dialog:(title:string,html:string,caption?:string,submit?:()=>Promise<void>)=>void,
+  refresh:()=>void,openJob:(id:string)=>void,warn:(text:string)=>void,
+  current:()=>Detail|undefined,guard:(d:Detail)=>void,page:()=>Page|undefined,
+  assistant:()=>string,provider:()=>string|null,remember:(id:string)=>void,
+  run:(fn:()=>Promise<void>)=>Promise<void>
+}
+type Edit={draft?:Detail,existing?:Workspace,withTask?:boolean}
+const rpc=async <T>(op:string,params:Data={})=>await action('local_workspace',{op,...params}) as T
+const stamp=(d:Detail)=>({job_id:d.job_id,revision:d.revision,expected_version:d.event})
+const levels=['text','read','write','exec']
+const modeHint:Record<WorkspaceMode,string>={
+  auto:'以后这位助手可以在此工作区自动开始。',
+  commands:'助手可以自动开始，每条命令都要你确认。',
+  confirm:'先保存为草稿，等你核对后再开始。'
+}
+const picker=(id:string,names:Record<string,string>,selected:string)=>
+  `<select id="${id}">${Object.entries(names).map(([value,label])=>option(value,t(label),selected===value)).join('')}</select>`
+
+export function workspaceFlow(host:Host){
+  // Only the current page holds the unsent prompt. Never put a host folder
+  // or task text in the URL, localStorage or the history filter.
+  let text='',selection:string|undefined
+  const choose=()=>host.page()?.workspaces?.find(w=>w.bundle===selection)
+  const form=host.form
+  const field=<T extends HTMLElement>(id:string)=>form.querySelector<T>('#'+id)!
+  const select=(id:string)=>field<HTMLSelectElement>(id)
+  const input=(id:string)=>field<HTMLInputElement>(id)
+
+  function mount(root:HTMLElement,caret?:[number,number]){
+    const task=root.querySelector<HTMLTextAreaElement>('#workTask')
+    if(!task)return
+    const project=root.querySelector<HTMLSelectElement>('#workProject')
+    const start=root.querySelector<HTMLButtonElement>('[data-do=workspace][data-arg=start]')!
+    const settings=root.querySelector<HTMLButtonElement>('[data-do=workspace][data-arg=current]')!
+    const subtitle=root.querySelector<HTMLElement>('#workSummary')!
+    const items=host.page()?.workspaces??[]
+    if(selection===undefined&&items.length)selection=items[0].bundle
+    if(selection&&!choose())selection=''
+    if(project)project.value=selection??''
+    function update(){
+      const current=choose()
+      settings.hidden=!current
+      start.textContent=t(current?startLabel(current.mode):'导入工作区')
+      subtitle.textContent=current?summary(current):t('只使用隔离副本，原文件保持不变。')
+    }
+    if(project)project.onchange=()=>{selection=project.value;update()}
+    task.value=text
+    task.oninput=()=>{text=task.value}
+    task.onkeydown=ev=>{
+      if((ev.ctrlKey||ev.metaKey)&&ev.key==='Enter'&&!ev.repeat&&!ev.isComposing&&ev.keyCode!==229){
+        ev.preventDefault()
+        start.click()
+      }
+    }
+    if(caret){task.focus({preventScroll:true});task.setSelectionRange(...caret)}
+    update()
+  }
+
+  function check(d:Detail){
+    host.guard(d)
+    const current=host.current()
+    if(!d.can_bind||!current?.can_bind||current.status!=='awaiting_confirmation'||
+      current.revision!==d.revision||current.event!==d.event)throw Error(t('草稿已更新，请重新打开工作区。'))
+  }
+
+  async function finish(receipt:Receipt,mode:WorkspaceMode,draft?:Detail,task?:string){
+    if(!receipt.bundle||!Number.isSafeInteger(receipt.version))throw Error(t('工作区回执不完整，请刷新核对。'))
+    selection=receipt.bundle
+    const skipped=skippedNotice(receipt.skipped)
+    if(!draft&&!task){
+      host.refresh()
+      host.warn([t('工作区已保存'),receipt.bundle,skipped].filter(Boolean).join(' · '))
+      return
+    }
+    const id=receipt.job_id
+    if(!id||!validId(id)||draft&&id!==draft.job_id||!Number.isSafeInteger(receipt.revision)||!Number.isSafeInteger(receipt.event))
+      throw Error(t('任务回执不完整，请刷新核对。'))
+    if(task&&task===text)text=''
+    // There is now a durable draft. Never repeat a successful import if
+    // the subsequent launch fails or its acknowledgement was lost.
+    let issue=''
+    if(mode!=='confirm'){
+      try{await acknowledge('confirm',{id,revision:receipt.revision,expected_version:receipt.event})}
+      catch(error){issue=t('项目已导入，请核对当前任务的启动状态。')+' '+String(error)}
+    }
+    host.openJob(id)
+    host.refresh()
+    if(issue||skipped)host.warn([issue,skipped].filter(Boolean).join(' · '))
+  }
+
+  async function use(w:WorkspaceSummary,draft?:Detail,task?:string){
+    if(draft)check(draft)
+    if(!draft&&!task?.trim())throw Error(t('请填写任务要求。'))
+    const receipt=await rpc<Receipt>('use',{bundle:w.bundle,expected_version:w.version,operation_id:crypto.randomUUID(),
+      ...(draft?{draft:stamp(draft)}:{task})})
+    if(receipt.bundle!==w.bundle)throw Error(t('工作区回执不完整，请刷新核对。'))
+    await finish(receipt,w.mode,draft,task)
+  }
+
+  function startSaved(w:Workspace){
+    host.dialog('使用此项目',`<strong data-user-content>${e(w.bundle)}</strong>
+      <p data-user-content>${e(summary(w))}</p>
+      <p>${e(modeHint[w.mode])}</p>
+      <label>任务要求<textarea id="workRequest" required rows="3" maxlength="16000">${e(text)}</textarea></label>
+      <p>只在隔离副本里工作。文件内容和工具结果可能发往所选站点。</p>`,startLabel(w.mode),async()=>{
+        await use(w,undefined,field<HTMLTextAreaElement>('workRequest').value)
+      })
+    field('workRequest').focus()
+  }
+
+  function manage(list:List){
+    host.dialog('管理工作区',`<div class="workManager">
+      <div class="row"><strong>已授权项目</strong>${btn('workspace','导入工作区','add')}</div>
+      <p>每次开始都会读取最新文件并创建隔离副本。</p>
+      ${list.items.length?list.items.map(w=>`<section>
+        <strong data-user-content>${e(w.bundle)}</strong><p data-user-content>${e(summary(w))}</p>
+        <small>${e(t(w.count+' 个文件 · '+amount(w.bytes)))}</small>
+        <details><summary>查看本机目录</summary><code>${e(w.folder)}</code></details>
+        <div class="wrap">${btn('workspace','使用此项目','select/'+w.bundle)}
+          ${btn('workspace','项目设置','edit/'+w.bundle)}
+          ${btn('instructionProfile','技能与 AGENTS.md',w.assistant_id)}
+          ${btn('workspace','撤销授权','revoke/'+w.bundle,'danger')}</div>
+        </section>`).join(''):'<p>还没有工作区。导入一次，以后可按项目名称直接派单。</p>'}
+    </div>`)
+  }
+  function revoke(w:Workspace){
+    host.dialog('撤销工作区授权',`<p><strong data-user-content>${e(w.bundle)}</strong></p>
+      <p>停止通过这个工作区导入新任务。保留原目录、历史任务和已有成果。</p>`,'撤销授权',async()=>{
+      const result=await rpc<{ok:boolean,bundle:string}>('revoke',{bundle:w.bundle,expected_version:w.version,operation_id:crypto.randomUUID()})
+      if(!result.ok||result.bundle!==w.bundle)throw Error(t('工作区回执不完整，请刷新核对。'))
+      if(selection===w.bundle)selection=''
+      host.refresh()
+      host.warn(t('已撤销工作区授权'))
+    })
+    field('submit').classList.add('destructive')
+  }
+
+  async function edit(list:List,{draft,existing,withTask}:Edit){
+    if(!list.sites.length)return host.dialog('先登记交互站点',btn('siteNew','登记站点'))
+    const proposal=draft?.project_proposal
+    const who=draft?.assistant_id??existing?.assistant_id??host.assistant()
+    const where=draft?.provider??existing?.provider??host.provider()
+    const assistantData=await action('assistant_list')
+    const assistants=assistantData.assistants as Assistant[]
+    if(!Array.isArray(assistants)||!assistants.length)throw Error(t('未找到助手，请刷新'))
+    if(draft)check(draft)
+    const duplicate=proposal&&list.items.find(w=>w.folder===proposal.folder&&(!proposal.bundle||w.bundle===proposal.bundle))
+    const available=draft?list.items.filter(w=>w.assistant_id===who&&w.provider===where&&(!draft.project||draft.project===w.bundle)&&
+      (draft.role!=='reviewer'||w.access==='read')):[]
+    const matched=available.find(w=>w===duplicate&&w.access===proposal?.access&&w.mode===proposal.mode)
+    const level=draft?.role==='reviewer'?'read':existing?.access??proposal?.access??(draft?(draft.level||'read'):'exec')
+    const mode=existing?.mode??proposal?.mode??(draft?'confirm':'auto')
+    const bundle=existing?.bundle??proposal?.bundle??draft?.project??''
+    const recipient=assistants.find(a=>a.assistant_id===who)
+    if(!recipient)throw Error(t('未找到助手，请刷新'))
+    if(draft&&!list.sites.some(s=>s.provider===where))throw Error(t('当前站点不可用，请核对站点与限额。'))
+    let preview:ProjectPreview|undefined
+    const notes=new Set(existing?.notes??[])
+    let busy=false
+    const selected=()=>available.find(w=>w.bundle===select('workUse')?.value)
+    const site=()=>list.sites.find(s=>s.provider===select('workSite').value)
+    const taskText=()=>field<HTMLTextAreaElement>('workRequest')?.value
+    const ignore=()=>field<HTMLTextAreaElement>('workIgnore').value
+    host.dialog(draft?'为当前任务导入工作区':existing?'项目设置':'导入工作区',`<section id="workEditor">
+      ${draft?`<h3>任务要求</h3><p data-user-content>${e(draft.task)}</p>
+        ${proposal?'<p class="workProposal">助手已填好建议，请核对本机目录和权限。</p>':''}`:''}
+      ${available.length?`<label>使用已授权项目<select id="workUse">${option('',t('导入新目录'),!matched)}
+        ${available.map(w=>option(w.bundle,w.bundle,matched===w)).join('')}</select></label>`:''}
+      <section id="workReused" hidden></section>
+      <fieldset id="workSetup">
+        <label>本机项目目录<span class="workFolder">
+          <input id="workFolder" required autocomplete="off" maxlength="2048" placeholder="粘贴完整的本机目录路径" value="${e(existing?.folder??proposal?.folder??'')}" ${existing?'readonly':''}>
+          ${list.can_pick&&!existing?'<button type="button" id="workPick">选择文件夹</button>':''}</span></label>
+        <div class="workFormRow">
+          <label>助手<select id="workAssistant" ${draft?'disabled':''}>${assistants.map(a=>option(a.assistant_id,a.assistant_id==='default'?t('默认助手'):a.assistant_id,a.assistant_id===who)).join('')}</select></label>
+          <label>站点<select id="workSite" ${draft?'disabled':''}>${list.sites.map(s=>option(s.provider,s.provider+' · '+s.host,s.provider===where)).join('')}</select></label>
+        </div>
+        <div class="workFormRow">
+          <label>助手可以做什么${picker('workLevel',accessLabels,Object.hasOwn(accessLabels,level)?level:'read')}</label>
+          <label>什么时候问我${picker('workMode',modeLabels,mode)}</label>
+        </div>
+        <p id="workHint"></p>
+        ${capacityFields}
+        <details id="workOptions"${proposal?.bundle?' open':''}><summary>项目名称与忽略规则</summary>
+          <label>项目名称<input id="workName" maxlength="64" value="${e(bundle)}" ${existing||draft?.project?'readonly':''} placeholder="留空自动命名"></label>
+          <small>可使用英文、数字、短横线和下划线。</small>
+          <label>额外忽略的文件<textarea id="workIgnore" maxlength="131072" rows="2" placeholder="每行一条，例如 cache/**">${e(existing?.ignore??'')}</textarea></label>
+        </details>
+        <div class="wrap"><button type="button" id="workPreview">预览文件和项目说明</button>
+          <small>自动跳过受限与超限文件</small></div>
+        <div id="workFiles" aria-live="polite"></div>
+      </fieldset>
+      ${withTask?`<label>任务要求<textarea id="workRequest" rows="2" maxlength="16000" placeholder="可留空，先保存工作区">${e(text)}</textarea></label>`:''}
+      <p>只在隔离副本里工作。文件内容和工具结果可能发往所选站点。</p>
+    </section>`,'保存工作区',async()=>{
+      if(busy)throw Error(t('请等待当前操作完成。'))
+      if(draft)check(draft)
+      const w=selected()
+      if(w)return use(w,draft)
+      const target=site()
+      if(!target)throw Error(t('当前站点不可用，请核对站点与限额。'))
+      const task=taskText()?.trim()?taskText():undefined
+      const name=input('workName').value.trim()||undefined
+      if(name&&!/^[a-zA-Z0-9_-]{1,64}$/.test(name)){
+        field<HTMLDetailsElement>('workOptions').open=true
+        input('workName').focus()
+        throw Error(t('可使用英文、数字、短横线和下划线。'))
+      }
+      const request={capacity:capacity(),folder:input('workFolder').value.trim(),bundle:name||preview?.bundle,
+        assistant_id:select('workAssistant').value,provider:target.provider,destination:target.destination,
+        access:select('workLevel').value,mode:select('workMode').value as WorkspaceMode,notes:[...notes],ignore:ignore(),
+        identity:existing?.identity??preview?.identity,expected_version:existing?.version??0,
+        operation_id:crypto.randomUUID(),...(draft?{draft:stamp(draft)}:task?{task}:{})}
+      if(!request.folder)throw Error(t('请选择或粘贴项目目录。'))
+      if(!existing&&request.bundle&&list.items.some(w=>w.bundle.toLowerCase()===request.bundle!.toLowerCase()))
+        throw Error(t('项目名称已使用。请选择已授权项目或更换名称。'))
+      if(!existing){
+        // Only recover a revoked version. An active alias is never an
+        // invitation to override another page's authorization.
+        const result=await rpc<{bundle:string,version:number,revoked:boolean,active:boolean}>('resolve',
+          {folder:request.folder,bundle:request.bundle})
+        if(result.active||list.bundles.includes(result.bundle)){
+          field<HTMLDetailsElement>('workOptions').open=true
+          throw Error(t('项目名称已使用。请选择已授权项目或更换名称。'))
+        }
+        if(!result.bundle||!Number.isSafeInteger(result.version)||result.version<0||
+          request.bundle&&result.bundle!==request.bundle||result.version>0&&!result.revoked)
+          throw Error(t('工作区回执不完整，请刷新核对。'))
+        request.expected_version=result.version
+        request.bundle=result.bundle
+        if(draft)check(draft)
+      }
+      const result=await rpc<Receipt>('save',request)
+      if(request.bundle&&request.bundle!==result.bundle)throw Error(t('工作区回执不完整，请刷新核对。'))
+      host.remember(target.provider)
+      await finish(result,request.mode,draft,task)
+    })
+    const root=field('workEditor'),folder=input('workFolder'),name=input('workName')
+    const submit=field<HTMLButtonElement>('submit')
+    const levelField=select('workLevel'),modeField=select('workMode')
+    const request=field<HTMLTextAreaElement>('workRequest')
+    const area=field('workFiles')
+    const update=()=>{
+      const w=selected()
+      const setup=field<HTMLFieldSetElement>('workSetup')
+      setup.hidden=setup.disabled=!!w
+      field('workReused').hidden=!w
+      if(w)field('workReused').innerHTML=localize(`<p data-user-content>${e(summary(w))}</p><code>${e(w.folder)}</code><p>${e(modeHint[w.mode])}</p>`)
+      const policy=assistants.find(a=>a.assistant_id===select('workAssistant').value)?.ceiling?.policy
+      const ceiling=draft?.role==='reviewer'?'read':policy?.max_access??'exec'
+      for(const o of levelField.options)o.disabled=levels.indexOf(o.value)>levels.indexOf(ceiling)
+      if(levelField.selectedOptions[0]?.disabled)levelField.value=ceiling
+      for(const o of select('workSite').options)o.disabled=!!policy?.providers?.length&&!policy.providers.includes(o.value)
+      if(!draft&&!existing&&select('workSite').selectedOptions[0]?.disabled)
+        select('workSite').value=[...select('workSite').options].find(o=>!o.disabled)?.value??''
+      modeField.querySelector<HTMLOptionElement>('option[value=commands]')!.disabled=levelField.value!=='exec'
+      if(modeField.value==='commands'&&levelField.value!=='exec')modeField.value='confirm'
+      const maxed=levelField.value===''||select('workSite').selectedOptions[0]?.disabled||!site()
+      const selectedMode=w?.mode??modeField.value as WorkspaceMode
+      field('workHint').textContent=t(maxed?'当前助手无法使用这个范围，请检查助手权限。':modeHint[selectedMode])
+      submit.textContent=t(draft||taskText()?.trim()?startLabel(selectedMode):'保存工作区')
+      submit.disabled=busy||(!w&&!!maxed)
+    }
+    const invalidate=(clear=false)=>{
+      if(clear)notes.clear()
+      preview=undefined
+      area.replaceChildren()
+    }
+    const capacity=mountCapacity(root,existing?.capacity??proposal?.capacity,invalidate)
+    const inspect=(fn:()=>Promise<void>)=>{
+      if(busy)return
+      void host.run(async()=>{
+        busy=true
+        field('formError').textContent=''
+        try{await fn()}finally{busy=false;update()}
+      })
+    }
+    const pick=field<HTMLButtonElement>('workPick')
+    if(pick)pick.onclick=()=>inspect(async()=>{
+      const prior=folder.value
+      const result=await rpc<{folder?:string}>('pick')
+      if(!root.isConnected||folder.value!==prior||!result.folder)return
+      folder.value=result.folder
+      invalidate(true)
+    })
+    const listContents=async()=>{
+      const value=folder.value.trim()
+      if(!value){folder.focus();throw Error(t('请选择或粘贴项目目录。'))}
+      const data={capacity:capacity(),folder:value,bundle:name.value.trim()||undefined,notes:[...notes],ignore:ignore()}
+      const result=await rpc<ProjectPreview>('preview',data)
+      if(!root.isConnected||value!==folder.value.trim()||data.bundle!==(name.value.trim()||undefined)||data.ignore!==ignore()||!sameCapacity(data.capacity,capacity()))return
+      preview=result
+      area.innerHTML=localize(previewMarkup(result,notes))
+      for(const toggle of area.querySelectorAll<HTMLInputElement>('[data-note]')){
+        const file=result.notes[Number(toggle.dataset.note)].file
+        toggle.onchange=()=>{if(toggle.checked)notes.add(file);else notes.delete(file)}
+      }
+      const expand=field<HTMLButtonElement>('workExpand')
+      if(expand){
+        if(select('workCapacity').value!=='standard')expand.hidden=true
+        expand.onclick=()=>inspect(async()=>{
+          const mode=select('workCapacity')
+          mode.value='large'
+          mode.dispatchEvent(new Event('change',{bubbles:true}))
+          await listContents()
+        })
+      }
+      const apply=field<HTMLButtonElement>('workSuggest')
+      if(apply)apply.onclick=()=>inspect(async()=>{
+        field<HTMLTextAreaElement>('workIgnore').value=[ignore().trimEnd(),result.suggestions].filter(Boolean).join('\n')
+        invalidate()
+        await listContents()
+      })
+      area.scrollIntoView({block:'nearest'})
+    }
+    field('workPreview').onclick=()=>inspect(listContents)
+    folder.oninput=()=>invalidate(true)
+    name.oninput=field('workIgnore').oninput=()=>invalidate()
+    if(request)request.oninput=()=>{text=request.value;update()}
+    root.onchange=()=>update()
+    update()
+  }
+
+  async function handle(arg:string){
+    const [op,bundle]=arg.split('/')
+    if(op==='start'&&choose()){
+      if(!text.trim()){
+        document.getElementById('workTask')?.focus()
+        throw Error(t('请填写任务要求。'))
+      }
+      return use(choose()!,undefined,text)
+    }
+    const draft=op==='draft'?host.current():undefined
+    if(op==='draft'){
+      if(!draft)return
+      check(draft)
+    }
+    const list=await rpc<List>('list')
+    if(draft)check(draft)
+    if(op==='manage')return manage(list)
+    if(op==='add'||op==='start'||op==='draft')return edit(list,{draft,withTask:op==='start'})
+    const w=list.items.find(w=>w.bundle===(op==='current'?selection:bundle))
+    if(!w)throw Error(t('工作区已变化，请刷新。'))
+    if(op==='edit'||op==='current')return edit(list,{existing:w})
+    if(op==='revoke')return revoke(w)
+    if(op==='select')return startSaved(w)
+  }
+  return {handle,mount}
+}

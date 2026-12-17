@@ -176,7 +176,7 @@ async function distributions(){
   return raw.replace(/^\uFEFF/,'').split(/\r?\n/).map(s=>s.trim()).filter(n=>n&&distroName.safeParse(n).success);
  }catch{return []}
 }
-async function pick(){
+export async function pickFolder(storage=true){
  if(process.platform!=='win32')fail('请直接填写本机目录');
  const script=`[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName System.Windows.Forms
@@ -185,17 +185,17 @@ $dialog.Description='Relay Workers'
 try { if($dialog.ShowDialog() -eq 'OK'){[Console]::Write($dialog.SelectedPath)} } finally { $dialog.Dispose() }`;
  const {stdout}=await run(powerShell(),['-NoProfile','-STA','-NonInteractive','-Command',script],
   {encoding:'utf8',windowsHide:true,timeout:180000,maxBuffer:16384});
- return {folder:stdout?path.join(stdout,'RelayWorkersData'):''};
+ return {folder:stdout&&storage?path.join(stdout,'RelayWorkersData'):stdout};
 }
 export async function storageAction(input:unknown,live=false){
  if(rehearsal)fail('演练不切换正式保存位置');
  if(migrating)fail('正在复制任务数据，请等待完成');
  const q=command.parse(input);
- if(q.op==='pick')return pick();
+ if(q.op==='pick')return pickFolder();
  refreshLocation();
  const current=storageSettings();
  if(q.op==='get')return {
-  folder:dataRoot,control:state,version:current.revision,distro:current.distro,
+  folder:dataRoot,control:state,fallback:current.fallback,version:current.revision,distro:current.distro,
   effective_distro:process.env.RELAY_WSL_DISTRO?.trim()||current.distro,
   overridden:!!process.env.RELAY_WSL_DISTRO?.trim(),windows:process.platform==='win32',
   ...space(dataRoot),distros:await distributions(),runtime:root
@@ -204,7 +204,7 @@ export async function storageAction(input:unknown,live=false){
  if(live)fail('工作台仍有活动终端，请先结束或休眠');
  const {target,move,parent}=location(q.folder);
  const next:Location={schema:1,revision:current.revision+1,folder:move?target:current.folder,
-  marker:move?randomUUID():current.marker,distro:q.distro};
+  marker:move?randomUUID():current.marker,distro:q.distro,fallback:move?undefined:current.fallback};
  const key=JSON.stringify([target,current.revision,q.distro]);
  if(q.op==='preview'){
   idle(store().db);

@@ -1,11 +1,17 @@
-import {post} from './protocol.js'
+import {post,type StorageSummary} from './protocol.js'
 import {btn,e,pairs,pre} from './view.js'
 import {t} from './i18n.js'
 
 type Dialog=(name:string,fields:string,action?:string,submit?:(v:Record<string,string>)=>Promise<void>)=>void
-type Settings={folder:string;version:number;distro:string;effective_distro:string;windows:boolean;distros:string[]
+type Settings=StorageSummary&{version:number;distro:string;effective_distro:string;windows:boolean;distros:string[]
   overridden:boolean;free_bytes:number;control:string;runtime:string}
 type Preview={preview:string;move:boolean;folder:string;previous:string;bytes:number;files:number;free_bytes:number}
+export function storageNotice(summary?:StorageSummary){
+  if(!summary?.fallback)return ''
+  const why=summary.fallback==='occupied'?'D 盘默认目录已有内容，原文件保持不变。':
+    summary.fallback==='space'?'D 盘可用空间不足。':'D 盘不可用，或无法创建私有任务目录。'
+  return '<p class="alert">'+e(t(why))+' '+e(t('当前使用'))+' <code>'+e(summary.folder)+'</code></p>'
+}
 function size(bytes:number){
   if(bytes<1024)return bytes+' B'
   const n=Math.min(Math.floor(Math.log(bytes)/Math.log(1024)),4)
@@ -32,7 +38,7 @@ export async function storageDialog(dialog:Dialog,refresh:()=>void){
     <label>新发行版安装路径<input id="wslInstallPath" maxlength="240" autocomplete="off"></label>
     <div id="wslInstallCommand">${pre('')}</div><p>在 PowerShell 运行命令并完成 Ubuntu 用户初始化。然后在上方填写 RelayWorkers，保存后从解压目录运行 SetupSandbox。</p>
     ${pre('.\\manage.ps1 -Action SetupSandbox -Groups base')}</details>`:''
-  dialog('保存位置与 WSL',`${pairs([['当前目录',info.folder],['可用空间',size(info.free_bytes)]])}
+  dialog('保存位置与 WSL',`${storageNotice(info)}${pairs([['当前目录',info.folder],['可用空间',size(info.free_bytes)]])}
     <label>任务数据目录<input id="storagePath" name="folder" required maxlength="2048" value="${e(info.folder)}" autocomplete="off"></label>
     ${info.windows?btn('pickStorage','选择磁盘或文件夹'):''}
     <p>选择新目录或空目录。任务库、快照、收件目录、成果、网关和监测记录会一起复制。请用仅自己可访问的本地磁盘，避开同步和共享文件夹。</p>

@@ -1,3 +1,4 @@
+import type {Content} from './file-content.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
@@ -6,8 +7,9 @@ import type {Job} from '../task-policy.js';
 import {safeName,checkText,checkCopyText} from './material.js';
 import {CopyIgnore,ruleFile,ruleFiles,readRule} from '../../shared/copy-ignore.js';
 
-export type Files=Map<string,Buffer>&{excluded?:{restricted:number,limits:number,unreadable:number}};
-export function textFile(data:Buffer){
+export type Files=Map<string,Content>&{excluded?:{restricted:number,limits:number,unreadable:number}};
+export function textFile(data:Content){
+ if(!Buffer.isBuffer(data))return;
  try {if(data.includes(0))return;return new TextDecoder('utf-8',{fatal:true}).decode(data)}catch{return}
 }
 export function readBundle(dataRoot:string,j:Pick<Job,'bundle'|'network'|'provider'|'selected_files'>):Files{
@@ -71,7 +73,7 @@ export function readBundle(dataRoot:string,j:Pick<Job,'bundle'|'network'|'provid
  if(j.selected_files){
   // Only consult the named exclusion files along the approved path.
   // Do not enumerate or read unrelated siblings.
-  if(reviewed||!j.selected_files.length)fail('请核对已选副本清单');
+  if(reviewed||!j.selected_files.length||j.selected_files.length>500)fail('请核对已选副本清单');
   for(const item of j.selected_files){
    const rel=safeName(item.file);
    let p=dir,sub='';

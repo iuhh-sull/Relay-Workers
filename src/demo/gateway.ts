@@ -65,3 +65,5 @@ export async function connect(id:string){
 export async function health(id:string,signal?:AbortSignal){
  return {id,demo:true,ok:true,models:await catalog(await connect(id),signal)};
 }
+
+export function currentDeskPort():number|undefined{return undefined}

@@ -27,7 +27,7 @@ for(const dir of ['CodexWorkersV2','CodexWorkers']){
 const disabled='()=>{throw Error("外部执行已禁用")}';
 const mocks={
  automatic:'export const active=new Map(),startAuto='+disabled+',shutdown='+disabled,
- gateway:'export const safeEnv='+disabled+',health='+disabled+',metric=()=>({cooldown:0,requestsRemaining:17,remaining:111,success:3,errors:1,ms:89,attempts:4,retries:1}),route=j=>j.approved_providers',
+ gateway:'export const currentDeskPort=()=>undefined,safeEnv='+disabled+',health='+disabled+',metric=()=>({cooldown:0,requestsRemaining:17,remaining:111,success:3,errors:1,ms:89,attempts:4,retries:1}),route=j=>j.approved_providers',
  box:'export const inspectBox='+disabled,
  attend:'export const attend='+disabled,
  panel:'export const panel=async()=>"mock://desk",serveDesk='+disabled+',stopPanel='+disabled
@@ -457,6 +457,7 @@ test('调度预算与诊断共用采样，未知或超限时等待，资源恢�
  assert.doesNotThrow(()=>m.assertAdmission([direct],res));
  assert.throws(()=>m.assertAdmission([direct],{...res,tokens:30}));
  assert.deepEqual(m.dispatch(now,res),[a.job_id]);
+ const release=m.lease(a.job_id);
  assert.deepEqual(m.dispatch(now,res),[]);
  assert.ok(m.pendingJobs(now,res)[0].wait_reasons.includes('memory'));
  const admitted=(await call('worker_usage',q)).local.queue_wait_ms;
@@ -464,6 +465,8 @@ test('调度预算与诊断共用采样，未知或超限时等待，资源恢�
  m.closeStorage();
  assert.equal((await call('worker_usage',q)).local.queue_wait_ms,admitted);
  await call('worker_cancel',q);
+ assert.deepEqual(m.dispatch(now,res),[],'取消后须等在途请求退出');
+ release();
  assert.deepEqual(m.dispatch(now,res),[b.job_id]);
  await call('worker_cancel',{job_id:b.job_id});
 });

@@ -86,7 +86,9 @@ test('接管中取消任务后，运行租约、进程标记、控制权和调�
   const after=record()
   t.diagnostic(JSON.stringify({status:after.status,leased:leased(),slotsBefore:slots,slotsAfter:remaining(),
     pidPresent:!!after.pid,controlled:after.context.terminal.controlled,notices}))
-  assert.equal(remaining(),slots+1)
+  // Taking control of an answered terminal keeps its process lease, but
+  // the idle response no longer reserves a provider slot.
+  assert.equal(remaining(),slots)
   assert.equal(after.pid,undefined)
   assert.equal(after.context.terminal.controlled,false)
   assert.equal(api.readCheckpoint(id).record.pid,undefined)

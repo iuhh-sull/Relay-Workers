@@ -80,6 +80,9 @@ test('表单内核对、真实写入、Markdown 与双栏预览、下载原补�
   await until(()=>f.record().status==='answered',12500)
   assert.equal(f.requests.length,2)
   assert.equal(readFileSync(path.join(f.work,'demo.py'),'utf8'),result)
+  // Live CLI sessions open on the native terminal. Markdown and copy
+  // controls remain in the conversation tab.
+  await page.click('#tabs [data-arg=chat]')
   await page.waitForSelector('.markdown table')
   await page.waitForSelector('.markdown .hljs .hljs-number')
   assert.equal(await page.locator('.markdown :is(a,img,script,iframe,button:not([data-do=copyBlock]))').count(),0)

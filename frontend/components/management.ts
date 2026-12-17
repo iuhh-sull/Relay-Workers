@@ -58,7 +58,7 @@ export function assistantsView(data:Data){
       return `<section class="entry"><div class="row"><h2>${e(identity(id))}</h2><small>版本 ${e(a.version)}</small></div>
         <p>${e(a.model||'渠道默认模型')} · ${e(a.effort||'默认档位')}</p><p>${a.at?'更新于 '+e(date(Number(a.at))):'跟随渠道默认设置'}</p>
         <small>${e(ceilingSummary(a.ceiling))}</small>
-        <div class="wrap">${btn('chatWith','开始对话',id,'primary')}${btn('ceiling','权限上限',id)}${btn('byAssistant','查看会话',id)}${btn('retention','本地记忆',id)}
+        <div class="wrap">${btn('chatWith','开始对话',id,'primary')}${btn('instructionProfile','技能与 AGENTS.md',id)}${btn('ceiling','权限上限',id)}${btn('byAssistant','查看会话',id)}${btn('retention','本地记忆',id)}
         ${Object.entries(centers).map(([key,name])=>btn('manage',name,key+'/'+id)).join('')}</div></section>`
     }).join('')}</div>`
 }

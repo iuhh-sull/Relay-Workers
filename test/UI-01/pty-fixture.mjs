@@ -140,7 +140,11 @@ export async function ptyFixture(t,review=false,respond){
     "export {requestStop} from './src/orchestration/control.ts'",
     "export {scheduling} from './src/orchestration/scheduler.ts'",
     "export {store} from './src/storage/database.ts'",
-    "export {create,read,closeStorage,messages,readTerminalSnapshot,eventsSince,readCheckpoint} from './src/state.ts'",
+    "export {create,read,persist,closeStorage,messages,readTerminalSnapshot,eventsSince,readCheckpoint} from './src/state.ts'",
+    "export {selectProfile} from './src/extensions/instruction-profile.ts'",
+    "export {localWorkspace} from './src/application/workspaces.ts'",
+    "export {projectIntent} from './src/application/project-intent.ts'",
+    "export {pendingAutoStart,requestAutoStart} from './src/permissions/auto-start.ts'",
     "export {state,jobInput,inputs} from './src/policy.ts'"
   ].join('\n')},outfile:fixture,bundle:true,format:'esm',platform:'node',packages:'external',plugins:[plugin]})
   const requests=[],errors=[]
@@ -153,7 +157,7 @@ export async function ptyFixture(t,review=false,respond){
     if(body.text?.format?.schema?.properties?.title)return answer('{"title":"双页面接管演练"}')
     const item=body.input.findLast(row=>row.role==='user')
     requests.push(Array.isArray(item?.content)?item.content.map(c=>c.text??'').join(''):item?.content)
-    if(respond)return respond(requests.length,answer)
+    if(respond)return respond(requests.length,answer,body)
     if(review&&requests.length<=2)return answer('',{type:'custom_tool_call',id:'ctc_'+randomUUID(),call_id:'call_'+randomUUID(),
       status:'completed',namespace:'functions',name:'exec',
       input:'text(await tools.mcp__box__run('+quote({argv:['touch','file '+requests.length],seconds:8})+'))'})

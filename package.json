@@ -1,6 +1,6 @@
 {
   "name": "relay-workers-kit",
-  "version": "2.0.4",
+  "version": "2.1.0",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -33,6 +33,7 @@
     "highlight.js": "11.13.0",
     "ignore": "7.0.18",
     "ipaddr.js": "2.5.0",
+    "js-yaml": "5.6.0",
     "linkifyjs": "4.4.0",
     "marked": "18.4.2",
     "openai": "7.74.0",

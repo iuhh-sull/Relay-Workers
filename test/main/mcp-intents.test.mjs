@@ -41,6 +41,11 @@ test('默认九个意图在同一 MCP 会话执行真实派单、续作、进度
   'worker_control','worker_panel','worker_admin','worker_memory']);
  const list=await call('discover');
  assert.ok(list.providers.some(v=>v.id===job.provider));
+ const registeredBundle='known-bundle';
+ fs.mkdirSync(path.join(list.inbox,registeredBundle),{recursive:true});
+ const withBundle=await call('discover',{view:'list'});
+ assert.ok(withBundle.bundles.includes(registeredBundle));
+ assert.ok(withBundle.providers.every(v=>Number.isInteger(v.provider_budget.occupied)&&Array.isArray(v.provider_budget.occupied_job_ids)));
  assert.equal((await call('discover',{view:'capabilities'})).count,106);
  assert.equal((await call('discover',{view:'health',check_sandbox:false})).sandbox,null);
  assert.ok((await call('discover',{view:'assistants'})).assistants.length);
@@ -53,6 +58,15 @@ test('默认九个意图在同一 MCP 会话执行真实派单、续作、进度
  const original={...job,...write(0)};
  const r=await call('spawn',original);
  assert.equal(r.status,'awaiting_confirmation');
+ assert.match(r.confirmation_hint,/核对页/);
+ assert.deepEqual(r.workbench_shortcuts,['新建任务 → 副本内执行','设置 → 保存位置与 WSL','设置 → 站点与限额']);
+ const conflicting=await call('spawn',{...job,workspace:'isolated-copy',classification:'approved-copy',bundle:registeredBundle,
+  file_access:'write',selected_files:[{file:'project.ts'}],tools:['filesystem','shell'],...write(0)},true);
+ assert.equal(conflicting.code,'INVALID_TASK_POLICY');
+ assert.ok(conflicting.issues.some(i=>i.fields.includes('file_access')&&i.fields.includes('tools')&&i.allowed.length));
+ const missingBundle=await call('spawn',{...job,workspace:'isolated-copy',classification:'approved-copy',
+  selected_files:[{file:'project.ts'}],tools:['filesystem'],...write(0)},true);
+ assert.ok(missingBundle.issues.some(i=>i.fields.includes('selected_files')&&i.fields.includes('bundle')));
  assert.equal((await call('spawn',original)).job_id,r.job_id);
  const ref={job_id:r.job_id};
  assert.equal((await call('inspect',ref)).event,r.event);
@@ -125,3 +139,24 @@ test('full 兼容模式暴露 35 项，四个判别工具声明各分支字段�
  assert.equal(check.worker_memory({op:'add',job_id:randomUUID(),...write(0)}),false);
  assert.equal(check.assistant_config({op:'copy',...write(0)}),false);
 });
+
+test('project 意图用任务与新目录创建提案，复用项目只需名称与任务',async t=>{
+ const {call,post}=await setup(t)
+ const folder=fs.mkdtempSync(path.join(import.meta.dirname,'project-proposal-'))
+ t.after(()=>fs.rmSync(folder,{recursive:true,force:true}))
+ fs.writeFileSync(path.join(folder,'main.py'),'print(42)')
+ const proposal={op:'project',folder,bundle:'world',provider:job.provider,task:job.task,...write(0)}
+ const pending=await call('spawn',proposal)
+ assert.equal(pending.status,'awaiting_confirmation')
+ assert.equal(pending.project_proposed,true)
+ assert.equal(JSON.stringify(pending).includes(folder),false)
+ const d=await post('detail',{id:pending.job_id})
+ const site=(await call('discover')).providers.find(p=>p.id===job.provider)
+ const receipt=await post('action',{action:'local_workspace',op:'save',folder,bundle:'world',
+  provider:job.provider,destination:site.destination,mode:'confirm',access:'write',
+  draft:{job_id:d.job_id,revision:d.revision,expected_version:d.event},...write(0)})
+ assert.equal(receipt.job_id,d.job_id)
+ const next=await call('spawn',{op:'project',task:job.task,bundle:'world',...write(0)})
+ assert.equal(next.status,'awaiting_confirmation')
+ assert.equal((await post('detail',{id:next.job_id})).level,'write')
+})

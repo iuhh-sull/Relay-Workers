@@ -14,7 +14,7 @@ import {settle} from './queue.js';
 import {recordFacts,writeFact,type Fact} from './facts.js';
 import {taskNotices} from './notifications.js';
 import {saveCheckpoint} from './checkpoints.js';
-import {running,checkLease} from '../orchestration/leases.js';
+import {running,checkLease,reserveTurn,clearTurn} from '../orchestration/leases.js';
 export {capacity} from '../orchestration/leases.js';
 
 function live(r:RecordJob){
@@ -130,10 +130,21 @@ export function persist(rec:RecordJob,expectedEvent?:number,facts:Fact[]=[]){
     requireActive(rec);
     const owner=s.db.prepare('DELETE FROM leases WHERE job=? AND pid=? RETURNING ticket').get(id,process.pid);
     if(!owner)fail('运行席位已释放');
-    const pool=checkLease(s,rec.provider);
+    const pool=checkLease(s,rec.provider,{id});
     s.db.prepare('INSERT INTO leases VALUES(?,?,?,?)').run(id,pool,process.pid,owner.ticket);
    }
    if((previous.status==='cancelled'||cancelled(id))&&rec.status!=='cancelled')fail('任务已取消，拒绝迟到写入');
+   if(previous.status!==rec.status){
+    // A reserved startup or follow-up becomes a running task atomically.
+    // In-place tool reloads can also start a fresh request from an idle PTY.
+    if(rec.status==='running'&&rec.pid===process.pid){
+     const slot=s.db.prepare(`SELECT l.pid,l.ticket,m.value AS turn FROM leases l
+      LEFT JOIN meta m ON m.key='scheduler:turn:'||l.job WHERE l.job=?`).get(id);
+     if(slot&&slot.pid!==process.pid)fail('终端已由其他进程接管');
+     if(slot&&slot.ticket!==slot.turn)checkLease(s,rec.provider,{id});
+    }
+    clearTurn(s,id);
+   }
   }else if(rec.event||fs.existsSync(path.join(dir(id),'task.json')))fail('旧任务只读，禁止覆盖');
   const now=Date.now();
   // Another window can enqueue while the terminal is closing. Settle the
@@ -161,12 +172,13 @@ export function persist(rec:RecordJob,expectedEvent?:number,facts:Fact[]=[]){
 }
 
 // Runtime must also confirm there is no pending input/approval before releasing any resources.
-export function sleepJob(id:string,expectedEvent:number,now=Date.now()){
+export function sleepJob(id:string,expectedEvent:number,now=Date.now(),
+ forSettings?:(s:Store,r:RecordJob)=>RecordJob){
  return mutate(id,s=>{
   const r=current(s,id);
   if(expectedEvent!==r.event)fail('任务版本冲突，请刷新');
   const terminal=r.context?.terminal;
-  if(!Number.isSafeInteger(now)||now-Date.parse(r.updated)<idleDelay(r)||r.status!=='answered'||
+  if(!Number.isSafeInteger(now)||!forSettings&&now-Date.parse(r.updated)<idleDelay(r)||r.status!=='answered'||
     r.retry||r.result?.partial||r.result?.export_error||r.result?.excluded||!r.result?.answer||
     r.context?.approval||r.context?.paused||r.context?.revoked||
     ['running','uncertain'].includes(r.context?.compact?.state)||
@@ -175,9 +187,10 @@ export function sleepJob(id:string,expectedEvent:number,now=Date.now()){
     cancelled(id)||['pause','retry','finish'].some(name=>fs.existsSync(path.join(dir(id),name)))||
     s.db.prepare('SELECT 1 FROM messages WHERE job=? LIMIT 1').get(id))
    fail('尚未满足安全休眠条件');
-  const next=put(s,{...r,status:'sleeping',pid:undefined},expectedEvent,now);
-  append(s,id,'task.sleeping',{},now);
-  return saveCheckpoint(s,next,next.event,'idle');
+  const prepared=forSettings?forSettings(s,r):r;
+  const next=put(s,{...prepared,status:'sleeping',pid:undefined},expectedEvent,now);
+  append(s,id,'task.sleeping',forSettings?{reason:'settings'}:{},now);
+  return saveCheckpoint(s,next,next.event,forSettings?'settings':'idle');
  });
 }
 // The cancellation transaction records the decision while the worker can
@@ -187,6 +200,7 @@ export function sleepJob(id:string,expectedEvent:number,now=Date.now()){
 function releaseLease(s:Store,id:string,pid:number,ticket:string){
  const removed=s.db.prepare('DELETE FROM leases WHERE job=? AND pid=? AND ticket=?').run(id,pid,ticket);
  if(!removed.changes)return false;
+ clearTurn(s,id,ticket);
  const row=s.db.prepare("SELECT * FROM tasks WHERE id=? AND phase='cancelled'").get(id);
  if(!row)return false;
  const prior=decode(s,row);
@@ -215,6 +229,7 @@ export function lease(id:string){
   requirePrerequisites(r);
   const pool=checkLease(s,provider,{id,releaseDead:releaseLease});
   db.prepare('INSERT INTO leases VALUES(?,?,?,?)').run(id,pool,process.pid,ticket);
+  if(r.status!=='running')reserveTurn(s,id,ticket);
  });
  return ()=>{mutate(id,s=>releaseLease(s,id,process.pid,ticket))};
 }

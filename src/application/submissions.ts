@@ -51,7 +51,7 @@ export function submitDesk(input:unknown,content?:readonly Buffer[]){
 // The snapshot is private until publication. Linked submissions can register
 // the source relation and the delivery receipt in the same transaction.
 export function commitSubmission<T>(entry:Scheduled,files:Files,
- {domain,operation_id,payload}:{domain:string,operation_id:string,payload:unknown},commit:(s:Store)=>T){
+ {domain,operation_id,payload}:{domain:string,operation_id:string,payload:unknown},commit:(s:Store)=>T,before?:(s:Store)=>void){
  const {id,provider,job,schedule}=entry;
  const size=[...files.values()].reduce((total,file)=>total+file.length,0);
  const prior=()=>operationResult<T>(store(),domain,operation_id,payload);
@@ -60,6 +60,7 @@ export function commitSubmission<T>(entry:Scheduled,files:Files,
    // Discard only our uncommitted snapshot if a second process won the race.
    if(prior())fail('任务已创建');
    return once<T>(s,domain,operation_id,payload,()=>{
+    before?.(s);
     requireActive(entry);
     requireCurrentConfig(entry.assistant_id??'default',entry.context!.configSnapshot);
     if(schedule){

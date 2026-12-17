@@ -3,7 +3,7 @@ import {once,store,transaction,type Store} from '../storage/database.js';
 import {checkText} from '../permissions/material.js';
 import {fail} from '../core/errors.js';
 
-type Domain='task_limits'|'config'|'project_config'|'permissions'|'extensions';
+type Domain='instruction_profile'|'task_limits'|'config'|'project_config'|'permissions'|'extensions';
 import {assistantId} from './fields.js';
 export {assistantId};
 export const base={assistant_id:assistantId,operationId:z.string().trim().min(1).max(128).optional(),expectedVersion:z.int().nonnegative().optional()};

@@ -7,7 +7,13 @@ export type Job = {
   event?:number; bucket?:Bucket; record_version?:number
   awaiting_input?:boolean; updated:string|number; project?:string; assistant_id?:string; effort?:string; demo?:boolean
 }
-export type Page = {profile_issue?:string; jobs:Job[]; roles:string[]; providers:Provider[]; total?:number; hasMore?:boolean; demo?:boolean
+export type StorageSummary={folder:string;fallback?:'occupied'|'space'|'unavailable'}
+export type WorkspaceAccess='read'|'write'|'exec'
+export type WorkspaceMode='auto'|'commands'|'confirm'
+type ProjectCapacity=import("../../shared/project-capacity.js").ProjectCapacity
+export type WorkspaceSummary={capacity?:ProjectCapacity,bundle:string,assistant_id:string,provider:string,access:WorkspaceAccess,mode:WorkspaceMode,version:number,count:number,bytes:number}
+export type ProjectProposal={capacity?:ProjectCapacity,folder:string,bundle?:string,access:WorkspaceAccess,mode:WorkspaceMode}
+export type Page = {storage?:StorageSummary;workspaces?:WorkspaceSummary[];profile_issue?:string; jobs:Job[]; roles:string[]; providers:Provider[]; total?:number; hasMore?:boolean; demo?:boolean
   bucket?:Bucket; history_version?:number; reset_history?:boolean; moves?:{id:string;bucket:Bucket|'purged';version:number}[]
   cleanup?:{id:string;version:number}[]}
 export type Message = {id:string; message:string; delivery_state?:'claimed'|'uncertain'; delivery_id?:string}
@@ -20,6 +26,7 @@ export type RetryNotice={
   scope?:'request'|'site'|'model';retry_index?:number;retry_limit?:number
 }
 export type Detail = Omit<Job,'id'|'title'> & GatewayFlags & {
+  project_proposal?:ProjectProposal
   bucket?:Bucket; record_version?:number
   auto_destinations?:string[];job_id:string; task:string; revision:number; event:number; live:boolean; reply?:number
   usage:Record<string,number|string|boolean>; interactions?:number; preview_text?:string
@@ -28,6 +35,7 @@ export type Detail = Omit<Job,'id'|'title'> & GatewayFlags & {
   inputs?:{file:string,bytes:number,sha256:string,text:boolean}[]
   command_review?:{rules_digest?:string;rules?:string;pending?:{digest:string;execution_id:string;argv:string[];seconds:number;cwd?:string;matched:boolean}}
   config_snapshot?:Data
+  process_settings?:{pending:string[];restart:boolean}
   task_scope?:{access:string;fallback:boolean;approved_providers:string[];timeout?:number;token_budget?:number;max_turns?:number}
   backup?:string
   scope_conflict?:string
@@ -48,7 +56,7 @@ export type Detail = Omit<Job,'id'|'title'> & GatewayFlags & {
     effective:{list_files:boolean,read_file:boolean,write_file:boolean,run:string,web_search:boolean},
     last_denial?:{tool:string,stage:string,message:string,reason:string,alternative:string,executed:boolean|null}}
   sandbox?:{memory_gib:number,loopback:boolean}
-  site?:string; level?:string; tools?:string[]; scope?:string; network?:string; exit_ok?:boolean
+  site?:string; level?:string; can_bind?:boolean; bundle?:string; tools?:string[]; scope?:string; network?:string; exit_ok?:boolean
   retry?:RetryNotice; limit?:{kind:string;retry_after:number;scope?:string}
   files?:{file:string;bytes:number;status:string;sha256:string}[]; patch?:string;patch_sha256?:string;patch_skipped?:number
   from?:{id:string}; handoff?:{id:string}; transfer_error?:string; generation?:number
@@ -86,16 +94,17 @@ export function draft(d:Detail,text:string,lease?:Lease,messageId?:string) {
 }
 
 // Limit HTTP calls to the current panel instance. Never retry a write on transport failure.
-type Route='storage'|'shutdown'|'list'|'detail'|'confirm'|'new'|'screen'|'keys'|'control'|'draft'|'close'|'cancel'|'action'|'effort'|'rebuild'
+type Route='storage'|'shutdown'|'list'|'detail'|'confirm'|'new'|'bind'|'screen'|'keys'|'control'|'draft'|'close'|'cancel'|'action'|'effort'|'rebuild'
 export async function post<T=Data>(route:Route, body:Data={}, upload?:Blob):Promise<T> {
-  if(upload&&route!=='new')throw Error('仅可向新任务提交副本')
+  if(upload&&route!=='new'&&route!=='bind')throw Error('仅可提交任务副本')
   const raw=upload?'':JSON.stringify(body)
-  if (raw.length>(route==='new'?12*1024*1024:route==='action'?262144:65536)) throw Error('输入超过面板长度限制')
+  if (raw.length>(route==='new'||route==='bind'?12*1024*1024:route==='action'?262144:65536)) throw Error('输入超过面板长度限制')
   const response=await fetch('./'+route,{
     method:'POST', mode:'same-origin', credentials:'same-origin', redirect:'error',
     headers:{'Content-Type':upload?'application/octet-stream':'application/json'},body:upload??raw, signal:AbortSignal.timeout(
       upload?120000:
       route==='storage'?(body.op==='apply'?3600000:body.op==='pick'?190000:60000):
+      route==='action'&&body.action==='local_workspace'?(body.op==='pick'?190000:3600000):
       route==='action'&&['local_environment','local_site_catalog'].includes(String(body.action))?40000:15000)
   })
   const result:unknown=await response.json()

@@ -1,9 +1,10 @@
-import {action,type Detail} from './protocol.js'
+import {action,post,type Detail} from './protocol.js'
 import {e,pre} from './view.js'
 import {t} from './i18n.js'
 
 type Dialog=(title:string,html:string,caption?:string,submit?:(fields:Record<string,string>)=>Promise<void>)=>void
-import {copyQueue} from './copy-queue.js'
+import {copyQueue,chosenCopies} from './copy-queue.js'
+import {submissionBody} from './submissions.js'
 export {chosenCopies} from './copy-queue.js'
 const levels=['text','read','write','exec']
 const modes=[
@@ -34,14 +35,24 @@ export function scopeFields(demo=false,sample=false){
 
     ${demo?'':`<label class="ack"><input type="checkbox" name="public_search" value="yes"> 允许公开搜索</label>
     <small>由所选站点检索公开网页。不连接本机浏览器、登录账号或私有网盘，工具环境保持断网。站点自身的检索范围由其控制。</small>` }
-    <div id="copyPicker" hidden>
+    ${copyPicker(demo)}
+   </section>`
+}
+function copyPicker(demo=false,binding=false){
+ return `    <div id="copyPicker" ${binding?'':'hidden'}>
     <div class="copyDrop" id="dropCopies">拖入文件或文件夹，可分多次追加
      <div class="wrap">
       <label class="pickFile">选择文件夹<input id="inputFolder" type="file" webkitdirectory multiple></label>
       <label class="pickFile">追加文件<input id="inputCopies" type="file" multiple></label>
       <button id="clearCopies" type="button">清空选择</button>
      </div>
-     <small>过滤后最多 500 个文件，单个 32 MiB，合计 64 MiB</small>
+     <small>浏览器上传限 500 个文件、单个 32 MiB、合计 64 MiB。更大项目请用首页「导入工作区 → 副本容量」。</small>
+     <div class="wrap">
+      <button id="autoIgnoreOversize" type="button" hidden>跳过超限文件并生成 .relayignore</button>
+      <button id="undoIgnoreOversize" type="button" hidden>撤销自动筛选</button>
+      <button id="downloadIgnore" type="button" hidden>下载 .relayignore</button>
+     </div>
+     <small id="skipHint" role="status"></small>
     </div>
     <label>统一加目录前缀<input id="copyPrefix" maxlength="160" placeholder="例如 src 或 samples/data"></label>
     <p>从项目根目录选择文件夹，自动应用各级 .gitignore、.relayignore 和 .relayprivacy。单独选文件时不会读取未选中的规则。</p>
@@ -55,8 +66,33 @@ export function scopeFields(demo=false,sample=false){
     <label class="ack"><input type="checkbox" name="mask_identity" value="yes">仅本单遮蔽副本里的邮箱、电话和身份号码</label>
     <small>用占位符替换命中的文字后再交给助手，原文件不变。密钥、私钥和用户目录仍会阻止提交。</small>
     <small id="copyError" role="status"></small><div id="copyCount" role="status"></div><div id="copyNames"></div>
-    <p>${demo?'请只使用合成示例。演练只在本机处理文字和数字。':'只交付勾选的副本。助手能读到其中的内容，工具结果可能发往模型站点。成果留待主端审核。'}</p></div>
-   </section>`
+    <section id="copyNotesPreview" hidden><h4></h4><pre></pre></section>
+    <p>${demo?'请只使用合成示例。演练只在本机处理文字和数字。':'只交付勾选的副本。助手能读到其中的内容，工具结果可能发往模型站点。成果留待主端审核。'}</p></div>`
+}
+export function bindDraftDialog(d:Detail,dialog:Dialog,form:HTMLFormElement,check:()=>void,refresh:()=>void){
+ if(!d.can_bind||d.status!=='awaiting_confirmation')throw Error('请在空白副本草稿中选择本地目录')
+ let changes=0
+ const bundle=d.project??'bundle-'+d.job_id.replaceAll('-','')
+ dialog('绑定本地目录',`<p>为当前草稿保存一份本机副本。主端可在后续任务中用项目包名称引用这份副本。原目录保持不变。</p>
+  ${d.task_scope?.access==='text'?'<p>草稿尚未选择文件工具，绑定后默认只读。</p>':''}
+  <label>项目包名称<input name="bundle" maxlength="64" required pattern="[A-Za-z0-9_\\-]{1,64}" value="${e(bundle)}" ${d.project?'readonly':''}></label>
+  <section class="scopeBox">${copyPicker(false,true)}</section>`,'绑定到此草稿',async fields=>{
+   check()
+   const when=changes
+   const files=await chosenCopies(form,'read',true)
+   const {encode}=await submissionBody({job_id:d.job_id,expected_version:d.event,revision:d.revision,
+    files,bundle:fields.bundle,mask_identity:fields.mask_identity==='yes'})
+   if(!encode||changes!==when)throw Error('副本选择已变化，请重新核对')
+   check()
+   const operation=crypto.randomUUID()
+   const receipt=await post('bind',{},encode(operation))
+   if(receipt.ok!==true||receipt.operation_id!==operation||receipt.job_id!==d.job_id||receipt.bundle!==fields.bundle||
+      receipt.revision!==d.revision+1||receipt.version!==d.event+1)throw Error('未收到匹配的绑定回执，请核对草稿')
+   refresh()
+  })
+ const fields=form.querySelector<HTMLElement>('#fields')!
+ fields.oninput=fields.onchange=()=>{changes++}
+ copyQueue(form,()=>{})
 }
 export function wireScope(form:HTMLFormElement,demo=false){
  const get=(name:string)=>form.elements.namedItem(name) as HTMLSelectElement
@@ -122,7 +158,7 @@ export async function editTaskScope(d:Detail,dialog:Dialog,refresh:()=>void,inde
   '保存并重新核对',async v=>{
    const result=await action('local_task_scope',{...scope,op:'narrow',operation_id:crypto.randomUUID(),
     level:v.level,search:v.search==='yes',keep_backup:v.backup==='yes',
-    files:v.level==='text'?[]:items.filter((_,i)=>v['keep'+i]==='yes').map(f=>f.file)})
+    files:v.level==='text'?[]:items.flatMap((f,i)=>v['keep'+i]==='yes'?[items.length>500?i:f.file]:[])})
    if(result.job_id!==d.job_id||result.revision!==d.revision+1)throw Error('未收到匹配的授权回执')
    refresh()
   })

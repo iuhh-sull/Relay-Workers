@@ -1,6 +1,8 @@
+import {instructionProfile} from './components/instruction-profile.js'
 import {sandboxDialog} from './components/sandbox.js'
 import {storageDialog,pickStorageFolder} from './components/storage.js'
 import {taskToolDialog} from './components/task-tools.js'
+import {processSettingsDialog} from './components/process-settings.js'
 import {clientExport} from './components/client-export.js'
 import {editSiteDialog,siteCatalog} from './components/sites.js'
 import {notificationDialog} from './components/notifications.js'
@@ -10,11 +12,12 @@ import {taskMemoryPane,readTaskMemory,taskMemoryAction} from './components/task-
 import {scheduleFields,readSchedule,scheduleReport} from './components/schedule.js'
 import {applyCeiling,ceilingDialog} from './components/ceiling.js'
 import {quickStart,applyPreset,environmentDialog} from './components/quick-start.js'
+import {workspaceFlow} from './components/workspace.js'
 import {taskForm} from './components/submissions.js'
 import {registerDialog,sitesDialog} from './components/sites.js'
 import {waiting,waitTime,waited,remaining} from './components/gateway-view.js'
 import {transferDialog} from './components/transfer.js'
-import {scopeFields,wireScope,chosenCopies,editTaskScope} from './components/scope.js'
+import {scopeFields,wireScope,chosenCopies,editTaskScope,bindDraftDialog} from './components/scope.js'
 import {localMemory,manageMemory} from './components/memory.js'
 import {downloadArchive,downloadArtifact,downloadPatch,recoveryCopies} from './components/artifacts.js'
 import {decisionDialog} from './components/decision.js'
@@ -30,6 +33,7 @@ import {initializeLocale,locale,setLocale,t,localize,localizePage,type Locale} f
 import {btn,board,blank,banner,demoSample,e,icon,identity,insights,jobCard,label,pane,pairs,pre,queueView,status,structured,tabs,taskNavigation,taskSettings,scopeSummary} from './components/view.js'
 import {terminalSearch} from './components/terminal-search.js'
 import {ConsoleView} from './components/terminal.js'
+import {consoleLayout,nativeConsole} from './components/console-layout.js'
 import {continuityFields,readContinuity,updateContinuity} from './components/continuity.js'
 import {writeParams,queueChange,sendMessage,readView,canSend,values} from './components/actions.js'
 import {beginSubmission,bindReceipt,latestSubmission,receiptStatus,reconcileReceipt,shouldCheck,type Draft,type Submission} from './components/receipts.js'
@@ -81,6 +85,9 @@ function warn(text:string) {
 }
 const terminal=new ConsoleView($('xterm'),$('frames'),controls,warn)
 const findTerminal=terminalSearch(terminal)
+const surface=consoleLayout()
+const projectsFlow=workspaceFlow({form,dialog,run,refresh,openJob,warn,current:()=>current,guard:assertCurrent,
+  page:()=>metadata,assistant:()=>assigned||'default',provider:()=>preference('provider'),remember:value=>preference('provider',value)})
 function preference(key:string,write?:string) {
   try {
     if(write!==undefined) localStorage.setItem('relay.ui.'+key,write)
@@ -146,9 +153,15 @@ function navigation() {
   const running=matches.filter(j=>active(j.status))
   render($('activity'),running.map(j=>`<button data-do="job" data-arg="${e(j.id)}" title="${e(j.title)}">${e(label(j.role))} ${status(j.status,j.awaiting_input)}</button>`).join('')||'<small>暂无活动</small>')
   jobsView()
-  if (!id && mode!=='assistants' && !Object.hasOwn(centers,mode)) render($('overview'),
-    (assigned?btn('unassign','清除助手筛选 · '+assigned):'')+
-    (mode==='home'&&bucket==='main'&&metadata&&!metadata.demo?quickStart():'')+board(filtered,mode,metadata?.demo,bucket))
+  if (!id && mode!=='assistants' && !Object.hasOwn(centers,mode)) {
+    const home=mode==='home'&&bucket==='main'&&metadata&&!metadata.demo
+    const workspaces=home?metadata?.workspaces:undefined
+    const focus=document.activeElement as HTMLTextAreaElement|null
+    const caret:[number,number]|undefined=focus?.id==='workTask'?[focus.selectionStart,focus.selectionEnd]:undefined
+    const changed=render($('overview'),(assigned?btn('unassign','清除助手筛选 · '+assigned):'')+
+      (home?quickStart(metadata?.storage,workspaces):'')+board(filtered,mode,metadata?.demo,bucket,!!workspaces))
+    if(workspaces&&changed)projectsFlow.mount($('overview'),caret)
+  }
   document.querySelectorAll('#rail nav button').forEach(b=>b.classList.toggle('chosen',!id && b.getAttribute('data-do')===mode))
 }
 function receiptView(d:Detail) {
@@ -266,6 +279,9 @@ function display(restore=false) {
   render($('tabs'),taskNavigation(tab))
   render($('taskOptions'),taskSettings(d))
   $('console').hidden=tab!=='terminal'
+  const native=tab==='terminal'&&nativeConsole(d)&&terminal.supported
+  $('cliTools').hidden=!native
+  $('composer').classList.toggle('cli',native&&!split)
   content.hidden=tab==='terminal'&&!split
   $('panes').classList.toggle('split',tab==='terminal'&&split || tab==='changes'&&beside)
   const snapshot=tab==='terminal'&&!d.live&&d.terminal_snapshot
@@ -306,12 +322,14 @@ async function readTab(memoryPage?:Data,refreshCounters=false) {
 function selectTab(next:string) {
   if(!Object.hasOwn(tabs,next)) return
   saveScroll()
+  if(current)surface.choose(current,next)
   tab=next
   body.classList.remove('full','inspecting')
   if(tab!=='terminal')findTerminal.close()
   if(tab!=='terminal' && !terminal.control) terminal.stop()
   void readTab()
   display(true)
+  if(tab==='terminal'&&terminal.writable)terminal.focus()
   $('tabs').querySelector('.chosen')?.scrollIntoView({block:'nearest',inline:'nearest'})
 }
 async function refreshDetail() {
@@ -326,6 +344,9 @@ async function refreshDetail() {
     if (seq!==detailSeq || id!==target || (current && d.event<current.event)) return
     const first=!current, changed=current?.event!==d.event||current?.record_version!==d.record_version
     const reloadHistory=first || !!timeline.error || current?.interactions!==d.interactions || current?.reply!==d.reply
+    // Never pull a reader out of a settings, review or recovery panel on SSE.
+    if(tab==='chat'&&(!current||!nativeConsole(current))&&document.activeElement!==message)
+      tab=surface.initial(d,terminal.supported)
     current=d
     if(changed)navigation()
     const submission=latestSubmission(d.job_id)
@@ -451,6 +472,10 @@ function openJob(next:string) {
   jobsView()
   void refreshDetail()
 }
+function renderManagement(data:Data) {
+  const title=`<div class="row"><h1>${e(centers[mode])}</h1>${btn('assistants','返回助手')}${btn('manage','刷新',mode+'/'+managed)}</div>`
+  render($('overview'),mode==='assistants'?assistantsView(data):title+managementPanel(mode,managed,data))
+}
 async function overview(next:string) {
   reset()
   history.replaceState(null,'',location.pathname)
@@ -467,7 +492,7 @@ async function overview(next:string) {
       if(seq!==readSeq)return
       if(result.assistant_id!==managed)throw Error('返回助手不匹配')
       extra=result
-      render($('overview'),`<div class="row"><h1>${e(centers[mode])}</h1>${btn('assistants','返回助手')}${btn('manage','刷新',mode+'/'+managed)}</div>`+managementPanel(mode,managed,result))
+      renderManagement(result)
     }catch(err){if(seq===readSeq)render($('overview'),blank(String(err))+btn('assistants','返回助手'))}
     return
   }
@@ -476,7 +501,10 @@ async function overview(next:string) {
     render($('overview'),blank('正在读取助手…'))
     try {
       const data=await action('assistant_list')
-      if (seq===readSeq) render($('overview'),assistantsView(data))
+      if (seq===readSeq) {
+        extra=data
+        renderManagement(data)
+      }
     } catch(err) {
       if(seq===readSeq) render($('overview'),blank(String(err))+btn('assistants','重新读取'))
     }
@@ -785,6 +813,7 @@ async function copyText(text:string){
 }
 async function handle(op:string,arg:string) {
   switch(op) {
+    case 'workspace':return projectsFlow.handle(arg)
     case 'job':if(modal.open)dismiss();return openJob(arg)
     case 'theme':{
       const dark=document.documentElement.dataset.theme==='dark'||document.documentElement.dataset.theme==='system'&&matchMedia('(prefers-color-scheme: dark)').matches
@@ -804,6 +833,7 @@ async function handle(op:string,arg:string) {
     case 'tab':return selectTab(arg)
     case 'refresh':return refresh()
     case 'more':return refreshList(true)
+    case 'instructionProfile':return instructionProfile(dialog,arg||'default')
     case 'ceiling':return ceilingDialog(dialog,arg,()=>{if(current)refresh();else void overview(mode)})
     case 'siteLimits':return sitesDialog(dialog,undefined,refresh)
     case 'sandboxSettings':return sandboxDialog(dialog,refresh)
@@ -892,6 +922,7 @@ async function handle(op:string,arg:string) {
   if(!d) return
   const job_id=d.job_id, assistant_id=d.assistant_id??'default'
   switch(op) {
+    case 'processSettings':return processSettingsDialog(d,dialog,refresh)
     case 'taskTools':case 'previousTools':case 'resetTools':case 'resetToolDefault':case 'reloadTools':case 'stopToolCommand':
       return taskToolDialog(d,op,dialog,refresh)
     case 'copyJob':return copyText(job_id)
@@ -1117,6 +1148,9 @@ async function handle(op:string,arg:string) {
       }
       return
     }
+    case 'bindDraft':
+      assertCurrent(d)
+      return bindDraftDialog(d,dialog,form,()=>assertCurrent(d),refresh)
     case 'previewInput':case 'editTaskScope':
       assertCurrent(d)
       return editTaskScope(d,dialog,refresh,op==='previewInput'?arg:undefined)
@@ -1229,7 +1263,7 @@ $<HTMLSelectElement>('language').onchange=()=>{
   markup=new WeakMap<Element,string>()
   navigation()
   if(current){display(true);renderPane(true)}
-  else navigation()
+  else if(!id&&extra&&(mode==='assistants'||Object.hasOwn(centers,mode)))renderManagement(extra)
   theme(preference('theme')??'system')
 }
 document.addEventListener('click',ev=>{
@@ -1282,6 +1316,9 @@ content.addEventListener('change',ev=>{
 })
 document.addEventListener('keydown',ev=>{
   if(ev.defaultPrevented || ev.isComposing || ev.keyCode===229 || modal.open || composing && ev.target===message) return
+  // Esc dismisses the CLI menu and Ctrl+K edits its prompt. Leave both with
+  // xterm while the user controls the console, including in full screen.
+  if(terminal.writable&&$('xterm').contains(ev.target as Node))return
   if((ev.key==='ContextMenu'||ev.shiftKey&&ev.key==='F10')&&(ev.target as Element).closest('.jobRow')){
     ev.preventDefault()
     return cardMenu(ev.target as Element)

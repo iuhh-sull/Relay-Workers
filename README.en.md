@@ -1,154 +1,124 @@
-# Relay Workers 2.0.4
+# Relay Workers
 
 [中文](README.md) | **English**
 
-Hand off vetted text or isolated file copies to external coding assistants while keeping your original repository under your own control. Workers run inside an isolated workspace to read files, edit code, run tests, or perform public searches—and every launch, permission escalation, and export requires your explicit confirmation.
+A local copy-isolation workbench and MCP server for Windows + WSL2.
 
-**Decide what is safe to leave your machine first.** Once a task starts, approved inputs are sent to the selected model endpoint, which may retain prompts, file contents, command outputs, and conversation traces. Even when the sandbox container has no network access, model API requests still go out, so never include private keys, session tokens, or unvetted directories.
+When mixing open-source models, local gateways, or third-party OpenAI-compatible APIs with a coding workflow, telling an agent "only touch these two files" rarely holds for long. Relay Workers takes a simpler approach: **your real repo stays on Windows, and the agent only sees a filtered copy inside an offline WSL2 container**. When it finishes, you inspect `changes.patch` and the execution log before deciding whether to apply anything.
 
-## What It Does Not Do
+![Relay Workers Workbench](docs/images/workbench-main-en.png)
 
-Version 2.0.4 enforces a few hard boundaries up front:
+## Why
 
-- **No automatic merges.** Downloaded copies and `changes.patch` stay in the review area. Relay never writes back to your original repository or executes returned test scripts on your host.
-- **No billing or balance management.** Relay cannot read your real upstream account balance, nor can it guarantee that 503s, dropped streams, or cancelled requests won't be billed by the provider.
-- **No silent escalation or provider switching.** External assistants and MCP clients cannot self-approve permissions, enable web search, or switch providers. Direct multi-provider failover only runs within the fallback list you explicitly approved before launch.
-- **No third-party gateway management.** When connecting to local gateways such as Magpie, LiteLLM, or Ollama, Relay only talks to the explicit loopback address you confirm. It does not spawn gateway processes, edit their configs, or scan local ports.
-- **No bundled offline demo.** The release package removes earlier demo entry points and ships only the three formal interfaces: the Workbench, Host MCP, and Restricted Client.
+- **Physical context scoping**: Hand over only the folders and files needed for the task. Smaller and open-source models stay on track much better when the rest of the monorepo is not there to distract them.
+- **Zero writes to your real repo**: Workers read, edit, and run tests inside an isolated copy. Nothing gets merged back automatically.
+- **Reusable project presets**: Pick a folder, assistant, provider, and permission level once via **Import workspace**, then reuse it to auto-start, ask before commands, or review every run.
+- **Host-to-worker delegation**: Hook it into Codex CLI, Antigravity, or another MCP host so your main agent handles architecture and review while cheaper or local models run tests, refactors, docs, or second-opinion reviews in parallel.
 
-## Key Features
+## What It Includes
 
-### 4+1 Workbench & Offline Rendering
+- **Local Workbench (EN / ZH)**: Workbench, Task Board, Schedule Queue, and Assistants views with offline Markdown/code rendering, session archiving, and trash management.
+- **Local copy filtering & redaction**: Applies nested `.gitignore`, `.relayignore`, and `.relayprivacy` rules before launch and shows exact file counts, bytes, and SHA-256. Project copies support **Standard**, **Large project** (up to 10,000 files, 8 GiB per file, 16 GiB total), and **Custom** limits.
+- **Kernel-level WSL2 isolation**: Runs the pinned Linux CLI inside WSL2 Ubuntu `amd64` with `systemd-run --user`, `bwrap`, Landlock, and `seccomp`. `/mnt/c`, `/run/WSL`, `/run/docker.sock`, and host credentials are not mounted. With per-command approval enabled, commands run as `argv` arrays (no `/bin/bash`), checked against `.rules` before prompting you to allow.
+- **Live WebSocket terminal & capacity release**: Adapts to the UI theme, supports `/`, `/skills`, `$`, `/model`, and mid-run budget/idle adjustments. Answered sessions release provider concurrency slots immediately; idle terminals sleep after 10 minutes by default.
+- **Direct providers & local gateways**: Works with direct OpenAI Responses endpoints (keys stored in Windows DPAPI, optional multi-site failover) and local loopback gateways (Ollama, LiteLLM, Bifrost, Magpie). Registered local Magpie instances can start automatically with Relay.
+- **Host MCP & restricted clients**: Exposes 9 compact MCP tools by default via `relay-workers-v2` (set `RELAY_MCP_PROFILE=full` for all 35), plus `relay-restricted` for binding third-party clients to a single task or fixed copy.
+- **Portable skills & encrypted memory**: Edit and export selected assistant instructions and `SKILL.md` files as plain JSON (without credentials). Local memories are stored in SQLite with AES-256-GCM encryption.
 
-The left navigation provides four views: **Workbench**, **Task Board**, **Schedule Queue**, and **Assistants**. Inside a session, four workspace tabs (**Chat**, **Changes & Tests**, **Terminal**, and **Run & Recovery**) pair with the right-hand **Task Settings** drawer and **Status** panel. The Workbench supports one-click Chinese/English UI switching and full lifecycle management for finished sessions (archive, unarchive, move to trash, restore, and permanent deletion). Markdown, tables, code blocks, and links render completely offline with no external image loads. The terminal streams over same-origin WebSocket, switches to read-only on disconnect, and never replays unconfirmed keystrokes.
+<details>
+<summary>More screenshots (copy filter, local gateway setup, task board)</summary>
 
-### WSL2 Isolated Sandbox & Per-Command Approval
+![New Task copy filter and scope review](docs/images/new-task-scope-en.png)
 
-Interactive tasks run the pinned official Linux CLI `0.177.4` inside WSL2 Ubuntu `amd64`, isolated with `systemd-run --user`, `bwrap`, Landlock ABI 3+, and `libseccomp2`. Inside the container, `/mnt/c`, `/run/WSL`, `/run/docker.sock`, and host credentials are not visible. Three resource tiers (2 / 4 / 8 GiB) are supported, along with optional private loopback testing inside the sandbox (requires Landlock ABI 4+). When per-command approval is enabled, `run` accepts an `argv` array instead of invoking `/bin/bash`, validates `.rules` locally via `codex execpolicy check`, and sends unmatched commands over a `UNIX SEQPACKET` channel for your click-to-allow decision.
+![Local loopback gateway (Magpie) registration](docs/images/local-gateway-setup-en.png)
 
-### Host MCP & Restricted Clients
+![Task Board view](docs/images/board-en.png)
 
-The host MCP server `relay-workers-v2` exposes 9 compact tools by default (`worker_discover`, `worker_spawn`, `worker_wait`, `worker_inspect`, `worker_message`, `worker_control`, `worker_panel`, `worker_admin`, `worker_memory`). Setting `RELAY_MCP_PROFILE=full` and restarting switches back to all 35 standalone tools. Third-party clients can attach via `relay-restricted` to a single existing job or bind to a fixed copy and single provider/model using `--bundle` and `--copy read|write|exec`, without changing materials, enabling search, or switching providers.
+</details>
 
-### Local Loopback Gateways & Direct Failover
+## Requirements
 
-Supports local OpenAI Responses streaming gateways already running on your machine—including Magpie (default `http://127.0.0.1:3425/v1`), LiteLLM, Bifrost, and Ollama—with a clear distinction between flexible routing and strict single-destination reminders, using either a placeholder Bearer token or Windows DPAPI credentials. Marking a site as an upstream aggregator defaults to at most 1 extra retry and isolates 429, 503, and stream-drop cooldowns per model. For direct providers, you can opt into automatic failover across 1–7 backup direct sites (aggregators and strict-destination sites are excluded).
+Runtime dependencies and frontend assets are pre-bundled. No `npm install` needed.
 
-### Encrypted Memory, Project Instructions & Data Relocation
-
-Task, assistant, and project memories are stored in SQLite with AES-256-GCM encryption and a host HMAC rather than plaintext. Project instruction extensions (each `.md` ≤ 32 KiB; up to 16 per task, ≤ 64 KiB total) are registered, enabled, approved by you, and assembled with HMAC-SHA-256 receipts. Task databases, copies, and monitoring records can be relocated to a new empty directory via **Settings → Storage & WSL**.
-
-![Workbench main view (English UI) with isolated Python security review](docs/images/workbench-main-en.png)
-
-![New Task copy filter, PII redaction, and scope review (English UI)](docs/images/new-task-scope-en.png)
-
-![Local loopback gateway (Magpie) registration form (English UI)](docs/images/local-gateway-setup-en.png)
-
-![Task Board view (English UI)](docs/images/board-en.png)
-
-## Prerequisites
-
-Frontend assets and runtime dependencies are bundled in the release archive—no `npm install` is needed.
-
-| Mode | Windows Host Requirements | Additional Requirements |
-|---|---|---|
-| Inspect Workbench & draft tasks | Windows, PowerShell 7 (`pwsh.exe`), Node.js ≥ 24 | No plugin, WSL, or model account needed; sends no inference requests |
-| Connect to a local loopback gateway | Same as above | A running local gateway supporting OpenAI Responses streaming (`POST /v1/responses`) |
-| Run interactive tasks in WSL2 sandbox | Same as above | WSL2 Ubuntu `amd64` (regular Linux user, `systemd` user services, `bwrap`, `systemd-run`, `apt-get`, `dpkg-deb`, `flock`, `libseccomp2`, Python ≥ 3.11, kernel Landlock ABI 3+, ABI 4+ for loopback tests) plus Windows DPAPI key or local gateway |
-| Host MCP orchestration (optional) | All of the above | Codex CLI (`codex.exe` or `codex.cmd`) with local plugin & MCP support, or any MCP host (e.g. Antigravity) |
+- **UI & task drafting**: Windows, PowerShell 7 (`pwsh.exe`), Node.js ≥ 24
+- **Isolated sandbox execution**: WSL2 Ubuntu `amd64` (`systemd`, `bwrap`, `libseccomp2`, Python ≥ 3.11, kernel with Landlock ABI 3+)
+- **Host MCP orchestration (optional)**: Codex CLI or any MCP-compatible client (e.g. Antigravity)
 
 ## Quick Start
 
-### 1. Extract and Verify the Release Archive
+### 1. Download and open the Workbench
 
-Extract [Relay-Workers-2.0.4.zip](https://github.com/iuhh-sull/Relay-Workers/releases/download/v2.0.4/Relay-Workers-2.0.4.zip) into a new empty directory, preserving hidden directories such as `.agents` (do not overwrite an older `1.1.0` folder). From the extracted root, open PowerShell 7 to verify [SHA256SUMS](https://github.com/iuhh-sull/Relay-Workers/releases/download/v2.0.4/SHA256SUMS) and script syntax (you can also verify the zip SHA-256 against [RELEASE-NOTES.md](RELEASE-NOTES.md)):
+Grab `Relay-Workers-2.1.0.zip` from [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.1.0), extract it to a new empty folder (keep hidden directories like `.agents`), and double-click `打开子代理工作台.cmd`.
+
+<details>
+<summary>Optional: verify SHA256SUMS, unblock scripts, or launch from the extracted folder</summary>
 
 ```powershell
+# Verify checksums
 Get-Content -LiteralPath .\SHA256SUMS | ForEach-Object {
     $hash, $file = $_ -split '  ', 2
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ne $hash) { throw "Checksum mismatch: $file" }
 }
-node.exe --check .\plugins\relay-workers\server.mjs
-node.exe --check .\plugins\relay-workers\client.mjs
-```
-
-### 2. Launch the Workbench
-
-Double-click [打开子代理工作台.cmd](release/windows/打开子代理工作台.cmd) to launch the Workbench (`2.0.4` includes `-ExecutionPolicy Bypass` so browser-downloaded archives no longer hit PowerShell unsigned-script errors; if Windows SmartScreen appears on first run, click **More info → Run anyway**).
-
-If you prefer running [Open-Workbench.ps1](release/windows/Open-Workbench.ps1) or `manage.ps1` directly in PowerShell 7, unblock the extracted folder once after verifying `SHA256SUMS`:
-
-```powershell
+# Unblock downloaded scripts if running .ps1 manually
 Get-ChildItem -Recurse -File | Unblock-File
-```
-
-You do not need to install the host plugin just to browse the UI, create assistants, register providers, or draft tasks. Never share your local Workbench URL.
-
-If an earlier 2.0 plugin cache is already installed on this machine, the launcher opens the cached runtime by default. To launch directly from the freshly extracted folder, save tasks and stop the background daemon in the old Workbench first, then run:
-
-```powershell
+# Launch from this folder instead of an already-installed plugin cache
 .\Open-Workbench.ps1 -Local
 ```
 
-If you previously installed an early demo or preview build, remove it first following [MIGRATION.md](release/MIGRATION.md).
+</details>
 
-### 3. Register a Provider or Local Loopback Gateway
+### 2. Add a provider or local gateway
 
-The release package ships with no built-in providers; existing local configurations continue to work. Open **Settings → Providers & Limits → Register Site**:
+Open **Settings → Providers & Limits → Register Site**:
 
-- **Public HTTPS provider**: Enter a site ID, an OpenAI Responses-compatible base URL, and a default model. Expand **Set Credential on This Machine**, copy the generated absolute-path command into PowerShell 7 (`manage.ps1` for extracted folders or `vault.ps1` for cached plugins), and enter the key only in the secure prompt.
-- **Local loopback gateway (e.g. Magpie)**: Switch **Endpoint Type** to **Local Loopback Gateway**, click **Fill Magpie Default Address** (`http://127.0.0.1:3425/v1`) or enter your listening address. Use **Placeholder Bearer** if no Gateway Key is enabled, or switch to **Windows DPAPI Key** and store it via `SetKey`. Confirm the loopback checkbox, save, and click **Test Model Catalog**. See [LOCAL-GATEWAY.md](release/LOCAL-GATEWAY.md) for details.
+- **Direct HTTPS provider**: Enter the base URL and default model, then run the generated `SetKey` command in PowerShell 7 so your key is entered in a local secure prompt and encrypted via Windows DPAPI.
+- **Local loopback gateway (Magpie / Ollama / LiteLLM)**: Switch to **Local Loopback Gateway**, enter `http://127.0.0.1:<port>/v1` (one-click preset available for Magpie), choose **Placeholder Bearer** if no key is required, and save. See [LOCAL-GATEWAY.md](release/LOCAL-GATEWAY.md).
 
-### 4. Set Up the WSL2 Sandbox & Optional Host MCP
+### 3. Set up the WSL2 sandbox & optional Host MCP
 
-Interactive tasks require the isolated WSL2 image. If your default WSL distribution is not the target Ubuntu `amd64` instance, set `$env:RELAY_WSL_DISTRO` in the same PowerShell 7 session first:
+Skip this if you only want text-only runs. For file edits and command execution, run in PowerShell 7 from the extracted root:
 
 ```powershell
-# Optional: specify a non-default Ubuntu amd64 distro
+# Optional: target a specific Ubuntu amd64 distro
 # $env:RELAY_WSL_DISTRO = 'Ubuntu-24.04'
 .\manage.ps1 -Action SetupSandbox -Groups base
 .\manage.ps1 -Action Configure
-.\Open-Workbench.ps1
 ```
 
-Using `-Groups base` speeds up initial setup (default is `extended`); additional packages can be added later via `worker_components`. To dispatch tasks from a local Codex CLI host over MCP, run the following in a standard (non-admin) PowerShell 7 terminal and restart Codex:
+To dispatch workers from Codex CLI over MCP:
 
 ```powershell
 .\manage.ps1 -Action Install
 .\manage.ps1 -Action Check
 ```
 
-### 5. Draft and Launch Your First Task
+Restart your client to pick up `relay-workers-v2`. For upgrades from earlier versions, see [MIGRATION.md](release/MIGRATION.md).
 
-Create an assistant under **Assistants** with a default model and reasoning effort, then click **New Task**. For read-only, read-write, or exec copy modes, choose or drag in a folder. The Workbench reads nested `.gitignore`, `.relayignore`, and `.relayprivacy` rules locally in the browser and only submits retained files (up to 500 files, ≤ 32 MiB per file, ≤ 64 MiB total).
+### 4. Run a task
 
-Click **Create & Review** (or check **Review & Start Here** for non-queued tasks), inspect file sizes, SHA-256 digests, and the outbound preview under **Scope**, then confirm launch. After completion, review tool receipts, exit codes, and `changes.patch` under **Run & Recovery** and **Changes & Tests** before accepting or following up.
+Click **Import workspace** on Home to pick a folder, assistant, provider, and permission preset, or click **New Task** to drag in a folder for a one-off copy. When the run finishes, inspect `changes.patch` and command receipts under **Changes & Tests**.
 
-## Data & Credential Paths
+## Limits to Keep in Mind
 
-| Data | Default Path | Notes |
+- **An offline sandbox does not stop API logging**: Whatever copy you approve is still sent to the model endpoint you chose, and that provider may log prompts and files. Keep keys, tokens, and unvetted secrets out of task copies.
+- **No auto-merges or billing guarantees**: Patches stay in the review area. Relay cannot read your upstream account balance or prevent providers from billing failed/cancelled streams.
+- **Windows + WSL2 only**: Native macOS and Linux host backends are not supported yet.
+
+## Local Data Paths
+
+| Data | Default Location | Notes |
 |---|---|---|
-| Task database, copies, encrypted memory & monitoring | `%LOCALAPPDATA%\CodexWorkersV2` | Relocatable to an empty folder via **Settings → Storage & WSL**; host settings and client grants stay here |
-| Windows DPAPI credential vault | `%LOCALAPPDATA%\CodexWorkerVaultV2` | Encrypted per-user via Windows DPAPI (`.dpapi` and `.bak`); does not move with task data |
-| Legacy 1.1.0 data | `%LOCALAPPDATA%\CodexWorkers` | Kept completely separate from 2.0.4 |
+| Task DB, copies & encrypted memory | `D:\CodexWorkersV2` on new installs (fallback: `%LOCALAPPDATA%\CodexWorkersV2`) | Existing stores stay put; relocate via **Settings → Storage & WSL** |
+| Credential vault | `%LOCALAPPDATA%\CodexWorkerVaultV2` | Per-user Windows DPAPI; does not move with task data |
+| Legacy 1.1.0 data | `%LOCALAPPDATA%\CodexWorkers` | Kept separate from 2.x |
 
 ## Documentation (Chinese)
 
-- Guides & Release Notes: [User Manual](release/docs/使用手册.md) · [Feature Overview](release/docs/功能说明.md) · [Release Notes](RELEASE-NOTES.md)
-- Sandbox, Scheduling & Troubleshooting: [Sandbox & Materials](release/SANDBOX.md) · [Scheduling & Usage](release/SCHEDULING.md) · [Troubleshooting](release/TROUBLESHOOTING.md)
-- Local Gateway: [Local Loopback Gateway & Magpie](release/LOCAL-GATEWAY.md) · [Magpie Turn Guard & License](release/MAGPIE.md)
-- Memory, Extensions & Compatibility: [Local Memory](release/MEMORY.md) · [Extensions & Rules](release/EXTENSIONS.md) · [Config Compatibility (106 items)](src/config/COMPATIBILITY.md)
-- Clients & Operations: [Restricted Client Guide](release/clients/README.md) · [Architecture](release/ARCHITECTURE.md) · [Module Maintenance](release/MAINTENANCE.md) · [Upgrade & Rollback](release/MIGRATION.md) · [Third-Party Notices](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.0.4)
-
-## Verified Scope & Current Limits
-
-- Release 2.0.4 passed 3 release-package checks and 20 baseline tests in isolation (1 test skipped pending a Windows + WSL host); offline Workbench returned HTTP 200.
-- Real-machine verification completed on Windows + WSL2 Ubuntu (Landlock ABI 7) with Node.js 24, Antigravity `relay-workers-v2` MCP, and a live local Magpie loopback gateway (`http://127.0.0.1:3425/v1`) end-to-end session.
-- Historical 2.0.0 suite results: `469/472` offline/Linux regression tests passed, `22/22` Workbench + official Linux CLI `0.177.4` integration tests passed, `6/6` offline install/rollback tests passed.
-- Native Linux and macOS host backends are not included in this release.
+- [User Manual](release/docs/使用手册.md) · [Feature Overview](release/docs/功能说明.md) · [Release Notes](RELEASE-NOTES.md)
+- [Sandbox & Isolation](release/SANDBOX.md) · [Local Gateways & Magpie](release/LOCAL-GATEWAY.md) · [Scheduling & Concurrency](release/SCHEDULING.md)
+- [Local Memory](release/MEMORY.md) · [Extensions & Rules](release/EXTENSIONS.md) · [Troubleshooting](release/TROUBLESHOOTING.md)
+- [Restricted Client](release/clients/README.md) · [Architecture](release/ARCHITECTURE.md) · [Module Maintenance](release/MAINTENANCE.md) · [Upgrade & Rollback](release/MIGRATION.md)
 
 ---
-
-## Community
 
 This project recognizes and supports the [LINUX DO Community](https://linux.do). Discussions and feedback are welcome.

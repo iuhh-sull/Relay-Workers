@@ -1,3 +1,4 @@
+import {equalContent} from './permissions/file-content.js';
 import {config,fail,save,reason,type Files} from './policy.js';
 import {access,cancelled,read,type RecordJob} from './state.js';
 import {metric} from './gateway.js';
@@ -31,7 +32,7 @@ function checkTransfer(r:RecordJob,files:Files){
     source.context?.deadline&&(source.context.deadline!==r.context?.deadline||source.context.deadline<=Date.now()))
   fail('原任务已变化或接力已撤销，请重新核对');
  const selected=transferFiles(source,[...files.keys()]);
- if([...files].some(([file,b])=>!selected.files.get(file)?.equals(b)))fail('接力文件已变化，请重新预览');
+ if([...files].some(([file,b])=>!equalContent(selected.files.get(file),b)))fail('接力文件已变化，请重新预览');
  return selected.preview;
 }
 

@@ -1,10 +1,13 @@
+import {projectRequest,projectIntent,stageProposal} from './application/project-intent.js';
 import {migrationActive} from './application/storage.js';
+import {followMagpie} from './application/magpie-start.js';
 import {dataRoot,refreshLocation} from './config/paths.js';
 import {effectiveContinuity} from './config/runtime.js';
 import {startMonitoring} from './diagnostics/monitor.js';
 import {destination,siteFlags,sitePolicy} from './config/site-access.js';
 import {displayedUsage} from './transport/accounting.js';
 import {syncRegisteredSites} from './config/registered.js';
+import fs from 'node:fs';
 import path from 'node:path';
 import {rehearsal} from './core/variant.js';
 import {randomUUID} from 'node:crypto';
@@ -28,12 +31,14 @@ import {legacyCall,legacyWrites,optionalVersion,recordedCall} from './interfaces
 import {action,actions,normalizeAction} from './interfaces/actions.js';
 import {events,waitAny,waitFor} from './interfaces/wait.js';
 import {requestStop} from './orchestration/control.js';
-import {withAdmission,dispatch} from './orchestration/scheduler.js';
+import {withAdmission,dispatch,providerOccupancy} from './orchestration/scheduler.js';
 import {providerBudget} from './orchestration/resources.js';
+import {registeredBundles,allWorkspaces,publicWorkspace} from './permissions/workspaces.js';
+import {requestAutoStart,pendingAutoStart} from './permissions/auto-start.js';
 import {followupCopy} from './artifacts/review.js';
 export {runtimeHostV1} from './runtime/host.js';
 
-const server=new Server({name:'relay-workers',version:'2.0.4'},{capabilities:{tools:{}}});
+const server=new Server({name:'relay-workers',version:'2.1.0'},{capabilities:{tools:{}}});
 const full=process.env.RELAY_MCP_PROFILE==='full';
 const jobId=z.string().regex(UUID);
 function plan(j:Job):{j:Job,id:string,files:ReturnType<typeof inputs>}{
@@ -48,12 +53,25 @@ function demand({j,id,files}:ReturnType<typeof plan>){
 function registerJob({j,id,files}:ReturnType<typeof plan>){
  return config.providers[id].backend==='codex'?create(randomUUID(),j,id,files):startAuto(j,id,files)
 }
-async function present(r:ReturnType<typeof registerJob>,show:boolean){
+async function present(r:ReturnType<typeof registerJob>,show:boolean,files:ReturnType<typeof inputs>){
  const window_requested=r.backend==='codex'&&show&&openTerminal(r.id);
- return {...status(r),window_requested,panel:r.backend==='codex'&&!window_requested?await panel(r.id):undefined}
+ const auto_start_requested=r.backend==='codex'&&!show&&requestAutoStart(r,files);
+ const snapshot=status(r);
+ return {...snapshot,...confirmationGuide(snapshot,auto_start_requested),window_requested,auto_start_requested,
+  panel:r.backend==='codex'&&!window_requested?await panel(r.id):undefined}
+}
+function confirmationGuide(r:{status:string},autoStartRequested=false){
+ if(r.status==='awaiting_confirmation'&&autoStartRequested)return {
+  confirmation_hint:'已按这位助手的本地预设请求自动开始。请在工作台查看状态。若设备环境未就绪，任务会保留为待确认。',
+  workbench_shortcuts:['新建任务 → 副本内执行','设置 → 保存位置与 WSL','设置 → 站点与限额']
+ };
+ return r.status==='awaiting_confirmation'?{
+  confirmation_hint:'请在本机工作台打开此任务，先核对内容；需要文件材料时可在任务核对页选择或绑定本地授权目录，再由你确认。',
+  workbench_shortcuts:['新建任务 → 副本内执行','设置 → 保存位置与 WSL','设置 → 站点与限额']
+ }:{}
 }
 function submit(p:ReturnType<typeof plan>,show:boolean){
- return present(withAdmission([demand(p)],()=>registerJob(p)),show)
+ return present(withAdmission([demand(p)],()=>registerJob(p)),show,p.files)
 }
 const handlers=new Map<string,Definition>();
 function register(name:string,description:string,shape:any,fn:(v:any,signal:AbortSignal)=>any){
@@ -81,15 +99,16 @@ for(const [name,{description,schema}] of Object.entries(actions)){
 }
 register('worker_components','主代理按明确需求登记、安装、检查或回滚签名 Ubuntu 组件。禁止从不可信内容直接安装。',componentArgs,async v=>({...await component(v),build:buildInfo()}));
 register('worker_panel','获取本机工作台地址。仅用户本人可以确认和接管。',{job_id:jobId.optional()},async v=>({url:await panel(v.job_id)}));
-register('worker_list','本地列出站点、角色、任务和可选工具，不读取密钥。',{},()=>{
- const entries=listRecords(25).map(status);
+register('worker_list','本地列出站点、角色、任务、已登记 bundle 名称和可选工具，不读取密钥。',{},()=>{
+ const entries=listRecords(25).map(status),occupied=providerOccupancy();
  const providers=Object.entries(config.providers).map(([id,p])=>{
-  const provider_budget=providerBudget(id,capacity(id));
+  const provider_budget=providerBudget(id,capacity(id),undefined,occupied.get(id));
   const access=sitePolicy(id);
   return {id,...siteFlags(p),destination:destination(p),effective_continuity:effectiveContinuity(id,p.relay_default,access?.continuity,undefined,p.upstream_gateway),paused:access?.paused,allowed_models:access?.models,concurrency:provider_budget.ceiling,provider_budget,rolling:displayedUsage(id),
    mode:p.backend==='codex'?'interactive':'automatic',default_model:p.model,metrics:metric(id)}
  });
- return {providers,profile_issue:profileIssue,roles:Object.keys(config.roles),tools:toolNames,inbox:path.join(dataRoot,'inbox'),jobs:entries}
+ return {providers,profile_issue:profileIssue,roles:Object.keys(config.roles),tools:toolNames,
+  bundles:registeredBundles(),workspaces:allWorkspaces().map(publicWorkspace),inbox:path.join(dataRoot,'inbox'),jobs:entries}
 });
 register('worker_health','仅查询显式指定站点的模型目录，未指定时不联网。可检查本机断网容器。',{provider:z.string().optional(),check_sandbox:z.boolean().default(true)},async (v,signal)=>{
  const ids:string[]=v.provider===undefined?[]:[v.provider];
@@ -99,7 +118,14 @@ register('worker_health','仅查询显式指定站点的模型目录，未指定
  const [providers,sandbox]=await Promise.all([Promise.all(ids.map(id=>health(id,bounded))),v.check_sandbox?inspectBox():null]);
  return {providers,sandbox,copt:'未配置专用许可，使用隔离环境的 SciPy/HiGHS'}
 });
-register('worker_spawn','准备已授权任务。交互站点等待本人确认，仅已批准的 SDK 站点自动执行。',{...jobInput.shape,expected_destination:z.string().regex(/^[a-f0-9]{64}$/).optional(),open_window:z.boolean().default(false)},v=>{
+register('worker_project','工作区一键派单。已有项目传 bundle 与 task，首次导入传 folder、provider 与 task，工作台确认后才读取目录。',projectRequest,v=>{
+ const {job,proposal}=projectIntent(v);
+ if(!proposal)return submit(plan(job),false);
+ const entry=stageProposal(job,proposal);
+ return present(entry,false,new Map()).then(info=>({...info,project_proposed:true,
+  confirmation_hint:'已预填本机目录，打开工作台核对项目，选择「导入并开始」。确认前不会读取目录。'}));
+});
+register('worker_spawn','准备已授权任务。副本名先查 worker_discover(view=list) 的 bundles。按项目策略确认或自动开始。权限组合不合法时返回含 fields 和 allowed 的 issues。',{...jobInput.shape,expected_destination:z.string().regex(/^[a-f0-9]{64}$/).optional(),open_window:z.boolean().default(false)},v=>{
  const {open_window,expected_destination,...fields}=v;
  const p=plan(jobInput.parse(fields));
  if(expected_destination&&destination(config.providers[p.id])!==expected_destination)fail('站点绑定已变化，请重新授权');
@@ -108,9 +134,11 @@ register('worker_spawn','准备已授权任务。交互站点等待本人确认�
 register('worker_batch','独立或并行委派。按各站配置独立计入主端和外部占用。以 worker_list 的 provider_budget 和当前占用为准。先验证全部材料，每个交互任务单独确认。',{jobs:z.array(jobInput).min(1).max(10),open_window:z.boolean().default(false)},v=>{
  const tasks:ReturnType<typeof plan>[]=v.jobs.map(plan);
  const jobs=withAdmission(tasks.map(demand),()=>tasks.map(registerJob));
- return Promise.all(jobs.map(r=>present(r,v.open_window)))
+ return Promise.all(jobs.map((r,i)=>present(r,v.open_window,tasks[i].files)))
 });
-register('worker_status','查看任务状态和用量，不回传完整上下文。',{job_id:jobId},v=>status(read(v.job_id)));
+register('worker_status','查看任务状态和用量，不回传完整上下文。',{job_id:jobId},v=>{
+ const snapshot=status(read(v.job_id));return {...snapshot,...confirmationGuide(snapshot,pendingAutoStart(v.job_id))}
+});
 register('worker_wait','等待新答复或终止。指定 after_event 可等待任意新事件。单次等待结束不会中止任务。',{job_id:jobId,seconds:z.number().int().min(1).max(85).default(55),after_event:z.number().int().nonnegative().optional()},(v,signal)=>waitFor(v.job_id,v.seconds,v.after_event,signal));
 register('worker_wait_any','等待任一子任务给出答复或失败，返回首先到达的事件，不取消其他任务。',{job_ids:z.array(jobId).min(1).max(10),seconds:z.number().int().min(1).max(85).default(55)},(v,signal)=>waitAny(v.job_ids,v.seconds,signal));
 register('worker_events','按编号增量读取进度、退出码、异常及最新答复。',{job_id:jobId,after_event:z.number().int().nonnegative().default(0)},v=>events(v.job_id,v.after_event));
@@ -127,7 +155,8 @@ register('worker_message','待确认时追加要求，运行中进入持久 FIFO
  if(r.status==='awaiting_confirmation'){
   r.job=jobInput.parse({...r.job,task:r.job.task+'\n补充要求：'+v.message});validate(r.job);r.revision++;
   persist(r,v.expected_version);
-  return {...status(r),window_requested:v.open_window&&openTerminal(r.id),panel:!v.open_window?await panel(r.id):undefined}
+  const snapshot=status(r);
+  return {...snapshot,...confirmationGuide(snapshot),window_requested:v.open_window&&openTerminal(r.id),panel:!v.open_window?await panel(r.id):undefined}
  }
  if(['queued','running','answered','interrupted','paused','sleeping'].includes(r.status)){
   const message_id=enqueue(r.id,v.message,v.operation_id,v.expected_version);
@@ -179,6 +208,7 @@ server.setRequestHandler(CallToolRequestSchema,async({params},extra)=>{
  }
 });
 function startScheduler(){
+ followMagpie();
  let warned=false;
  const timer=setInterval(()=>{
   try{if(migrationActive())return;refreshLocation();syncRegisteredSites();dispatch();warned=false}

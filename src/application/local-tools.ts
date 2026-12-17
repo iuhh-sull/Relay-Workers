@@ -1,3 +1,4 @@
+import {smallContent} from '../permissions/file-content.js';
 import {z} from 'zod';
 import {isDeepStrictEqual} from 'node:util';
 import {answerKey} from '../artifacts/outcome.js';
@@ -95,7 +96,7 @@ export async function localTools(value:unknown){
    const {data}=openExport(r,{reply:q.reply}).read(q.file,q.sha256);
    guard.assertActive();
    const before=q.id==='relay.line-diff'?snapshot(r).get(q.file):undefined;
-   return {data,before,json:/\.json$/i.test(q.file)};
+   return {data,before:before?smallContent(before):undefined,json:/\.json$/i.test(q.file)};
   });
  }catch{result={ok:false,started:false,reason:'授权或工作副本已变化，请重新核对'}}
  return mutate(id,s=>once<Response>(s,scope,op,q,()=>{

@@ -2,7 +2,9 @@ import {migrationActive,storageAction} from './application/storage.js';
 import {refreshLocation} from './config/paths.js';
 import {requirePrerequisites} from './orchestration/dependencies.js';
 import {requireActive} from './permissions/active.js';
+import {takeAutoStarts} from './permissions/auto-start.js';
 import {readUpload} from './application/upload.js';
+import {bindDraftBundle} from './application/draft-bundle.js';
 import {submitDesk} from './application/submissions.js';
 import {syncRegisteredSites} from './config/registered.js';
 import {requestStop} from './orchestration/control.js';
@@ -30,7 +32,7 @@ import {exportedArchive,exportedArtifact,exportedPatch} from './artifacts/review
 const address=path.join(state,'desk.json');
 const sessions=new Map<string,DeskSession>();
 const delay=(ms:number)=>new Promise(r=>setTimeout(r,ms));
-const protocol=28;
+const protocol=31;
 const archive=(pid:number)=>path.join(state,'desk-'+pid+'.json');
 function discover(file=address){
  try{
@@ -120,7 +122,7 @@ export async function serveDesk(){
     return;
    }
    if(req.method!=='POST'||req.headers.origin!==origin||!req.headers.cookie?.split('; ').includes('rw='+cookie))return reply({},403);
-   const binary=endpoint==='new'&&req.headers['content-type']==='application/octet-stream';
+   const binary=(endpoint==='new'||endpoint==='bind')&&req.headers['content-type']==='application/octet-stream';
    if(!binary&&req.headers['content-type']!=='application/json')return reply({},403);
    const upload=binary?await readUpload(req):undefined;
    let q;
@@ -135,7 +137,7 @@ export async function serveDesk(){
    if(endpoint==='storage')return reply(await storageAction(q,!!sessions.size));
    refreshLocation();
    const id=q.id;
-   if(['list','action','new','confirm','detail','rebuild'].includes(endpoint))syncRegisteredSites();
+   if(['list','action','new','bind','confirm','detail','rebuild'].includes(endpoint))syncRegisteredSites();
    if(endpoint==='list')return reply(listJobs(q.offset,q.limit,q.bucket,q.history_after));
    if(endpoint==='action'&&q.action==='local_history'&&['delete','purge'].includes(q.op)&&sessions.has(q.job_id))
     fail('终端仍在运行或正在收尾，请先保存并结束');
@@ -145,6 +147,10 @@ export async function serveDesk(){
     res.once('finish',()=>{server.close();server.closeAllConnections()});return reply({ok:true})
    }
    if(endpoint==='new')return reply(submitDesk(q,upload?.content));
+   if(endpoint==='bind'){
+    if(sessions.has(q.job_id))fail('任务正在启动，请刷新后核对');
+    return reply(bindDraftBundle(q,upload?.content));
+   }
    if(endpoint==='rebuild'){
     const {receipt,launch}=approveRebuild(q);
     if(launch){
@@ -180,15 +186,7 @@ export async function serveDesk(){
     return reply({ok:true,effort:r.job.effort,revision:r.revision});
    }
    if(endpoint==='confirm'){
-    if(s||r.status!=='awaiting_confirmation'||(q.expected_version!==undefined&&q.expected_version!==r.event)||!q.revision||q.revision!==r.revision||cancelled(id))fail('请重新核对任务');
-    requireActive(r);
-    requirePrerequisites(r);
-    const view=new DeskSession(id,r.revision);
-    sessions.set(id,view);
-    void attend(id,view).catch(e=>{
-     const a=read(id);
-     if(a.status==='awaiting_confirmation'&&a.revision===view.revision){a.error=reason(e);persist(a,a.event)}
-    }).finally(()=>{sessions.delete(id);closeView(view);view.finish('uncertain')}).catch(()=>process.emitWarning('终端状态需要核对'));
+    startDesk(id,q.revision,q.expected_version);
     return reply({ok:true})
    }
    if(endpoint==='control'){
@@ -250,5 +248,35 @@ export async function serveDesk(){
   fs.writeFileSync(tmp,JSON.stringify({instance,pid:process.pid,port:a.port,protocol,entry:path.join(root,serverFile)}));
   fs.renameSync(tmp,address);fs.unlinkSync(lock);
  });
+ function startDesk(id:string,revision:number,expected?:number){
+  const r=read(id);
+  if(sessions.has(id)||r.status!=='awaiting_confirmation'||(expected!==undefined&&expected!==r.event)||
+     !revision||revision!==r.revision||cancelled(id))fail('请重新核对任务');
+  requireActive(r);
+  requirePrerequisites(r);
+  const view=new DeskSession(id,r.revision);
+  sessions.set(id,view);
+  void attend(id,view).catch(e=>{
+   const a=read(id);
+   if(a.status==='awaiting_confirmation'&&a.revision===view.revision){a.error=reason(e);persist(a,a.event)}
+  }).finally(()=>{sessions.delete(id);closeView(view);view.finish('uncertain')}).catch(()=>process.emitWarning('终端状态需要核对'));
+ }
+ const automatic=setInterval(()=>{
+  if(migrationActive()||!server.listening||current()?.instance!==instance)return;
+  try{
+   refreshLocation();
+   for(const job of takeAutoStarts()){
+    try{syncRegisteredSites();startDesk(job.id,job.revision,job.event)}
+    catch(e){
+     const latest=read(job.id);
+     if(latest.status==='awaiting_confirmation'&&latest.event===job.event){
+      latest.error=reason(e);persist(latest,job.event)
+     }
+    }
+   }
+  }catch{/* The configured disk may be offline. Keep the panel available for recovery. */}
+ },750);
+ automatic.unref();
+ server.once('close',()=>clearInterval(automatic));
  const idle=setInterval(()=>{if(!sessions.size&&Date.now()-last>3600000)server.close()},60000);idle.unref();
 }

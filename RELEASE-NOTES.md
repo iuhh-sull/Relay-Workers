@@ -1,6 +1,6 @@
-# Relay Workers v2.0.4 发版说明
+# Relay Workers v2.1.0 发版说明
 
-Relay Workers 2.0.4（工作台协议 `27`、受限客户端协议 `1`）是面向 Windows 的外部助手隔离调度插件与本地工作台。原项目留在本地，工作台只把你核对过的文本或隔离副本放进 WSL2 容器，由本人确认启动并验收回传成果。
+Relay Workers 2.1.0（工作台协议 `31`、受限客户端协议 `1`）是面向 Windows + WSL2 的外部 AI 助手隔离工作台与 MCP 调度层。原项目留在本地，只把筛选过的文本或独立副本放进 WSL2 隔离容器里执行，结果停在审查区由你自己决定是否合并。
 
 ## 下载与完整性核对
 
@@ -8,12 +8,12 @@ Relay Workers 2.0.4（工作台协议 `27`、受限客户端协议 `1`）是面�
 
 | 文件名 | 大小 | 包内文件数 | SHA-256 |
 |---|---|---|---|
-| `Relay-Workers-2.0.4.zip` | 2,028,719 B | 51 | `356540815ca9c1e5a709147835e79b16a28fdebf0a57454c64af05d34dac7f73` |
+| `Relay-Workers-2.1.0.zip` | 2,111,068 B | 51 | `39409551d0aab240f07dd22373723f5adc4438f22197124249110e9e8869f157` |
 
 下载后请在 PowerShell 7 中核对压缩包摘要，再完整解压到新的空目录（保留 `.agents` 等隐藏目录），对照包内 `SHA256SUMS` 与脚本语法检查：
 
 ```powershell
-(Get-FileHash -Algorithm SHA256 -LiteralPath .\Relay-Workers-2.0.4.zip).Hash -eq '356540815ca9c1e5a709147835e79b16a28fdebf0a57454c64af05d34dac7f73'
+(Get-FileHash -Algorithm SHA256 -LiteralPath .\Relay-Workers-2.1.0.zip).Hash -eq '39409551d0aab240f07dd22373723f5adc4438f22197124249110e9e8869f157'
 
 # 进入解压后的新目录执行：
 Get-Content -LiteralPath .\SHA256SUMS | ForEach-Object {
@@ -23,6 +23,17 @@ Get-Content -LiteralPath .\SHA256SUMS | ForEach-Object {
 node.exe --check .\plugins\relay-workers\server.mjs
 node.exe --check .\plugins\relay-workers\client.mjs
 ```
+
+## 2.1.0 更新内容
+
+- **项目工作区导入与按项目复用**：首页新增「导入工作区」和「管理工作区」，选定目录、助手、站点、权限预设与核验方式后，后续同一项目可直接复用，支持自动开始、仅命令前确认或每单核对；支持 `worker_spawn(op="project")` 预填目录及待确认草稿直接补绑。
+- **项目副本容量三档**：在「项目设置 → 副本容量」提供标准、大工程（最多 10,000 个文件、单文件 8 GiB、合计 16 GiB）和自定义三档，大工程优先保留代码并跳过超限文件。
+- **已答复会话立即释放并发槽位**：会话答复后立刻让出上游模型并发额度，空闲终端默认 10 分钟休眠，支持运行中动态调整预算和空闲休眠时间。
+- **原生终端增强**：终端配色随亮/暗主题自适应，支持 `/`、`/skills`、`$` 与 `/model` 快捷操作，以及通过「任务设置 → 本次设置」热切授权模型。
+- **本机 Magpie 自动启动**：已登记的本机 Magpie 可随 Relay 自动拉起（不改写外部配置），其他本机网关继续由用户自行启动。
+- **独立助手技能与指令迁移**：在「独立助手 → 技能与 AGENTS.md」支持单独编辑每条说明与 `SKILL.md`，并按勾选项导出明文 JSON 迁移包（不含密钥）。
+- **新装数据目录优化**：新装默认优先使用 `D:\CodexWorkersV2`（不可用时回退 `%LOCALAPPDATA%\CodexWorkersV2`），已有老目录保持原位不动。
+- **模块化中英文界面**：将管理、项目、任务与助手说明等文案拆分为独立 i18n 模块，覆盖全部 2.1.0 新增页面。
 
 ## 2.0.4 更新内容
 

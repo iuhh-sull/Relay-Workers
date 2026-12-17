@@ -1,4 +1,4 @@
-import {t} from './i18n.js'
+import {locale,t} from './i18n.js'
 import {patchIndex} from './patch-index.js'
 import {destinationNotice} from '../../shared/gateway.js'
 import type {Line} from './timeline.js'
@@ -67,7 +67,7 @@ export function jobCard(j:Job,id='') {
     <button class="jobMore icon" type="button" data-do="jobMenu" aria-label="${e(t('会话操作'))} · ${e(j.title||j.id)}" aria-haspopup="menu" aria-controls="jobMenu" aria-expanded="false" title="${e(t('会话操作（也可右键）'))}">⋯</button></div>`
 }
 export const demoSample='统计今日完成数量，设计 3，开发 5，测试 7'
-export function board(jobs:Job[],mode:string,demo=false,bucket='main') {
+export function board(jobs:Job[],mode:string,demo=false,bucket='main',hasWorkspace=false) {
   if(bucket!=='main'){
     const trash=bucket==='trash'
     return `<div class="row"><h1>${trash?'回收站':'已归档'}</h1>${btn('mainRecords','返回未归档')}</div>
@@ -89,6 +89,10 @@ export function board(jobs:Job[],mode:string,demo=false,bucket='main') {
       <div class="demoBars">${[['设计',3],['开发',5],['测试',7]].map(([team,n])=>`<div><span>${team}</span><meter value="${n}" max="7" aria-label="${team}"></meter><strong>${n}</strong></div>`).join('')}</div>
       <div class="row"><small>预计生成文件</small><strong>summary.md</strong></div>
     </div></section>`:''
+  if(hasWorkspace&&mode==='home')return `<section class="workRecent">
+    <div class="row"><h2>最近会话</h2>${btn('board','打开看板')}</div>
+    <p>当前筛选 · 已加载 ${jobs.length} 个会话</p>
+    ${jobs.length?`<div class="recent">${jobs.map(j=>jobCard(j)).join('')}</div>`:blank('没有匹配的会话。可调整筛选或新建任务。')}</section>`
   return `${intro}<div class="row"><h1>${mode==='pending'?'待处理':showSample?'任务概览':'工作台'}</h1>${showSample?'':btn('new','＋ 新建任务','','primary')}</div>
     <p>当前筛选 · 已加载 ${jobs.length} 个会话</p><div class="summary">${groups.map((name,i)=>
       `<div><small>${name}</small><strong>${lists[i].length}</strong></div>`).join('')}</div>
@@ -108,8 +112,10 @@ export function sectionTabs(name:string){
   const group=Object.values(groups).find(items=>items.includes(name))??(settings.includes(name)?settings:undefined)
   return group?'<nav class="sections" aria-label="当前视图分区">'+group.map(k=>btn('tab',tabs[k],k,name===k?'chosen':'')).join('')+'</nav>':''
 }
+const processButton=(d:Detail)=>d.process_settings?
+  btn('processSettings',d.process_settings.pending.length?'本次设置 · 待生效':'本次设置'):''
 export function taskSettings(d:Detail){
-  return (d.tool_status?btn('taskTools','本次工具 · '+d.tool_status.enabled.length+' 开启'):'')+
+  return processButton(d)+(d.tool_status?btn('taskTools','本次工具 · '+d.tool_status.enabled.length+' 开启'):'')+
     settings.map(k=>btn('tab',({logs:'详细事件日志',config:'配置快照',permissions:'权限与范围',memory:'任务记忆',extensions:'扩展管理'} as Record<string,string>)[k],k)).join('')+
     (!d.legacy&&d.bucket?btn('fileJob',d.bucket==='trash'?'恢复或永久删除':d.bucket==='archive'?'取消归档或删除':'归档或删除'):'')
 }
@@ -152,11 +158,13 @@ export function banner(d:Detail,elapsed:number) {
   const retry=waiting(d)
   if (retry)return gateway.alert(d,retry)
   if(d.tool_status?.reload?.state==='failed'&&!d.permission_notice&&!d.error&&d.tool_status.pending.length)
-    return `<div class="alert">重载未完成，保留原终端。 ${e(d.tool_status.reload.message)} ${btn('taskTools','检查工具')}</div>`
+    return `<div class="alert">${t('重载未完成，保留原终端。')} ${e(t(d.tool_status.reload.message??''))} ${btn('taskTools','检查工具')}</div>`
   if (d.permission_notice && !d.error && !ended(d.status)) {
     const tip=d.tool_status?.terminal==='standalone'?'待本人在原终端确认。':d.awaiting_input?(queue(d).length?'可以发送队首消息。':'在下方直接回复即可继续。'):
       d.status==='running'?'正在按原权限继续。':''
-    return `<div class="alert" role="status">${e(d.permission_notice.message??'已跳过未获准的操作')}。${e(d.permission_notice.alternative)}${tip} ${d.tool_status?btn('taskTools','调整工具'):tab('permissions')}
+    const message=t(d.permission_notice.message??'已跳过未获准的操作')
+    const advice=t(d.permission_notice.alternative)
+    return `<div class="alert" role="status">${e(locale()==='en'?[message,advice,t(tip)].filter(Boolean).join(' '):message+'。'+advice+tip)} ${d.tool_status?btn('taskTools','调整工具'):tab('permissions')}
      ${d.awaiting_input&&d.permission_notice.executed===false?btn('retryUnstarted','重试未执行步骤'):''}
      ${d.awaiting_input?btn('continueText','继续文字工作'):''}</div>`
   }
@@ -201,6 +209,11 @@ export function scopeSummary(d:Detail,editable=false){
     ${pairs([['工作区',local?'本地演练':captions[mode]??mode],['可执行命令',!local&&mode==='exec'?(allowed?.run==='confirm'?'逐条确认':'允许 · 仅限隔离环境'):'不允许'],['公开检索',!local&&(allowed?allowed.web_search:d.network==='public-search')?'允许':'不允许'],
      ['原项目目录','不挂载'],...(d.sandbox?[['启动资源',d.sandbox.memory_gib+' GiB'+(mode==='exec'?(d.sandbox.loopback?' · 仅沙箱 TCP 回环':' · 命令断网'):'')] as [string,string]]:[]),
      ...(d.project?[['本机项目',d.project] as [string,string]]:[]),...(d.inputs?[['输入副本',files.length+' 个'] as [string,string]]:[]),[d.auto_destinations?.length?'自动切站范围':'接力候选',d.auto_destinations?.length?d.auto_destinations.join('、'):d.backup?label(d.backup)+' · 需另行确认':'无'],...(limits.length?[['任务预算',limits.join(' · ')] as [string,string]]:[])])}
+    ${d.bundle?`<p>已绑定项目包 <code>${e(d.bundle)}</code></p>`:''}
+    ${editable&&d.can_bind?`<div class="workBind">
+      ${d.project_proposal?`<h3>助手建议的项目目录</h3><code>${e(d.project_proposal.folder)}</code>`:''}
+      <div class="wrap">${btn('workspace',d.project_proposal?'核对并导入工作区':'导入或复用工作区','draft','primary')}
+      ${btn('bindDraft','选择或拖入本地目录')}<small>直接添加到当前草稿</small></div></div>`:''}
     ${d.auto_destinations?.length?'<p class="alert">已允许自动切站。上列站点都可能收到本单副本内容、后续消息和工具输出。仅在可安全重发的临时故障时切换，保留当前模型和隔离环境。</p>':''}
     ${d.instruction_files?.length?`<p>${d.instruction_issue?'已失效的说明':'已选项目说明'} · ${e(d.instruction_files.join('、'))}</p>`:''}
     ${d.extension_issues?.map(issue=>`<small>${e(issue.id)} 未加载 · ${e(issue.reason)}</small>`).join('')??''}
@@ -246,7 +259,7 @@ function chat(d:Detail,lines:Line[]) {
   const summary=d.answer && !lines.some(line=>line.kind==='answer' && line.text===d.answer)?`<section class="response"><h3>${e(label(d.role))} · ${d.showing_previous?'上轮答复':'返回内容'}</h3>${answerText(d.answer,'answer')}</section>`:''
   return `${d.previous_stage?'<div class="wrap peerLinks"><small>前一步第 '+e(d.previous_stage.reply||1)+' 次答复</small>'+btn('job','返回前一步',d.previous_stage.id)+'</div>':''}
     ${d.review_of?'<div class="wrap peerLinks"><small>独立审查 · 原任务第 '+e(d.review_of.reply||1)+' 次答复</small>'+btn('job','返回原任务',d.review_of.id)+'</div>':''}
-    <div class="wrap taskShortcuts">${btn('copyJob','复制任务编号')}${!d.legacy&&!d.demo?btn('cloneJob','基于此单配置再建一单'):''}
+    <div class="wrap taskShortcuts">${processButton(d)}${btn('copyJob','复制任务编号')}${!d.legacy&&!d.demo?btn('cloneJob','基于此单配置再建一单'):''}
      ${d.tool_status&&!['queued','awaiting_confirmation'].includes(d.status)?btn('taskTools','工具 · '+d.tool_status.enabled.length+' 开启 · '+d.tool_status.pending.length+' 待生效'):''}
      ${d.tool_status?.last_denial?'<small>最近拒绝 · '+e(d.tool_status.last_denial.message)+'</small>':''}</div>
     ${d.tool_status?.terminal==='standalone'?'<p class="step">独立终端 · 请在原终端确认续作，工作台可调整权限和管理队列。</p>':''}
@@ -359,7 +372,7 @@ export function pane(d:Detail,name:string,extra?:Data,error?:string,lines:Line[]
       return section+'<section><h3>本次任务配置</h3>'+
         pairs([['助手',d.assistant_id??'默认'],['渠道',label(d.provider)],['后端',d.backend],...c.details])+
         c.notices.map(text=>'<p class="alert">'+e(text)+'</p>').join('')+
-        (d.status==='awaiting_confirmation'&&!d.legacy?btn('effort','修改本次档位'):'')+
+        (processButton(d)||(d.status==='awaiting_confirmation'&&!d.legacy?btn('effort','修改本次档位'):''))+
         (c.options.length?'<h3>CLI 启动参数</h3>'+pairs(c.options):'')+
         (c.ignored.length?'<p>本次未应用的配置项 · '+e(c.ignored.join('、'))+'</p>':'')+
         (c.conflicts.length?'<details><summary>配置覆盖关系</summary>'+pairs(c.conflicts)+'</details>':'')+

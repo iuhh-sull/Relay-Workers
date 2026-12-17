@@ -8,6 +8,7 @@ const modes=['text','read','write','exec'] as const;
 export const policy=z.strictObject({
  max_access:z.enum(modes),public_search:z.boolean(),allow_whole_bundle:z.boolean(),
  default_fallback:z.boolean().optional(),
+ auto_start_bundles:z.array(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)).max(100).optional(),
  providers:z.array(z.string().regex(/^[a-z][a-z0-9_-]{1,30}$/)).min(1).nullable()
 });
 export type Ceiling=z.infer<typeof policy>;

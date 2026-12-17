@@ -157,3 +157,13 @@ test('SDK 目录查询在途取消，任务终态不会被迟到结果覆盖，�
   assert.deepEqual(calls,['http://127.0.0.1:1/v1/models'])
   assert.equal(notices(id).filter(k=>k==='resource.released').length,1)
 })
+
+test('休眠会话可直接关闭，保留已完成答复和检查点',()=>{
+ const r=make()
+ r.status='sleeping';r.pid=undefined;r.reply=1;r.result={answer:'休眠前已保存'}
+ api.persist(r)
+ const result=api.requestStop(r.id,'finish',r.event)
+ assert.equal(result.status,'completed')
+ assert.equal(api.read(r.id).result.answer,'休眠前已保存')
+ assert.equal(api.readCheckpoint(r.id).record.status,'completed')
+})

@@ -6,7 +6,7 @@ import {fail} from '../core/errors.js';
 export const distroName=z.string().trim().regex(/^(?:[a-zA-Z0-9][a-zA-Z0-9._ -]{0,126})?$/);
 export const locationSchema=z.strictObject({
  schema:z.literal(1),revision:z.int().nonnegative(),folder:z.string().max(2048),
- distro:distroName,marker:z.uuid().optional()
+ distro:distroName,marker:z.uuid().optional(),fallback:z.enum(['unavailable','occupied','space']).optional()
 });
 export type Location=z.infer<typeof locationSchema>;
 export const initial:Location={schema:1,revision:0,folder:'',distro:''};

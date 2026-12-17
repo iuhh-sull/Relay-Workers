@@ -8,6 +8,7 @@ import {put} from '../sessions/records.js';
 import {saveCheckpoint} from '../sessions/checkpoints.js';
 import {once} from '../storage/database.js';
 import {paused} from './scheduler.js';
+import {reserveTurn} from './leases.js';
 import {activeIssue} from '../permissions/active.js';
 
 export function capabilities(r:RecordJob){
@@ -43,8 +44,10 @@ export function requestStop(id:string,op:'finish'|'cancel',expected?:number){
   const {seq}=head(s,id,expected);
   const r=read(id);
   if(terminal.includes(r.status))return r;
-  if(op==='finish'&&!['answered','interrupted'].includes(r.status))fail('等待答复后才能关闭');
-  if(op==='finish'&&!r.pid&&!s.db.prepare('SELECT 1 FROM leases WHERE job=?').get(id)){
+  if(op==='finish'&&!['answered','interrupted','sleeping'].includes(r.status))fail('等待答复后才能关闭');
+  // A just-slept terminal has committed its checkpoint and left its polling
+  // loop. A finish marker would never be consumed during process teardown.
+  if(op==='finish'&&!r.pid&&(r.status==='sleeping'||!s.db.prepare('SELECT 1 FROM leases WHERE job=?').get(id))){
    // An offline task has no event loop to consume a finish marker. Keep
    // unfinished work recoverable and never turn an interruption into success.
    const c=r.context,t=c?.terminal;
@@ -53,7 +56,7 @@ export function requestStop(id:string,op:'finish'|'cancel',expected?:number){
       ['running','uncertain'].includes(c?.compact?.state)||r.result?.export_error||
       s.db.prepare('SELECT 1 FROM messages WHERE job=? LIMIT 1').get(id))
     fail('尚有待核对的执行、消息或保存结果，暂不能关闭');
-   const complete=r.status==='answered'&&r.result?.answer&&!r.result.partial;
+   const complete=['answered','sleeping'].includes(r.status)&&r.result?.answer&&!r.result.partial;
    const now=Date.now(),next=put(s,{...r,status:complete?'completed':'closed'},seq,now);
    append(s,id,'task.updated',{checkpoint:'status',op,offline:true},now);
    saveCheckpoint(s,next,next.event,'status');
@@ -63,6 +66,12 @@ export function requestStop(id:string,op:'finish'|'cancel',expected?:number){
   if(fs.existsSync(file))return r;
   const now=Date.now();
   if(op==='cancel'){
+   // An in-flight request owns the slot through shutdown. Cancelling an
+   // idle PTY must not acquire a slot that another job is already using.
+   if(r.status==='running'){
+    const lease=s.db.prepare('SELECT ticket FROM leases WHERE job=?').get(id);
+    if(lease)reserveTurn(s,id,String(lease.ticket));
+   }
    const next=put(s,{...r,status:'cancelled'},seq,now);
    append(s,id,'task.updated',{checkpoint:'status',op},now);
    saveCheckpoint(s,next,next.event,'status');

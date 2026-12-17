@@ -9,6 +9,7 @@ import os
 import pathlib
 import pty
 import queue
+import re
 import select
 import signal
 import socket
@@ -79,6 +80,36 @@ def structured_commands(q):
     if type(mode) is not bool or mode and q.get('access') != 'exec':
         raise ValueError('structured commands require execution permission')
     return mode
+
+
+def private_skills(home, skills):
+    """Materialize just the frozen Markdown documents in a fresh CLI home."""
+    if type(skills) is not list or len(skills) > 64:
+        raise ValueError('invalid skills')
+    if not skills:
+        return
+    selected = {}
+    total = 0
+    for item in skills:
+        if type(item) is not dict or set(item) != {'id', 'text', 'sha256'}:
+            raise ValueError('invalid skill')
+        name, text = item['id'], item['text']
+        if (type(name) is not str or len(name) > 64 or name in selected or
+                not re.fullmatch('[a-z0-9]+(?:-[a-z0-9]+)*', name) or type(text) is not str):
+            raise ValueError('invalid skill identity')
+        data = text.encode('utf-8')
+        total += len(data)
+        if (not data or len(data) > 32768 or total > 131072 or
+                hashlib.sha256(data).hexdigest() != item['sha256']):
+            raise ValueError('invalid skill content')
+        selected[name] = data
+    root = pathlib.Path(home) / 'skills'
+    root.mkdir(mode=0o700)
+    for name, data in selected.items():
+        folder = root / name
+        folder.mkdir(mode=0o700)
+        with (folder / 'SKILL.md').open('xb') as output:
+            output.write(data)
 
 
 def arguments(q, port, event_id, command_socket=None, tool_socket=None):
@@ -272,6 +303,7 @@ class Terminal:
         self.home = None
         try:
             self.home = tempfile.TemporaryDirectory(prefix='relay-session-', dir='/tmp')
+            private_skills(self.home.name, q.get('native_skills', []))
             # Codex creates temporary launcher shims only when CODEX_HOME is
             # outside its process temp directory. Keep both on this private tmpfs.
             temporary = pathlib.Path(self.home.name) / 'scratch'

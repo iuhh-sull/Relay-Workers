@@ -205,8 +205,10 @@ dialog::backdrop {background:#0009}
 #formError {color:var(--bad);flex:none;max-height:16dvh;overflow:auto}
 #formError:empty {display:none}
 footer {justify-content:end;border-top:1px solid var(--line);padding-top:14px}
-#notice {position:fixed;z-index:9;bottom:18px;left:50%;transform:translateX(-50%);width:max-content;max-width:90vw;max-height:25vh;overflow:auto;background:var(--ink);color:var(--paper);box-shadow:var(--shadow);display:flex;gap:12px;align-items:center;padding:8px 14px;border-radius:10px}
-#notice button {background:transparent;border:none;padding:3px}
+#notice {flex:none;display:flex;gap:10px;align-items:center;padding:5px 14px;background:var(--ink);color:var(--paper);font-size:13px}
+#notice span {min-width:0;max-height:16dvh;overflow:auto;margin-inline:auto}
+#notice button {background:transparent;border:none;padding:3px;flex:none}
+.full #notice {position:fixed;z-index:9;top:48px;left:50%;transform:translateX(-50%);width:max-content;max-width:90vw;border-radius:8px}
 @media(max-width:1100px) {
   #info {display:none;position:absolute;right:0;top:0;bottom:0;z-index:4;box-shadow:var(--shadow)}
   .has-job.inspecting #info {display:flex}
@@ -264,7 +266,6 @@ footer {justify-content:end;border-top:1px solid var(--line);padding-top:14px}
 #tabs button,#activity button,.terminal-tools>* {flex:none}
 #tabs button.chosen {background:transparent}
 #activity button {max-width:245px;text-overflow:ellipsis;overflow:hidden}
-#notice {top:12px;bottom:auto}
 #sideChat {flex:1;min-width:0;min-height:0;overflow:auto;border-right:1px solid var(--line);padding:18px}
 #sideChat section {margin:8px 0;padding:14px;border-radius:10px}
 #sideChat .question {background:var(--layer)}
@@ -304,7 +305,6 @@ footer {justify-content:end;border-top:1px solid var(--line);padding-top:14px}
   #length {display:none}
   #steer {margin-left:auto}
   .bar button.primary {padding:6px 10px}
-  #notice {top:54px}
   .commands button {padding:5px 8px}
   .terminal-tools {flex-wrap:wrap}
   #owner {font-size:11px}
@@ -532,6 +532,22 @@ dialog:has(#comparison) {width:min(1000px,94vw)}
 #termSearch{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 10px;border-top:1px solid var(--line)}
 #termSearch input{flex:1;min-width:130px;max-width:32em}
 #termSearch button{padding:4px 8px;font-size:13px}
+
+/* The CLI already has its own prompt. Leave the queue and receipts available. */
+#composer.cli {padding:0 12px}
+#composer.cli>.compose {display:none}
+#console .terminal-tools {flex-wrap:wrap;gap:5px;border-bottom:1px solid var(--line)}
+#console .terminal-tools #owner {max-width:15em;text-overflow:ellipsis;overflow:hidden}
+#console .terminal-tools #frames {margin-left:auto;font-variant-numeric:tabular-nums}
+#console #cliHelp {position:fixed;inset:0;margin:auto;width:min(380px,calc(100vw - 24px));max-height:85dvh;
+  padding:16px 20px;border:1px solid var(--line);border-radius:12px;background:var(--paper);color:var(--ink);
+  white-space:normal;font-size:14px;box-shadow:var(--shadow)}
+#console #cliHelp::backdrop {background:#0003}
+#console #cliHelp .row {justify-content:space-between}
+#console #cliHelp p {margin:10px 0 0;color:var(--muted)}
+#console #cliHelp dl>div {padding:7px 0}
+#console #xterm {padding:0;overflow:auto}
+#console #xterm>.xterm {box-sizing:border-box;padding:6px;height:fit-content;min-height:100%;min-width:fit-content}
 #termMatch{min-width:42px;font-variant-numeric:tabular-nums}
 #snapshot mark{background:#ddd;color:#111}
 .patchIndex{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0}
@@ -559,4 +575,125 @@ button.jobMore {position:absolute;right:4px;top:3px;height:34px;width:34px;paddi
   button.jobMore {width:42px;height:42px;top:0;right:1px}
   .jobRow .job strong {padding-right:38px}
   #jobMenu button {min-height:44px}
+}
+
+/* Local copy and storage review */
+.quickStart .storageSummary,.quickStart .alert code,.scopeCard code{overflow-wrap:anywhere}
+#copyNotesPreview pre{max-height:15rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+#copyNotesPreview h4{overflow-wrap:anywhere}
+#copyPicker .copyEntry .wrap{margin:0;gap:4px}
+#copyPicker .copyEntry .wrap button{white-space:normal}
+#copyPicker #skipHint:empty{display:none}
+@media(max-width:560px){
+ #copyPicker .copyEntry{grid-template-columns:minmax(0,1fr) auto}
+ #copyPicker .copyEntry label{grid-column:1/-1}
+}
+
+/* The saved project picker is separate from the history filter. */
+.workStart,.workPresets,.workRecent {max-width:1040px;margin-inline:auto}
+.workStart h1 {font-size:24px;letter-spacing:-.4px}
+.workStart>.row button,.workMeta button,.workPresets>.row button {border-color:transparent;color:var(--muted)}
+.workPrompt {margin:16px 0 6px;border:1px solid var(--line);padding:14px;border-radius:14px;background:var(--paper);box-shadow:0 3px 14px #00000008}
+.workPrompt:focus-within {border-color:var(--accent)}
+.workPrompt textarea {display:block;width:100%;resize:vertical;min-height:64px;max-height:24vh;padding:2px;border:0;outline:none;line-height:1.6}
+.workActions,.workMeta,.workFolder {display:flex;align-items:center;gap:8px;justify-content:space-between;min-width:0}
+.workActions {margin-top:8px;flex-wrap:wrap}
+.workActions span {font-size:13px;color:var(--muted)}
+.workActions select {max-width:min(100%,360px);text-overflow:ellipsis}
+.workActions button {margin-left:auto}
+.workMeta {min-height:30px;padding-inline:4px}
+.workMeta button {padding:4px 6px;flex:none}
+.workMeta small {min-width:0;overflow-wrap:anywhere}
+.workPresets {margin-block:16px 22px;padding-bottom:12px}
+.workPresets h2 {font-size:16px}
+.workPresets .quickGrid {grid-template-columns:repeat(4,minmax(0,1fr));margin:8px 0}
+.workPresets .quickGrid button {padding:10px 12px;gap:3px 8px}
+.workPresets .quickGrid strong {font-size:14px}
+.workPresets .quickGrid small {font-size:12px}
+.workPresets .quickGrid svg {padding:5px}
+.workPresets .storageSummary {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.workManager>section,.workBind {border:1px solid var(--line);padding:12px;margin:12px 0;border-radius:10px;background:var(--layer)}
+.workBind h3 {margin:0 0 6px}
+.workBind>.wrap {margin-top:8px}
+.workManager code,.workBind code,#workReused code {overflow-wrap:anywhere;white-space:pre-wrap}
+#workSetup {min-width:0;margin:0;border:0;padding:0}
+#workEditor input,#workEditor select,#workEditor textarea {width:100%;min-width:0}
+#workEditor .workFolder input {flex:1}
+#workEditor .workFolder button {flex:none}
+.workFormRow {display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.workFormRow label {min-width:0}
+#workEditor details {padding:6px 10px;border-radius:8px;background:var(--layer)}
+#workEditor p {line-height:1.5;margin:8px 0}
+#workEditor .workProposal,#workHint {color:var(--ink)}
+#workFiles pre {max-height:190px;overflow:auto;padding:8px;font-size:13px}
+#workFiles input[type=checkbox] {width:auto}
+.workNotes {margin:10px 0}
+.workNotes>div {border-bottom:1px solid var(--line)}
+.workPreviewHead {display:flex;flex-wrap:wrap;gap:6px 14px;margin-block:10px;align-items:baseline}
+@media(max-width:1150px) {
+  .workPresets .quickGrid {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:560px) {
+  .workStart h1 {font-size:20px}
+  .workStart>.row button,.workMeta button,.workPresets>.row button {padding-inline:5px}
+  .workPrompt {padding:9px;margin-top:8px}
+  .workActions {gap:5px}
+  .workActions span,.workActions select {min-width:0;flex:1;font-size:12px}
+  .workActions .primary {padding-inline:9px}
+  .workPresets {margin-top:6px}
+  .workPresets .quickGrid button {padding:7px;gap:4px}
+  .workPresets .quickGrid small {display:none}
+  .workPresets .quickGrid strong {font-size:13px}
+  .workFormRow {gap:8px;grid-template-columns:repeat(2,minmax(0,1fr))}
+  #workEditor select {padding-inline:5px}
+  .workManager .row {flex-wrap:wrap}
+}
+@media(max-width:380px) {
+  .workFormRow {display:block}
+  .workFolder {flex-wrap:wrap}
+  .workFolder button {font-size:12px}
+}
+
+/* Keep task controls usable with longer language labels and enlarged text. */
+.scopeCard>.row {flex-wrap:wrap}
+.scopeCard>.row button {white-space:normal;max-width:100%}
+#processSettings button {white-space:normal;max-width:100%}
+@media(max-width:600px){
+ .toolRow.toolHead {display:none}
+ .toolRow {grid-template-columns:minmax(0,1fr) minmax(0,1fr);font-size:13px;gap:6px 12px;padding:12px 0}
+ .toolRow>span {font-weight:600}
+ .toolRow>strong {text-align:right;font-weight:500}
+ .toolRow>select {grid-column:1/-1;width:100%;padding:7px 9px}
+ .toolRow>[data-when] {grid-column:1/-1}
+}
+@media(max-width:390px){
+ #tabs button {padding-inline:2px;line-height:1.25}
+ #tabs button:is([data-arg=changes],[data-arg=recovery]) {white-space:normal;flex:0 1 auto;overflow-wrap:normal}
+ #identity small {white-space:normal}
+ #identity h2 {gap:6px}
+ #identity .status {margin-left:0;max-width:60%;white-space:normal;line-height:1.25}
+}
+
+/* Keep filters and the full language name visible on narrow screens. */
+#language {flex:none}
+.sessionFilters {display:contents}
+.search input {min-width:0}
+@media(max-width:540px) {
+  .bar {flex-wrap:wrap;row-gap:5px}
+  .bar [data-do=pending] {margin-right:auto}
+  .sessionFilters {display:flex;flex:1 0 100%;order:1;gap:7px}
+  .bar #project {width:34%;padding:6px}
+  .bar .search {padding-inline:8px}
+  .bar .search svg {display:block;flex:none}
+  .bar #language {width:80px;padding:6px 4px;font-size:13px}
+  .bar button.primary {padding-inline:8px}
+}
+
+.workCapacity {margin:10px 0}
+.workCapacity small {display:block;margin-top:4px;line-height:1.5}
+#workCustom {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;min-width:0;padding:0;border:0;margin:6px 0}
+#workCustom label {min-width:0}
+@media(max-width:480px){
+  #workCustom {grid-template-columns:minmax(0,1fr);gap:4px}
+  #workExpand {white-space:normal}
 }

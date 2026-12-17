@@ -1,4 +1,7 @@
+import {diskSize} from './permissions/file-content.js';
 import {automaticDestinations,advanceRoute,transientCatalog} from './runtime/direct-route.js';
+import {nativeTaskSkills} from './extensions/native-skills.js';
+import {applyLiveSettings,needsRestart,prepareRestart,requested as requestedSettings} from './runtime/process-settings.js';
 import {destinationNotice} from '../shared/gateway.js';
 import {sandboxSettings} from './application/sandbox.js';
 import {CapabilityDenied,deniedOperation} from './permissions/denial.js';
@@ -7,6 +10,7 @@ import {activeNames,isBox,level,describeTools,scopedJob} from './permissions/too
 import type {Permit} from './providers/box-adapter.js';
 import {deliveryNote} from './runtime/delivery-note.js';
 import {activeIssue,requireActive} from './permissions/active.js';
+import {tryTurn} from './orchestration/leases.js';
 import fs from 'node:fs';
 import {rehearsal} from './core/variant.js';
 import {cliEffortNotice} from './providers/effort.js';
@@ -144,9 +148,9 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
  const timer=deadline?setTimeout(()=>ctrl.abort(),Math.max(0,deadline-Date.now())):undefined;
  let slept=false,idleSince=Date.now(),saveFailed=false,halted=false,dirtyInput=false,unreported=false;
  const initialWake=wake?structuredClone(r):undefined;
- r.context={...r.context,deadline,binding:bindingFingerprint(r),restorable:false};
+ r.context={...r.context,deadline,binding:bindingFingerprint(r),restorable:false,processControl:!rehearsal};
  const compactInput=new CompactInput(),options=settings(r);
- const idleMs=idleDelay(r);
+ let settingsRetryAt=0;
  const keys=new KeyBuffer(),guard=new ExecutionGuard();
  const evidence:any[]=[...(wake?.evidence??[])];
  let switching=false,stage='隔离环境初始化',box:Box|undefined;
@@ -155,6 +159,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
  let originalHead:ReturnType<typeof manualHead>;
  let permits:Permit[]=[];
  let current:Exchange|undefined,network:Promise<void>|undefined;
+ let waitingRequest:Request|undefined,releaseTurn:(()=>void)|undefined,nextCheck=0;
  let revoked=false,checkError:unknown,manualInput=false;
  const paused=()=>marked('pause');
  const restricted=()=>activeIssue(r);
@@ -211,6 +216,20 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
  const interrupt=(reason:string)=>{
   r.status='interrupted';r.error=reason;state();note(r,reason)
  };
+ // Keep polling the same PTY while the site is full. Do not acknowledge a
+ // pending input or consume a retry marker until the next turn can start.
+ const admitTurn=()=>{
+  if(r.status==='running'||releaseTurn)return true;
+  if(Date.now()<nextCheck)return false;
+  releaseTurn=tryTurn(id);
+  if(!releaseTurn){
+   if(!nextCheck)note(r,'正在等待站点空位，已保留本次请求');
+   nextCheck=Date.now()+250;
+   return false;
+  }
+  nextCheck=0;
+  return true;
+ };
  try{
   checkExtensions(r);
   r.pid=process.pid;r.status='running';note(r,wake?'核对检查点后重建工作副本':rehearsal?'已确认，正在启动本地演练':'用户已确认，正在启动官方终端');
@@ -225,7 +244,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     note(r,'暂未保存本次恢复副本，当前终端继续运行');
    }
   };
-  box=new Box(deadline?Math.max(1,Math.ceil((deadline-Date.now())/1000)):0,ctrl.signal);
+  box=new Box(deadline?Math.max(1,Math.ceil((deadline-Date.now())/1000)):0,ctrl.signal,diskSize(wake?.files??files));
   const desired=intersect(toolPolicy(r).choice,maximum(r));
   const info=await box.info(desired.run!=='off');
   if(!['codex','codex-code-mode-host'].every(k=>info.available.includes(k)))fail('请先修复官方 CLI 和执行组件');
@@ -275,7 +294,9 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
   // independently check the current policy before allowing any command.
   const declaredAccess=(choice:typeof desired,report:typeof info)=>
    !rehearsal&&level(choice)==='write'&&maximum(r).run==='allow'&&report.command_isolation===true?'exec':level(choice);
-  const launch={structured:desired.run==='confirm',tool_gate:!rehearsal,initial:!wake,model:r.model,effort:r.job.effort,cli:r.context?.configSnapshot?.cli,search:desired.web_search,access:declaredAccess(desired,info),confirmedPrompt:wake?.prompt??instructions(rehearsal?r:{...r,job:scopedJob(r.job,desired)},files)};
+  const launch={structured:desired.run==='confirm',tool_gate:!rehearsal,initial:!wake,model:r.model,effort:r.job.effort,cli:r.context?.configSnapshot?.cli,
+   native_skills:rehearsal?undefined:nativeTaskSkills(r,files),
+   search:desired.web_search,access:declaredAccess(desired,info),confirmedPrompt:wake?.prompt??instructions(rehearsal?r:{...r,job:scopedJob(r.job,desired)},files)};
   if(!rehearsal){
    const old=inventory(r);
    r.context.toolRuntime={...toolInventory(info,launch.structured,!!view),applied:toolPolicy(r).version,
@@ -429,7 +450,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      '\n用户已确认重载本任务。保留原进度，不重放任何已完成操作。'+
      (r.context.awaitingInput?'仅继续尚未执行的步骤。':'只确认接续，等待用户下一条指令。');
     const fresh={...launch,initial:false,structured:target.run==='confirm',search:target.web_search,access:level(target),confirmedPrompt};
-    candidate=new Box(deadline?Math.max(1,Math.ceil((deadline-Date.now())/1000)):0,ctrl.signal);
+    candidate=new Box(deadline?Math.max(1,Math.ceil((deadline-Date.now())/1000)):0,ctrl.signal,diskSize(copies));
     const report=await candidate.info(target.run!=='off');
     fresh.access=declaredAccess(target,report);
     if(!['codex','codex-code-mode-host'].every(n=>report.available.includes(n))||fresh.structured&&report.structured_commands!==1)
@@ -543,11 +564,13 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     }
    }
    if(hold!==waitingPause){waitingPause=hold;note(r,hold?'已暂停新请求与输入':'已解除暂停')}
-   if(marked('retry')&&take('retry')){
+   if(marked('retry')){
     if(current?.waiting&&!hold&&!controlled()&&!guard.uncertain&&!restricted()){
-     current.waiting=false;r.status='running';r.error=undefined;
-     state();note(r,'按要求在原会话重试网络请求');dispatch(current)
-    }else note(r,'没有可安全重试的请求或终端已接管')
+     if(admitTurn()&&take('retry')){
+      current.waiting=false;r.status='running';r.error=undefined;
+      state();note(r,'按要求在原会话重试网络请求');releaseTurn=undefined;dispatch(current)
+     }
+    }else if(take('retry'))note(r,'没有可安全重试的请求或终端已接管')
    }
    if(current?.settled&&current.error&&!current.waiting){
     const x=current,e=x.error;x.error=undefined;x.frames.discardAttempt();
@@ -598,7 +621,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     current.waiting=false;current.frames.finish(400,'');state();note(r,'原会话已交还人工控制')
    }
    if(!hold&&current&&!current.network&&!current.settled)dispatch(current);
-   if(!compactInput.busy&&marked('finish')&&['answered','interrupted'].includes(r.status)&&(!current||current.waiting)&&!keys.length&&keyCapacity===65536){
+   if(!waitingRequest&&!compactInput.busy&&marked('finish')&&['answered','interrupted'].includes(r.status)&&(!current||current.waiting)&&!keys.length&&keyCapacity===65536){
     take('finish');
     if(guard.uncertain||dirtyInput||messages(id).length)note(r,'有未核实执行、输入或队列消息，已保留终端');
     else{
@@ -610,7 +633,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    if(compactInput.busy){
     command=compactInput.tick(!hold&&!restricted()&&!ctrl.signal.aborted);
     if(!compactInput.busy)note(r,'未收到原生压缩请求，保留原历史');
-   }else if(!current&&r.status==='answered'&&view?.lease&&!rehearsal){
+   }else if(!current&&!waitingRequest&&r.status==='answered'&&view?.lease&&!rehearsal){
     const requested=marked('compact')&&take('compact');
     if((requested||Date.now()-idleSince>=1500&&compactInput.available(r)&&shouldRollover(r))&&
        !dirtyInput&&!saveFailed&&!guard.uncertain&&!marked('finish')&&allowed()&&canRollover(r)&&
@@ -680,7 +703,10 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     }
     halted=true;continue
    }
-   if(ended)current=undefined;
+   if(ended){
+    current=undefined;
+    releaseTurn?.();releaseTurn=undefined;
+   }
    keyCapacity=event.keyCapacity??65536;frameCapacity=event.frameCapacity??32;
    if(event.terminal)output(Buffer.from(event.terminal,'base64'));
    declarations(event.box_methods);
@@ -745,22 +771,37 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     if(event.code!==0||current||guard.uncertain)fail('官方终端退出，执行或保存未确认');
     break
    }
-   if(!event.request){
+   const change=!rehearsal&&!current&&!waitingRequest&&inventory(r)?.protocol===1&&
+    !guard.uncertain&&!saveFailed&&!review&&!permit&&!r.retry&&Date.now()>=settingsRetryAt?requestedSettings(r):undefined;
+   if(change){
+    try{applyLiveSettings(r,change)}
+    catch(e){
+     settingsRetryAt=Date.now()+5000;
+     const message='本次设置仍待生效 · '+reason(e);
+     if(!cancelled(id)&&r.activity.at(-1)!==clean(message).slice(0,220))note(r,message);
+    }
+   }
+   if(!event.request&&!waitingRequest){
     const idle=()=>!compactInput.busy&&!current&&r.status==='answered'&&!hold&&!r.retry&&!r.context?.approval&&
      !r.context?.terminal?.approval&&!guard.uncertain&&!evidence.length&&!saveFailed&&!dirtyInput&&
      !marked('finish')&&!marked('retry')&&allowed();
+    const restart=change&&needsRestart(change.changes)&&Date.now()>=settingsRetryAt;
+    const idleMs=idleDelay(r);
     if(!idle())idleSince=Date.now();
-    else if(Date.now()-idleSince>=idleMs){
-     idleSince=Date.now();
+    else if(restart||Date.now()-idleSince>=idleMs){
      const saved=read(id);
-     if(Date.now()-Date.parse(saved.updated)<idleMs||messages(id).length)continue;
+     idleSince=Date.parse(saved.updated);
+     if(!restart&&Date.now()-idleSince<idleMs)continue;
+     idleSince=Date.now();
+     if(messages(id).length)continue;
      try{
       const verified=verifiedCopy(saved);
       if(access(r.job))matchWorkspace(verified,await box.collect());
       if(!idle())continue;
       screen(true);
-      sleepJob(id,saved.event!);slept=true;return
+      sleepJob(id,saved.event!,Date.now(),restart?prepareRestart(change):undefined);slept=true;return
      }catch(e){
+      if(restart)settingsRetryAt=Date.now()+5000;
       const detail=reason(e),message='休眠检查未通过，保留原环境 · '+detail;
       if(!cancelled(id)&&!['尚未满足安全休眠条件','任务版本冲突，请刷新'].includes(detail)&&
          r.activity.at(-1)!==clean(message).slice(0,220))note(r,message)
@@ -768,12 +809,18 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     }
     continue
    }
-   if(current)fail('并发终端请求未完成');
+   if(current||waitingRequest&&event.request)fail('并发终端请求未完成');
+   const req:Request=waitingRequest??event.request;
+   if(hold||!admitTurn()){
+    waitingRequest=req;
+    continue;
+   }
+   waitingRequest=undefined;
    launchedRequest=true;
-   const body=payload(event.request);
+   const body=payload(req);
    const compact=!!nativeRequest(body),auxiliary=!compact&&titleRequest(body);
    if(!auxiliary)compactInput.finish();
-   current={req:event.request,auxiliary,compact,frames:new Frames()};
+   current={req,auxiliary,compact,frames:new Frames()};
    if(auxiliary)continue;
    stage='检查执行回执与交接条件';
    try{

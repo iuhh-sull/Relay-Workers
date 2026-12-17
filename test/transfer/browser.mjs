@@ -28,7 +28,7 @@ try {
  for(const [name,data] of await assets())fs.writeFileSync(path.join(tmp,'panel',name),data)
  const entry=path.join(tmp,'desk.mjs')
  const blocks={
-   gateway:'export const metric=()=>({}),safeEnv=()=>({}),route=j=>j.approved_providers,catalog=()=>{throw Error("offline")},connect=()=>{throw Error("offline")};',
+   gateway:'export const currentDeskPort=()=>undefined,metric=()=>({}),safeEnv=()=>({}),route=j=>j.approved_providers,health=()=>{throw Error("offline")},catalog=()=>{throw Error("offline")},connect=()=>{throw Error("offline")};',
    box:'export class Box{constructor(){throw Error("offline")}}; export const inspectBox=()=>{throw Error("offline")}'
  }
  await build({stdin:{resolveDir:process.cwd(),contents:`
@@ -37,7 +37,8 @@ try {
     export {deskSubmission} from './src/application/scope.ts'`},
    bundle:true,format:'esm',platform:'node',packages:'external',outfile:entry,
    plugins:[{name:'no-external-site',setup(b){
-    b.onResolve({filter:/\/(gateway|box)\.js$/},a=>({path:path.basename(a.path,'.js'),namespace:'local'}))
+    b.onResolve({filter:/\/(gateway|box)\.js$/},a=>path.dirname(path.resolve(a.resolveDir,a.path))===path.resolve('src')?
+      {path:path.basename(a.path,'.js'),namespace:'local'}:undefined)
     b.onLoad({filter:/.*/,namespace:'local'},a=>({contents:blocks[a.path],resolveDir:process.cwd()}))
    }}]})
  api=await import(pathToFileURL(entry).href)

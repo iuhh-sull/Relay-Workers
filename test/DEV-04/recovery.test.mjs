@@ -11,7 +11,7 @@ async function simulated(run){
  const mocks={
  'runtime/delivery-note':`export const deliveryNote=async()=>{}`,
   'extensions/runtime':`export const loadInstructions=()=>({text:'',receipts:[],issues:[]}),checkInstructionReceipts=()=>{}`,
-  'config/paths':`export const state=${JSON.stringify(folder)},dataRoot=state,onLocationChange=()=>{},requireCurrentLocation=()=>{},storageSettings=()=>({})`,
+  'config/paths':`export const state=${JSON.stringify(folder)},dataRoot=state,root=state,onLocationChange=()=>{},requireCurrentLocation=()=>{},storageSettings=()=>({})`,
   'core/errors':`export class WorkerError extends Error{};export const fail=s=>{throw Error(s)}`,
   policy:`export const root='.',state=${JSON.stringify(folder)},config={providers:{sim:{backend:'codex',model:'model'}},roles:{general:'fixture'}},
     resolveJobConfig=job=>({job,assistant_id:'fixture',version:1}),jobInput={parse:x=>x},validate=()=>{},clean=x=>x,

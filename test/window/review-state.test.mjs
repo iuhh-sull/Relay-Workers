@@ -90,6 +90,16 @@ test('休眠使用任务生效配置，支持 1 分钟与关闭，等待时不�
  assert.throws(()=>a.sleepJob(off.id,off.event,now+70000000),/休眠/);
 });
 
+test('continuity.enabled=false 时仍按默认 10 分钟自动休眠',async t=>{
+ const {api:a,make}=await offline(t);
+ const r=make();r.status='answered';r.result={answer:'ok'};
+ r.context.configSnapshot={continuity:{enabled:false}};a.persist(r);
+ const now=Date.parse(r.updated);
+ assert.throws(()=>a.sleepJob(r.id,r.event,now+599999),/休眠/);
+ a.sleepJob(r.id,r.event,now+600000);
+ assert.equal(a.read(r.id).status,'sleeping');
+});
+
 test('损坏的本机站点配置仍可打开服务，不泄露文件内容且不自动切换模板站点',async t=>{
  const {api:a,url}=await offline(t);
  fs.mkdirSync(a.state,{recursive:true});

@@ -1,9 +1,13 @@
+import {managementWords,managementText} from './management-i18n.js'
+import {profileWords,localSettingWords} from './profile-i18n.js'
+import {taskWords,taskUnit} from './task-i18n.js'
+import {workspaceWords} from './workspace-i18n.js'
 export type Locale='zh'|'en'
 const key='relay.ui.locale'
 let current:Locale='zh'
 const originalText=new WeakMap<Text,string>()
 const originalAttr=new WeakMap<Element,Map<string,string>>()
-const words:Record<string,string>={'助手工作台':'Workbench',
+const words:Record<string,string>={...managementWords,...taskWords,...workspaceWords,...profileWords,...localSettingWords,'助手工作台':'Workbench',
 '工作台':'Home',
 '任务看板':'Board',
 '调度队列':'Queue',
@@ -62,6 +66,15 @@ const words:Record<string,string>={'助手工作台':'Workbench',
 '对话':'Chat',
 '变更与测试':'Changes and tests',
 '终端':'Terminal',
+'Codex CLI 快捷键':'Codex CLI shortcuts',
+'/ 快捷键':'/ Shortcuts',
+'接管后，在终端输入以下快捷键。':'Take control, then type these shortcuts in the terminal.',
+'打开命令菜单':'Open the command menu',
+'查看模型和推理档位':'View models and reasoning effort',
+'查看隔离环境中的技能':'View skills in the sandbox',
+'退出菜单':'Exit the menu',
+'在终端内查找':'Find in terminal',
+'本任务仅可使用已确认的模型。更换模型请新建任务，调整推理档位请用「改档」。':'This task uses its approved model. Start a new task to switch models, or use Change effort to adjust reasoning.',
 '运行与恢复':'Run and recovery',
 '配置快照':'Configuration snapshot',
 '权限与范围':'Access and scope',
@@ -266,6 +279,11 @@ const words:Record<string,string>={'助手工作台':'Workbench',
 'Relay Workers · 本地演练':'Relay Workers · Demo',
 '工作台设置':'Workbench settings',
 '保存位置与 WSL':'Storage location and WSL',
+'D 盘默认目录已有内容，原文件保持不变。':'The default folder on drive D contains files. They were left intact.',
+'D 盘可用空间不足。':'Drive D has insufficient free space.',
+'D 盘不可用，或无法创建私有任务目录。':'Drive D is unavailable or a private task folder could not be created.',
+'当前使用':'Current location',
+'以下命令只供复制，可单独填写新发行版的安装路径。请先用 wsl.exe --help 确认支持 --name 和 --location。选用未占用的名称和空目录。':'Copy this command to install the new distro in a separate folder. Check wsl.exe --help for --name and --location support. Use an available name and an empty folder.',
 '沙箱资源与测试':'Sandbox resources and checks',
 '连接监测':'Connection monitor',
 '会话草稿仅保存在此页面内存，刷新前请先排队。':'Drafts stay in this tab. Queue messages before refreshing.',
@@ -539,6 +557,26 @@ const words:Record<string,string>={'助手工作台':'Workbench',
 '清空选择':'Clear selection',
 '过滤后最多 500 个文件，单个 32 MiB，合计 64 MiB':'Up to 500 files after filtering, 32 MiB each, 64 MiB total',
 '统一加目录前缀':'Add folder prefix',
+'绑定本地目录':'Attach local folder',
+'选择或拖入本地目录':'Choose or drop a local folder',
+'直接添加到当前草稿':'Add directly to this draft',
+'已绑定项目包':'Attached bundle',
+'绑定到此草稿':'Attach to draft',
+'项目包名称':'Bundle name',
+'为当前草稿保存一份本机副本。主端可在后续任务中用项目包名称引用这份副本。原目录保持不变。':'Save a local copy for this draft. Future tasks can reference the bundle by name. The source folder stays unchanged.',
+'草稿尚未选择文件工具，绑定后默认只读。':'This draft has no file tool yet. Attaching files enables read-only access.',
+'请在空白副本草稿中选择本地目录':'Choose a local folder for a draft with no files attached.',
+'副本选择已变化，请重新核对':'The file selection has changed. Check the list again.',
+'未收到匹配的绑定回执，请核对草稿':'Could not verify the attachment receipt. Check this draft.',
+'浏览器上传限 500 个文件、单个 32 MiB、合计 64 MiB。更大项目请用首页「导入工作区 → 副本容量」。':'Browser uploads allow 500 files, 32 MiB each, 64 MiB total. For larger projects, go to Home → Import workspace → Copy limits.',
+'跳过超限文件并生成 .relayignore':'Skip excess files and generate .relayignore',
+'撤销自动筛选':'Undo automatic filtering',
+'下载 .relayignore':'Download .relayignore',
+'筛选已应用。可将下载的规则放到原项目根目录，或合并到已有规则中。':'Filtered. Save the downloaded rules in the project root or merge them into your existing rules.',
+'已超过浏览器上传上限。自动筛选会优先保留项目说明与代码。':'Browser upload limit exceeded. Automatic filtering prioritizes project instructions and code.',
+'预览说明':'Preview instructions',
+'仅预览前 64 KiB':'Showing the first 64 KiB',
+'无法预览说明，请重新选择文件':'Preview unavailable. Select the file again.',
 '例如 src 或 samples/data':'e.g. src or samples/data',
 '从项目根目录选择文件夹，自动应用各级 .gitignore、.relayignore 和 .relayprivacy。单独选文件时不会读取未选中的规则。':'Choose a folder from the project root to apply nested .gitignore, .relayignore, and .relayprivacy rules automatically. Picking individual files does not load unselected rule files.',
 '导入忽略文件':'Import ignore file',
@@ -677,6 +715,21 @@ const words:Record<string,string>={'助手工作台':'Workbench',
 'API 基础地址':'API base URL',
 '本机回环服务':'Local loopback service',
 '填入 Magpie 默认地址':'Fill Magpie default URL',
+'随 Relay 启动 Magpie':'Start Magpie with Relay',
+'保存后立即检查。仅启动已安装的 Magpie 网关，不改系统启动项。':'Check after saving. Relay starts the installed Magpie gateway and leaves system startup settings unchanged.',
+'还未检查，下次启动 Relay 时会自动检查。':'Relay will check the gateway at next startup.',
+'正在检查本机网关…':'Checking the local gateway…',
+'站点已暂停，恢复后可重试。':'Site paused. Resume it to retry.',
+'已关闭联动。正在运行的网关将保持运行。':'Automatic launch is off. The current gateway keeps running.',
+'本机端口已在监听。可用「测试目录连通」核对模型。':'The local port is listening. Use the catalog test to verify available models.',
+'无法确认端口状态。请检查网关地址和端口。':'Could not check the port. Verify the gateway address and port.',
+'找不到 Magpie。请安装官方 Windows 版或将它加入 PATH。':'Magpie was not found. Install the official Windows app or add it to PATH.',
+'未识别到 yetone 的 Magpie 网关，未启动同名程序。':'The program named Magpie was not identified as the yetone gateway. It was left closed.',
+'自动启动支持 Windows。请先打开本机 Magpie。':'Automatic launch is available on Windows. Start Magpie manually on this host.',
+'网关端口尚未就绪。请核对 Magpie 端口后重试。':'Gateway not ready. Verify the Magpie port and retry.',
+'网关未能启动。请检查 Magpie 是否能单独打开。':'Could not start the gateway. Check that Magpie can start on its own.',
+'检查并启动':'Check and start',
+'联动状态已变化，请重新打开站点与限额。':'Launch settings changed. Reopen Sites & limits.',
 '仅限 http://127.0.0.1:端口 或 http://[::1]:端口，附上 /v1 等基础路径。登记不发起请求。':'Only http://127.0.0.1:port or http://[::1]:port with a base path such as /v1. Registration sends no requests.',
 '本机无需独立密钥，发送占位 Bearer':'No local API key needed; send placeholder Bearer token',
 '使用本机 DPAPI 密钥（如 Gateway Key）':'Use local DPAPI credential (e.g. Gateway Key)',
@@ -1038,6 +1091,8 @@ const words:Record<string,string>={'助手工作台':'Workbench',
 '返回监测':'Back to monitor',
 '确认清空':'Confirm clear',
 '本次工具':'Task tools',
+'本次设置':'Task settings',
+'本次设置 · 待生效':'Task settings · Pending',
 '应用到当前任务':'Apply to this task',
 '列目录':'List files',
 '读文件':'Read files',
@@ -1176,6 +1231,26 @@ function translateAccessSummary(value:string){
 export function t(value:string):string{
  if(current==='zh')return value
  if(Object.hasOwn(words,value))return words[value]
+ const byteCount=/^([0-9,.]+) 字节$/.exec(value)
+ if(byteCount)return byteCount[1]+' bytes'
+ const error=/^(?:Error|TypeError|RangeError): (.+)$/s.exec(value)
+ if(error)return t(error[1])
+ const retry='。请核对当前状态，未自动重试。'
+ if(value.endsWith(retry)){
+  const body=t(value.slice(0,-retry.length))
+  return body+(/[.!?]$/.test(body)?' ':'. ')+t(retry.slice(1))
+ }
+ if(value.startsWith('参数不符合任务格式 · ')){
+  const detail=value.slice('参数不符合任务格式 · '.length)
+   .replaceAll('缺少或类型错误，应为 ','expected ').replaceAll('多余字段 ','unexpected fields ')
+   .replaceAll('可选 ','choose from ').replaceAll('格式应为 ','format ').replaceAll('请核对字段格式','invalid field')
+   .replaceAll('最大 ','maximum ').replaceAll('最小 ','minimum ').replaceAll('、',', ').replaceAll('，',', ')
+  return 'Invalid input · '+detail
+ }
+ const units=taskUnit(value)
+ if(units)return units
+ const management=managementText(value,t)
+ if(management)return management
  const loaded=/^当前筛选 · 已加载 (\d+) 个会话$/.exec(value)
  if(loaded)return 'Current filter · '+loaded[1]+' sessions loaded'
  const count=/^(\d+) \/ 已加载 (\d+)$/.exec(value)
@@ -1396,7 +1471,7 @@ export function localizePage(root:HTMLElement){
   node.data=source.replace(text,t(text))
  }
  for(const element of root.querySelectorAll<HTMLElement>('[placeholder],[title],[aria-label]')){
-  if(element.closest(skip))continue
+  if(element.closest(skip)&&!element.matches("#tabs,#content,#jobs,#overview,#queue,#insights,#fields,#jobMenu,#taskOptions,#snapshot,#message,#notice button"))continue
   let saved=originalAttr.get(element)
   if(!saved){saved=new Map();originalAttr.set(element,saved)}
   for(const attr of ['placeholder','title','aria-label']){

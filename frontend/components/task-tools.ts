@@ -1,6 +1,6 @@
 import {action,type Data,type Detail} from './protocol.js'
 import {btn,e,pairs} from './view.js'
-import {t} from './i18n.js'
+import {locale,t} from './i18n.js'
 
 type Dialog=(title:string,html:string,caption?:string,submit?:(fields:Record<string,string>)=>Promise<void>)=>void
 const names={list_files:'列目录',read_file:'读文件',write_file:'写文件',run:'隔离命令',web_search:'模型公开搜索'}
@@ -15,6 +15,7 @@ type State=NonNullable<Detail['tool_status']>&{
 }
 const columns=Object.keys(names) as Key[]
 const value=(v:boolean|string)=>typeof v==='boolean'?(v?'开启':'关闭'):v==='allow'?'隔离区内允许':v==='confirm'?'逐条确认':'关闭'
+const join=(items:string[])=>items.join(locale()==='en'?', ':'、')
 const form=()=>document.querySelector<HTMLFormElement>('#form')!
 const read=(k:string)=>form().elements.namedItem(k) as HTMLInputElement
 const query=(id:string)=>action('local_task_tools',{job_id:id,op:'get'}) as unknown as Promise<State>
@@ -35,10 +36,10 @@ function detail(s:State){
  const stage=s.reload?.state
  return `<p>${title} · 授权 v${s.version} · 已开启 ${s.enabled.length} · 待生效 ${s.pending.length}</p>
   ${s.terminal==='legacy'?'<p class="alert">旧进程不会加载新代码。先在原终端回收成果，保留检查点和待发消息，用新版在原站恢复。</p>':''}
-  ${denial?`<p class="alert">最近拒绝 · ${e(denial.message)}（${e(denial.reason)}）<br>${e(denial.tool)} · ${e(denial.stage)} · ${denial.executed===false?'未执行':'请先核对回执'}<br>${e(denial.alternative)}</p>`:''}
-  ${stage?`<p role="status">重载 · ${e(s.reload?.message??({requested:'等待终端接收',preparing:'核对副本中',applied:'已生效',failed:'未完成，保留原现场'} as Record<string,string>)[stage])}</p>`:''}
+  ${denial?`<p class="alert">${t('最近拒绝')} · ${e(t(denial.message))} (${e(denial.reason)})<br>${e(denial.tool)} · ${e(denial.stage)} · ${t(denial.executed===false?'未执行':'请先核对回执')}<br>${e(denial.alternative)}</p>`:''}
+  ${stage?`<p role="status">${t('重载')} · ${e(t(s.reload?.message??({requested:'等待终端接收',preparing:'核对副本中',applied:'已生效',failed:'未完成，保留原现场'} as Record<string,string>)[stage]??stage))}</p>`:''}
   ${s.command_running?`<p class="alert">命令仍在运行。收紧授权只影响后续调用。${btn('stopToolCommand','中断这条命令',s.execution_id,'danger')}</p>`:''}
-  <details><summary>本次副本 · ${s.files.length} 个输入文件</summary><p>更改工具不会添加文件，也不会将宿主目录挂载到沙箱。</p>${s.files.map(f=>`<small>${e(f)}</small>`).join('')}</details>
+  <details><summary>本次副本 · ${s.files.length} 个输入文件</summary><p>更改工具不会添加文件，也不会将宿主目录挂载到沙箱。</p>${s.files.map(f=>`<small data-user-content>${e(f)}</small>`).join('')}</details>
   <div class="toolRow toolHead"><span>工具</span><span>当前有效</span><span>准备更改</span><span>何时生效</span></div>${rows(s)}
   <small>命令能读写副本，若关闭任一文件权限，将同时关闭命令。编辑文件需要同时开启读和写。公开检索由站点提供，已发出的检索无法撤回。</small>
   <label>人工审批等待秒数<input name="review_seconds" type="number" min="1" max="3600" required value="${s.review_seconds}" ${s.editable?'':'disabled'}></label>
@@ -51,12 +52,12 @@ function detail(s:State){
    ${s.defaults.choice?btn('resetToolDefault','清除助手工具默认值'):''}
    <label class="ack" id="toolConsent" hidden><input type="checkbox" name="consent">我已核对本次新增权限及影响</label>`:''}
   <details><summary>执行环境、MCP 与组件</summary>
-   ${pairs([['box MCP',s.declared.join('、')||'尚无声明'],['客户端入口',s.adapter??'待检查'],['命令隔离',s.execution?'可用':'未就绪'],
-     ['沙箱内存',s.memory_gib?s.memory_gib+' GiB':'待检查'],['命令网络',s.loopback?'仅本沙箱 TCP 回环 · 无外网':'断网 · 不提供网络连接'],['模型 API','限已确认站点 · 不提供给命令'],['基础组件',s.components.join('、')||'待终端连接']])}
+   ${pairs([['box MCP',join(s.declared)||'尚无声明'],['客户端入口',s.adapter??'待检查'],['命令隔离',s.execution?'可用':'未就绪'],
+     ['沙箱内存',s.memory_gib?s.memory_gib+' GiB':'待检查'],['命令网络',s.loopback?'仅本沙箱 TCP 回环 · 无外网':'断网 · 不提供网络连接'],['模型 API','限已确认站点 · 不提供给命令'],['基础组件',join(s.components)||'待终端连接']])}
    <p>组件安装与执行授权分开管理。命令开启时可以使用镜像中的所有程序。更换镜像后请重载本任务。</p>
    ${Object.entries(s.registry??{}).map(([name,spec])=>{
      const missing=spec.commands.filter(n=>!s.components.includes(n))
-     return `<p><strong>${e(name)}</strong> · ${e(spec.commands.join('、'))} · ${missing.length?'缺少 '+e(missing.join('、')):'已安装'}<br><small>依赖 ${e(spec.packages.join('、'))} · 副本内执行 · 需要命令授权</small></p>`
+     return `<p><strong>${e(name)}</strong> · ${e(join(spec.commands))} · ${missing.length?t('缺少')+' '+e(join(missing)):t('已安装')}<br><small>${t('依赖')} ${e(join(spec.packages))} · ${t('副本内执行')} · ${t('需要命令授权')}</small></p>`
    }).join('')}
   </details><div class="wrap">${btn('taskTools','刷新检查')}${btn('components','查看组件登记')}</div>`
 }
@@ -76,14 +77,14 @@ function update(s:State){
  read('run').disabled=!s.editable||s.max.run==='off'||!c.list_files||!c.read_file||!c.write_file
  for(const k of columns){
   if(c[k]!==s.requested[k]){
-   changes.push(names[k]+' '+value(s.requested[k])+' → '+value(c[k]))
+   changes.push(t(names[k])+' '+t(value(s.requested[k]))+' → '+t(value(c[k])))
    if(c[k]&&c[k]!=='off'&&(k!=='run'||c.run==='allow'||s.requested.run==='off'))added.push(names[k])
   }
   const reload=k!=='web_search'&&!!c[k]&&c[k]!=='off'&&(!s.declared.includes(k)||k==='run'&&((c.run==='confirm')!==s.structured||!s.execution))
   form().querySelector<HTMLElement>('[data-when="'+k+'"]')!.textContent=t(!s.connected?'下次启动':reload?'需重载':c[k]===configured(s)[k]?'已生效':'下次调用')
  }
  if(Number(read('review_seconds').value)!==s.review_seconds)changes.push(t('调整审批超时'))
- document.getElementById('toolDelta')!.textContent=changes.join('，')||t('当前没有未应用的更改')
+ document.getElementById('toolDelta')!.textContent=changes.join(locale()==='en'?', ':'，')||t('当前没有未应用的更改')
  const consent=document.getElementById('toolConsent')
  if(consent){
   consent.hidden=!added.length

@@ -42,17 +42,20 @@ export class ControlLease {
 export class ScreenBuffer {
  private n=0;
  private bytes=0;
- private frames:{n:number,data:string}[]=[];
+ private frames:{n:number,data:string,rows?:number,cols?:number}[]=[];
  private subscribers=new Set<()=>void>();
  subscribe(fn:()=>void){this.subscribers.add(fn);return ()=>this.subscribers.delete(fn)}
  constructor(private maxBytes=2*1024*1024,private maxFrames=512){
   if(!Number.isSafeInteger(maxBytes)||!Number.isSafeInteger(maxFrames)||maxBytes<4||maxFrames<1)throw RangeError()
  }
- write(b:Buffer){
+ write(b:Buffer,grid?:{rows:number,cols:number}){
   const size=Math.min(32768,Math.floor(this.maxBytes/4)*3);
   for(let i=0;i<b.length;i+=size){
    const data=b.subarray(i,i+size).toString('base64');
-   this.frames.push({n:++this.n,data});this.bytes+=data.length;
+   // Replaying cursor movement at the observer's width corrupts TUI menus.
+   // Snapshot just the two numbers, never a mutable session or its lease.
+   const frame={n:++this.n,data};
+   this.frames.push(grid?{...frame,rows:grid.rows,cols:grid.cols}:frame);this.bytes+=data.length;
    while(this.bytes>this.maxBytes||this.frames.length>this.maxFrames)this.bytes-=this.frames.shift()!.data.length;
   }
   for(const fn of this.subscribers){

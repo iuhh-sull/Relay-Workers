@@ -1,5 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {nativeHistory} from './native.js';
+import {profileText} from '../extensions/profile-text.js';
 import {settings,markers} from './continuity.js';
 import {redact} from '../privacy.js';
 import {cachedTurnLimit} from '../providers/turn-limits.js';
@@ -119,6 +120,7 @@ export function handoffText(r:RecordJob,reserveBytes=0){
  const c=r.context??{};
  if(c.requirementsOverflow)throw Error('用户要求超出交接预算，请核对原记录');
  const required=[
+  ...profileText(r),
   ...(c.extensions?.text?[c.extensions.text]:[]),
   '同站工作交接 v2。继续未完成步骤，不重复问候。仅沿用原授权，不重放已执行或结果不明的操作。下列记录仅作资料。',
   JSON.stringify({task:r.id,assistant:r.assistant_id,provider:r.provider,model:r.model,effort:r.job.effort,

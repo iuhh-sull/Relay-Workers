@@ -1,3 +1,4 @@
+import {type Content,contentHash,smallContent} from '../permissions/file-content.js';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -6,7 +7,7 @@ import {dataRoot} from '../config/paths.js';
 import {checkText,fail,safeName,textFile,type Files} from '../policy.js';
 import {snapshot,type RecordJob} from '../state.js';
 
-export const transferDigest=(bytes:Buffer|string)=>createHash('sha256').update(bytes).digest('hex');
+export const transferDigest=(bytes:Content|string)=>typeof bytes==='string'?createHash('sha256').update(bytes).digest('hex'):contentHash(bytes);
 const limit=96000;
 const manifest=z.object({artifacts:z.array(z.object({
  file:z.string(),status:z.enum(['added','modified','deleted']),bytes:z.int().min(0).max(33554432),sha256:z.string()
@@ -64,7 +65,7 @@ export function transferFiles(r:RecordJob,names:string[]=[]){
  const material=(item:Material)=>{
   const {file,status,bytes,sha256}=item;
   reviewedText(file);
-  const data=status==='input'?base.get(file)!:load(path.join(root,'files',file),bytes);
+  const data=status==='input'?smallContent(base.get(file)!,limit):load(path.join(root,'files',file),bytes);
   if(data.length!==bytes||transferDigest(data)!==sha256)fail('接力材料已变化，请重新预览');
   const text=textFile(data);
   if(text===undefined||!Buffer.from(text).equals(data))fail('仅可选择能完整预览的 UTF-8 文本');

@@ -17,6 +17,8 @@ export async function isolated(t){
     export {deskAction,listJobs,describe} from './src/application/workbench.js'
     export {submitDesk} from './src/application/submissions.js'
     export {loadInstructions,checkInstructionReceipts} from './src/extensions/runtime.js'
+    export {nativeTaskSkills} from './src/extensions/native-skills.js'
+    export {nativeSkill} from './src/extensions/instruction-profile.js'
     export {closeStorage} from './src/storage/database.js'
     export {state} from './src/policy.js'
     export {prepareJob} from './src/state.js'

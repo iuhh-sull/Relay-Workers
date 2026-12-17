@@ -1,16 +1,17 @@
+import {contentHash,equalContent,type Content} from '../permissions/file-content.js';
 import {z} from 'zod';
 import {createTwoFilesPatch} from 'diff';
 import {read,snapshot,type RecordJob} from '../state.js';
 import {clean,fail,safeName,textFile} from '../policy.js';
 import {answerKey,checkFor,decisionFor} from '../artifacts/outcome.js';
-import {inspect,sha256} from '../artifacts/review.js';
+import {inspect} from '../artifacts/review.js';
 import {store} from '../storage/database.js';
 import {head} from '../sessions/events.js';
 
 const stamp=z.strictObject({job_id:z.uuid(),expected_version:z.int().positive(),reply:z.int().nonnegative()});
 const request=z.strictObject({left:stamp,right:stamp,file:z.string().min(1).max(200).optional()});
 const normalize=(name:string)=>safeName(name).normalize('NFC').toLowerCase();
-const digest=(value:Buffer|undefined)=>value===undefined?null:sha256(value);
+const digest=(value:Content|undefined)=>value===undefined?null:contentHash(value);
 
 function summary(r:RecordJob){
  const verification=checkFor(r),decision=decisionFor(r);
@@ -55,8 +56,8 @@ function compare(a:Side,b:Side,key:string){
   !a.changes.has(key)?'right_only':!b.changes.has(key)?'left_only':'conflict';
  return {file,left,right,state};
 }
-function render(file:string,a?:Buffer,b?:Buffer){
- if(!a&&!b||a&&b&&a.equals(b))return {reason:'两份最终内容相同，没有文本差异'};
+function render(file:string,a?:Content,b?:Content){
+ if(equalContent(a,b))return {reason:'两份最终内容相同，没有文本差异'};
  if((a?.length??0)+(b?.length??0)>300000)return {reason:'文件较大，请分别下载后核对'};
  const left=a?textFile(a):'',right=b?textFile(b):'';
  if(left===undefined||right===undefined)return {reason:'二进制文件，请分别下载后核对'};

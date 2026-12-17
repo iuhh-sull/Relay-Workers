@@ -98,6 +98,7 @@ test('FIFO 去重、失效版本、排序回滚、消息撤回和检查点相互
  assert.throws(()=>api.persist(old),/世代/);
  assert.deepEqual(api.eventsSince(id,3).map(x=>x.event),[4,5,6,7,8,9]);
  assert.equal(api.flushOutbox(),0);
+ r.status='answered';api.persist(r);
 });
 
 test('注入 SQLite 失败时状态、消息、事件、操作号、检查点一起回滚',()=>{
@@ -312,6 +313,7 @@ test('两个进程同时领取队首，进程退出后保留不明回执，核�
  assert.equal(cleared.deleted,1);
  assert.deepEqual(api.clearMessages(id,version,'clear'),cleared);
  assert.deepEqual(api.messages(id),[]);
+ r.status='answered';api.persist(r);
 });
 
 test('进程意外退出后的执行核对、检查点和租约清理可重复运行',async()=>{

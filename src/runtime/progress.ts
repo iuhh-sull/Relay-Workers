@@ -1,3 +1,4 @@
+import {equalContent,smallContent} from '../permissions/file-content.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
@@ -29,6 +30,22 @@ function scope(r:RecordJob){
 function localScope(r:RecordJob){
  return hash(JSON.stringify([r.id,r.revision,r.staged,r.provider,r.backend,r.model,r.assistant_id,r.job,r.context?.included]));
 }
+// Only a local settings edit can carry an existing checkpoint forward. Match
+// its original binding before updating the metadata, never rewrite the delta.
+export function rebindProgress(previous:RecordJob,next:RecordJob){
+ const c=next.context;
+ if(!c)return;
+ if(c.workPoint){
+  if(c.workPoint.scope!==scope(previous))fail('工作副本与原任务设置不符，未修改检查点');
+  c.workPoint={...c.workPoint,scope:scope(next),localScope:localScope(next)};
+ }
+ if(c.localPoint){
+  const point=c.localPoint;
+  if(point.localScope?point.localScope!==localScope(previous):point.scope!==scope(previous))
+   fail('保存的副本与原任务设置不符，未修改检查点');
+  c.localPoint={...point,localScope:localScope(next)};
+ }
+}
 export function retireWork(r:RecordJob){
  const c=r.context;
  if(!c?.workPoint)return;
@@ -50,7 +67,7 @@ export async function freezeWork(r:RecordJob,base:Files,collect:()=>Promise<File
   const after=await collect();
   excluded=after.excluded;
   for(const [file,data] of after){
-   if(!base.get(file)?.equals(data))changes.push([file,data.toString('base64')]);
+   if(!equalContent(base.get(file),data))changes.push([file,smallContent(data).toString('base64')]);
   }
   if(!excluded)for(const file of base.keys())if(!after.has(file))changes.push([file,null]);
  }

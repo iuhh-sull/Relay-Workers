@@ -43,15 +43,16 @@ export function budgetMatches(snapshot:Budget,configured?:Budget){
 }
 // This is a local reservation for clients outside the task database, never a
 // measurement of other windows. byProvider already limits this plugin alone.
-export function providerBudget(provider:string,ceiling:number,configured?:Budget|null){
+export function providerBudget(provider:string,ceiling:number,configured?:Budget|null,occupiedJobIds:readonly string[]=[]){
  const budget=configured===null?null:readBudget(configured);
- if(!budget)return {ceiling,external:null,limit:0};
+ const occupied_job_ids=[...new Set(occupiedJobIds)].sort();
+ if(!budget)return {ceiling,external:null,limit:0,occupied:occupied_job_ids.length,occupied_job_ids};
  const site=budget.sites?.[provider];
  ceiling=site?.concurrency??ceiling;
  const external=site?.reserved?site.reserved.main+site.reserved.other:legacySite(provider)?
   budget.externalSlots?.[provider as keyof NonNullable<Budget['externalSlots']>]??legacySite(provider)!.external:0;
  const limit=site?.paused?0:Math.min(Math.max(0,ceiling-external),budget.byProvider?.[provider]??ceiling);
- return {ceiling,external,limit};
+ return {ceiling,external,limit,occupied:occupied_job_ids.length,occupied_job_ids};
 }
 
 export function resourceLimits(occupied:number,sample:Sampler=sampleProcess,configured?:Budget){
@@ -66,8 +67,7 @@ export function resourceLimits(occupied:number,sample:Sampler=sampleProcess,conf
  if(!parsed)blocked.push('invalid_budget');
  let free=Math.max(0,(budget.slots??17)-occupied);
  if(!free)blocked.push('global_slots');
- // A measured ceiling is a gate. Per-slot reservations also constrain the
- // number of environments including tasks still awaiting confirmation.
+ // Reserve headroom for active turns and short-lived admission holds.
  const restrict=(kind:string,headroom:number|null,perSlot?:number)=>{
   if(headroom===null){blocked.push(kind+'_unknown');return}
   const available=headroom<=0?0:perSlot?Math.max(0,Math.floor(headroom/perSlot)-occupied):Infinity;

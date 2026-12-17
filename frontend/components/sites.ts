@@ -1,4 +1,6 @@
 import {action,isRecord,type Data} from './protocol.js'
+import {magpieName} from '../../shared/magpie.js'
+import {magpieCard,wireMagpieCards} from './magpie.js'
 import {btn,e,label,pairs,pre} from './view.js'
 import {continuityFields,continuitySummary,readContinuity,updateContinuity} from './continuity.js'
 
@@ -69,14 +71,16 @@ function accessSummary(row:Data){
 
 function accessFields(name:'url'|'baseURL',row:Data={}){
  const local=row.endpoint_scope==='loopback'
- return `<label>接入类型<select name="endpoint_scope">
+ return `<button type="button" data-magpie>填入 Magpie 默认地址</button>
+  <label>接入类型<select name="endpoint_scope">
    <option value="public">公开 HTTPS 站点</option>
    <option value="loopback" ${local?'selected':''}>本机回环网关（Magpie / LiteLLM / Ollama）</option>
   </select></label>
   <label>API 基础地址<input type="url" name="${name}" required maxlength="1024" value="${e(row.baseURL??'')}" spellcheck="false"></label>
   <fieldset data-local-gateway ${local?'':'hidden disabled'}><legend>本机回环服务</legend>
-   <button type="button" data-magpie>填入 Magpie 默认地址</button>
    <small>仅限 http://127.0.0.1:端口 或 http://[::1]:端口，附上 /v1 等基础路径。登记不发起请求。</small>
+   <label class="ack"><input type="checkbox" name="magpie_autostart" value="yes" ${isRecord(row.magpie)&&row.magpie.enabled?'checked':''}>随 Relay 启动 Magpie</label>
+   <small>保存后立即检查。仅启动已安装的 Magpie 网关，不改系统启动项。</small>
    <label class="ack"><input type="radio" name="auth_mode" value="none" ${row.auth_mode!=='vault'?'checked':''}>本机无需独立密钥，发送占位 Bearer</label>
    <label class="ack"><input type="radio" name="auth_mode" value="vault" ${row.auth_mode==='vault'?'checked':''}>使用本机 DPAPI 密钥（如 Gateway Key）</label>
    <label class="ack"><input type="checkbox" name="confirmed_local" value="yes" required>我确认该地址为本机回环服务</label>
@@ -93,6 +97,11 @@ function wireAccessFields(name:'url'|'baseURL'){
  const scope=form.querySelector<HTMLSelectElement>('[name=endpoint_scope]')!
  const local=form.querySelector<HTMLFieldSetElement>('[data-local-gateway]')!
  const address=form.querySelector<HTMLInputElement>('[name='+name+']')!
+ const provider=form.querySelector<HTMLInputElement>('[name=provider]')
+ const magpie=form.querySelector<HTMLInputElement>('[name=magpie_autostart]')!
+ let manual=false
+ magpie.onchange=()=>{manual=true}
+ if(provider)provider.oninput=()=>{if(!manual)magpie.checked=magpieName(provider.value.trim())}
  const clear=()=>{form.querySelector<HTMLInputElement>('[name=confirmed_local]')!.checked=false}
  const update=(changed:boolean)=>{
   const active=scope.value==='loopback'
@@ -104,16 +113,23 @@ function wireAccessFields(name:'url'|'baseURL'){
    if(active)form.querySelector<HTMLInputElement>('[name=auth_mode][value=none]')!.checked=true
   }
  }
- address.oninput=clear
+ address.oninput=()=>{
+  clear()
+  if(!manual)magpie.checked=!!provider&&magpieName(provider.value.trim())
+ }
  scope.onchange=()=>update(true)
- local.querySelector<HTMLButtonElement>('[data-magpie]')!.onclick=()=>{
+ form.querySelector<HTMLButtonElement>('[data-magpie]')!.onclick=()=>{
+  if(scope.value!=='loopback'){scope.value='loopback';update(true)}
+  if(provider&&!provider.value.trim())provider.value='magpie'
   address.value='http://127.0.0.1:3425/v1'
+  magpie.checked=true
+  manual=false
   clear()
   address.focus()
  }
  update(false)
 }
-function accessValues(fields:Record<string,string>,baseURL:string){
+function accessValues(fields:Record<string,string>,baseURL:string,provider:string,known=false){
  const local=fields.endpoint_scope==='loopback'
  if(local&&fields.confirmed_local!=='yes')throw Error('请确认该地址为本机回环服务')
  if(local&&!/^http:\/\/(?:127\.0\.0\.1|\[::1\]):\d{1,5}(?:\/|$)/.test(baseURL))
@@ -121,16 +137,18 @@ function accessValues(fields:Record<string,string>,baseURL:string){
  if(!local&&new URL(baseURL).protocol!=='https:')throw Error('公开站点需要 HTTPS，如为本机网关请切换接入类型')
  return {endpoint_scope:local?'loopback':'public',auth_mode:local?fields.auth_mode:'vault',
   upstream_gateway:fields.upstream_gateway==='yes',strict_destination:fields.strict_destination==='yes',
-  ...(local?{confirmed_local:true}:{})}
+  ...(local?{confirmed_local:true}:{}),
+  ...(local&&(known||magpieName(provider)||fields.magpie_autostart==='yes')?{magpie_autostart:fields.magpie_autostart==='yes'}:{})}
 }
 
 export async function sitesDialog(dialog:Dialog,provider?:string,refresh?:()=>void){
- const {sites,hash,commands}=await action('local_sites',{op:'list'})
+ const {sites,hash,commands,registry_hash}=await action('local_sites',{op:'list'})
  if(!Array.isArray(sites)||typeof hash!=='string')throw Error('请重新读取站点设置')
  if(!provider){
   dialog('站点与限额',`<div class="row">${btn('siteNew','登记新站点')}</div><p>登记和调整均在本机完成。限额影响共用该数据目录的助手。</p>`+
    sites.map(s=>`<section class="scopeCard"><div class="row"><strong>${e(label(s.provider))}</strong>
     ${btn('siteEdit','查看与调整',s.provider)}</div><p>${e(s.site)} · ${e(s.model)}</p>
+    ${magpieCard(s)}
     <p>${e(accessSummary(s))}</p><p>本机凭据 · ${s.auth_mode==='none'?'本地占位（无需 SetKey）':s.credential_available==null?'需在 Windows 检查':s.credential_available?'已配置':'未配置'}</p>
     <div class="wrap">${btn('siteCatalog','测试目录连通',s.provider)}
      ${s.backend==='codex'&&!s.policy?.paused?btn('siteClient','客户端配置',s.provider):''}
@@ -139,6 +157,7 @@ export async function sitesDialog(dialog:Dialog,provider?:string,refresh?:()=>vo
     ${s.policy?.models?.length?`<p>允许模型 · ${e(s.policy.models.join('、'))}</p>`:''}
     ${pairs([['自动压缩',continuitySummary(s.effective_continuity)],['可用名额 / 插件上限',s.available+' / '+s.budget.limit],['并发池',s.pool==='shared'?'其他站点共享':'本站独立'],
       ['请求 / Token',s.rolling?.requests==null?'暂无数据':s.rolling.requests+' / '+s.rolling.tokens]])}</section>`).join(''))
+  wireMagpieCards(registry_hash)
   return
  }
  const row=sites.find(s=>s.provider===provider)
@@ -209,15 +228,16 @@ export async function registerDialog(dialog:Dialog,refresh:()=>Promise<void>){
    if(!/^[A-Za-z0-9][A-Za-z0-9.:/_-]{0,95}$/.test(model))throw Error('模型名称格式有误')
    const operation_id=crypto.randomUUID()
    const result=await action('local_sites',{op:'register',operation_id,expected_hash:registry_hash,
-    provider,baseURL,model,...accessValues(fields,baseURL),manual_model:fields.manual_model==='yes',
+    provider,baseURL,model,...accessValues(fields,baseURL,provider),manual_model:fields.manual_model==='yes',
     ...(fields.continuity_enabled==='on'?{continuity:{enabled:true}}:{})})
    if(!result.ok||result.operation_id!==operation_id||result.provider!==provider||result.model!==model||
       !new RegExp('^WORKER_'+provider.toUpperCase().replaceAll('-','_')+'_KEY(?:_[A-F0-9]{16})?$').test(String(result.credential_name)))
     throw Error('未收到匹配的登记回执，请重新核对站点列表')
    await refresh()
    dialog('已登记 · '+provider,`<p>尚未连接站点。默认模型为 ${e(model)}，新建任务时可手动选择本站。</p>
-    ${registrationGuide(result).replace('<details>','<details open>')}
+    ${magpieCard(result)}${registrationGuide(result).replace('<details>','<details open>')}
     <div class="wrap">${btn('siteCatalog','测试目录连通',provider)}${btn('siteEdit','设置站点限额',provider)}${btn('siteLimits','返回站点列表')}</div>`)
+   wireMagpieCards(result.registry_hash,true)
   })
  wireAccessFields('baseURL')
 }
@@ -237,14 +257,17 @@ export async function editSiteDialog(dialog:Dialog,id:string,remove:boolean,refr
   if(r.provider!==id||r.operation_id!==operation_id)throw Error('未确认操作结果，请刷新')
   await refresh()
   if(remove)await sitesDialog(dialog)
-  else dialog('已更新 · '+id,`<p>请核对模型和认证方式。${r.auth_mode==='none'?'':'更换地址后需设置该地址专用的凭据。'}</p>${registrationGuide(r)}${btn('siteLimits','返回站点列表')}`)
+  else {
+   dialog('已更新 · '+id,`<p>请核对模型和认证方式。${r.auth_mode==='none'?'':'更换地址后需设置该地址专用的凭据。'}</p>${magpieCard(r)}${registrationGuide(r)}${btn('siteLimits','返回站点列表')}`)
+   wireMagpieCards(r.registry_hash,true)
+  }
  }
  if(remove)return dialog('注销自定义站点',`<p>从站点列表移除 ${e(id)} · ${e(row.site)}。保留历史任务、限额和本机凭据。有未完成任务时无法注销。</p>`,'确认注销',()=>submit({}))
  dialog('编辑站点 · '+id,`${accessFields('url',row)}
   <label>默认模型<input required name="model" maxlength="96" value="${e(row.model)}"></label>
   <label class="ack"><input type="checkbox" name="manual" ${row.manual_model?'checked':''}>跳过目录查询，使用确认的模型</label>
   <p>有任务绑定时不能修改。更换地址不会沿用原站凭据。旧授权需按实际绑定重新核对。</p>`,
-  '保存到本机',f=>submit({baseURL:f.url.trim(),model:f.model.trim(),manual_model:!!f.manual,...accessValues(f,f.url.trim())}))
+  '保存到本机',f=>submit({baseURL:f.url.trim(),model:f.model.trim(),manual_model:!!f.manual,...accessValues(f,f.url.trim(),id,!!row.magpie)}))
  wireAccessFields('url')
 }
 export async function siteCatalog(dialog:Dialog,id:string){

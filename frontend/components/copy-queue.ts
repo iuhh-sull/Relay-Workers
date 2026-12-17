@@ -1,3 +1,4 @@
+import {overLimit,projectNote,skipExcess,skippedRules} from './copy-limits.js'
 import {blockedCopyPath} from '../../shared/copy-path.js'
 import {CopyIgnore} from '../../shared/copy-ignore.js'
 import {pickedFiles,droppedFiles,localRules,type Candidate} from './copy-sources.js'
@@ -15,6 +16,10 @@ export function copyQueue(form:HTMLFormElement,update:()=>void){
  const dropped=el('dropCopies'),names=el('copyNames'),error=el('copyError'),summary=el('copyCount')
  const custom=el<HTMLTextAreaElement>('copyIgnore'),base=el<HTMLInputElement>('copyPrefix')
  const rules=el<HTMLInputElement>('ignoreFile'),remove=el<HTMLButtonElement>('removeIgnore'),status=el('ruleStatus')
+ const skip=el<HTMLButtonElement>('autoIgnoreOversize'),undo=el('undoIgnoreOversize'),download=el('downloadIgnore')
+ const skipHint=el('skipHint'),preview=el('copyNotesPreview')
+ const skipped=new Set<Candidate>()
+ let previewIndex=0
  const invalidImport='请检查单独导入的忽略文件'
  const resetRuleError=()=>{
   const notice=form.querySelector('#formError')
@@ -23,6 +28,7 @@ export function copyQueue(form:HTMLFormElement,update:()=>void){
   ruleError=false
  }
  let imported:{policy:CopyIgnore,name:string}|undefined,ruleError=false,loading=false
+ let batchError=''
  let all:Candidate[]=[],visible:Candidate[]=[],loose:CopyIgnore[]=[]
  let hidden=0,loaded=0,pending=0,revision=0,failed=false
  const target=(row:Candidate)=>[prefix(base.value),row.path.trim()||row.original].filter(Boolean).join('/')
@@ -37,6 +43,7 @@ export function copyQueue(form:HTMLFormElement,update:()=>void){
   const extra=[new CopyIgnore(custom.value),...loose]
   if(imported)extra.push(imported.policy)
   return all.filter(row=>{
+   if(skipped.has(row))return false
    if(imported&&row.file.name.normalize('NFC').toLowerCase()===imported.name)return false
    const {relative,original,root,path,policy}=row
    const current=path.trim()||original
@@ -47,6 +54,12 @@ export function copyQueue(form:HTMLFormElement,update:()=>void){
  }
  const count=()=>{
   const n=visible.filter(x=>x.checked)
+  const tooLarge=overLimit(visible)
+  skip.hidden=!tooLarge
+  skip.disabled=!!(pending||loading||failed)
+  undo.hidden=download.hidden=!skipped.size
+  skipHint.textContent=skipped.size?t('筛选已应用。可将下载的规则放到原项目根目录，或合并到已有规则中。'):''
+  if(!failed)error.textContent=batchError||(tooLarge?t('已超过浏览器上传上限。自动筛选会优先保留项目说明与代码。'):'')
   summary.textContent=t(`已选 ${n.length} 个 · ${n.reduce((s,x)=>s+x.file.size,0).toLocaleString()} 字节 · 已忽略 ${hidden+all.length-visible.length} 个 · 已载入 ${loaded+Number(!!imported)} 份规则`+
    (loose.length?' · 单独追加的规则用于整份清单，清空选择后移除':'')+
    (pending||loading?' · 正在读取本机规则':''))
@@ -56,19 +69,46 @@ export function copyQueue(form:HTMLFormElement,update:()=>void){
   try{
    visible=filter()
    failed=false
-   error.textContent=visible.length>500?t('符合条件的文件超过 500 个，请先补充忽略规则或分批选择。'):''
+   previewIndex++;preview.hidden=true
   }catch{
    failed=true
    error.textContent=t('请核对忽略规则、目录前缀和副本相对路径')
    return
   }
   names.innerHTML=localize(visible.slice(0,500).map(({file:f,checked,path},i)=>`<div class="copyEntry"><label class="ack"><input type="checkbox" ${checked?'checked':''} data-copy="${i}"><span>${e(f.name)} · ${f.size} 字节</span></label>
-    <input data-copy-path="${i}" aria-label="副本相对路径" maxlength="200" placeholder="${e(f.name)}" value="${e(path)}"><button type="button" data-remove-copy="${i}">移除</button></div>`).join(''))
+    <input data-copy-path="${i}" aria-label="副本相对路径" maxlength="200" placeholder="${e(f.name)}" value="${e(path)}"><span class="wrap">${projectNote(f.name)?`<button type="button" data-preview-copy="${i}">预览说明</button>`:''}<button type="button" data-remove-copy="${i}">移除</button></span></div>`).join(''))
   update()
   count()
   names.dispatchEvent(new Event('change',{bubbles:true}))
  }
- names.addEventListener('click',ev=>{
+ skip.onclick=()=>{
+  save()
+  for(const row of skipExcess(visible))skipped.add(row)
+  draw()
+ }
+ undo.onclick=()=>{skipped.clear();draw()}
+ download.onclick=()=>{
+  const link=document.createElement('a')
+  const url=URL.createObjectURL(new Blob([skippedRules(skipped)],{type:'text/plain;charset=utf-8'}))
+  link.href=url;link.download='.relayignore';link.click()
+  setTimeout(()=>URL.revokeObjectURL(url),1000)
+ }
+ names.addEventListener('click',async ev=>{
+  const key=(ev.target as HTMLElement).dataset.previewCopy
+  if(key!==undefined){
+   const row=visible[Number(key)],seq=++previewIndex
+   if(!row||!projectNote(row.file.name))return
+   preview.hidden=false
+   preview.querySelector('h4')!.textContent=row.original+(row.file.size>65536?' · '+t('仅预览前 64 KiB'):'')
+   const body=preview.querySelector('pre')!
+   body.textContent=''
+   try{
+    const bytes=await row.file.slice(0,65536).arrayBuffer()
+    if(seq===previewIndex)body.textContent=new TextDecoder('utf-8').decode(bytes)
+   }catch{if(seq===previewIndex)body.textContent=t('无法预览说明，请重新选择文件')}
+   if(seq===previewIndex)preview.scrollIntoView({block:'nearest'})
+   return
+  }
   const i=(ev.target as HTMLElement).dataset.removeCopy
   if(i!==undefined){all=all.filter(x=>x!==visible[Number(i)]);draw()}
  })
@@ -85,13 +125,14 @@ export function copyQueue(form:HTMLFormElement,update:()=>void){
   try{
    const result=await read()
    if(version!==revision||!form.contains(picker))return
+   batchError=''
    loaded+=result.loaded
    if(result.loose)loose.push(result.loose)
    all=all.concat(result.accepted)
    hidden+=result.excluded
    draw()
   }catch{
-   if(version===revision)error.textContent=t('本批没有添加。请检查相对路径和忽略文件，规则文件应为 1 MiB 以内的 UTF-8 文本。')
+   if(version===revision)batchError=t('本批没有添加。请检查相对路径和忽略文件，规则文件应为 1 MiB 以内的 UTF-8 文本。')
   }finally{
    if(version===revision){pending--;count()}
   }
@@ -140,7 +181,7 @@ export function copyQueue(form:HTMLFormElement,update:()=>void){
  }
  custom.oninput=base.oninput=draw
  el('clearCopies').onclick=()=>{
-  revision++;all=[];loose=[];pending=hidden=loaded=0
+  revision++;batchError='';all=[];skipped.clear();loose=[];pending=hidden=loaded=0
   draw()
  }
  queues.set(picker,{read(){
@@ -163,7 +204,7 @@ export function copyQueue(form:HTMLFormElement,update:()=>void){
  return ()=>visible.length
 }
 
-export async function chosenCopies(form:HTMLFormElement,level:string){
+export async function chosenCopies(form:HTMLFormElement,level:string,binary=false){
  const input=form.querySelector<HTMLInputElement>('#inputCopies')!
  if(input.disabled||!['read','write','exec'].includes(level))return []
  const files=queues.get(input)!.read()
@@ -171,7 +212,7 @@ export async function chosenCopies(form:HTMLFormElement,level:string){
  const size=files.reduce((sum,{f})=>sum+f.size,0)
  if(files.some(({f})=>f.size>32*1024*1024)||size>64*1024*1024)throw Error('副本单个最多 32 MiB，合计最多 64 MiB')
  if(level==='read'&&!files.length)throw Error('请先选择可供助手读取的文件')
- if(size>6*1024*1024)return files.map(({f,relative_path})=>({file:f.name,relative_path,data:'',blob:f}))
+ if(binary||size>6*1024*1024)return files.map(({f,relative_path})=>({file:f.name,relative_path,data:'',blob:f}))
  return Promise.all(files.map(async ({f,relative_path})=>{
   const data=new Uint8Array(await f.arrayBuffer())
   let result=''

@@ -1,3 +1,4 @@
+import {type Content,contentHash,equalContent} from '../permissions/file-content.js';
 import {checkCopyText} from '../permissions/material.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,7 +17,7 @@ const artifact=z.object({
  bytes:z.int().min(0).max(33554432),sha256:z.string()
 });
 const manifest=z.object({artifacts:z.array(artifact).max(1000),skipped:z.int().nonnegative()});
-const digest=(buf?:Buffer)=>buf===undefined?null:sha256(buf);
+const digest=(buf?:Content)=>buf===undefined?null:contentHash(buf);
 const key=(file:string)=>safeName(file).normalize('NFC').toLowerCase();
 
 function load(file:string,max:number){
@@ -163,7 +164,7 @@ export function followupCopy(r:RecordJob){
  if(unverified.length)fail(unverified[0]);
  if(r.job.network!=='disabled'&&r.job.bundle){
   const allowed=inputs(r.job);
-  if(files.size!==allowed.size||[...files].some(([f,b])=>!allowed.get(f)?.equals(b)))
+  if(files.size!==allowed.size||[...files].some(([f,b])=>!equalContent(allowed.get(f),b)))
    fail('联网副本已变化，需重新审核');
  }
  return files;

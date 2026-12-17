@@ -18,14 +18,17 @@
     <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="currentColor"/><path d="M7 22 14 10h9l-7 12m-6-5h12" fill="none" stroke="var(--inverse)" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/></svg>
     <span>Relay Workers</span>
   </button>
-  <select id="project" aria-label="项目筛选"><option value="">所有项目</option></select>
-  <label class="search" data-icon="search"><input type="search" id="query" placeholder="搜索任务、助手、模型…" aria-label="搜索已加载的会话" aria-keyshortcuts="Control+k Meta+k" title="搜索任务、助手或模型"><kbd>Ctrl K</kbd></label>
+  <div class="sessionFilters">
+    <select id="project" aria-label="项目筛选"><option value="">所有项目</option></select>
+    <label class="search" data-icon="search"><input type="search" id="query" placeholder="搜索会话" aria-label="搜索已加载的会话" aria-keyshortcuts="Control+k Meta+k" title="搜索任务、助手或模型"><kbd>Ctrl K</kbd></label>
+  </div>
   <button data-do="pending" data-icon="inbox" aria-label="待处理"><span class="wide">待处理</span><b id="count">—</b></button>
   <button data-do="settings" class="icon" aria-label="设置" title="设置" data-icon="settings"></button>
   <button data-do="theme" class="icon" id="themeMode" aria-label="切换黑白主题" title="黑白主题">◐</button>
   <select id="language" aria-label="语言" title="语言"><option value="zh">中文</option><option value="en">English</option></select>
   <button data-do="new" class="primary" data-icon="plus">新建<span class="wide">任务</span></button>
 </header>
+<div id="notice" role="alert" hidden><span></span><button data-do="hide" data-icon="close" aria-label="关闭通知"></button></div>
 <div class="strip"><span id="demoFlag" hidden>本地演练<span class="wide"> · 离线</span></span><strong>活动助手</strong><div id="activity"></div><button data-do="refresh" id="connection" title="刷新列表与详情">正在连接</button></div>
 <div class="workspace">
   <button class="shade" data-do="dismiss" aria-label="收起面板"></button>
@@ -65,12 +68,28 @@
         <article id="content" tabindex="0" aria-label="会话内容"></article>
         <section id="console" hidden>
           <div class="row terminal-tools">
-            <strong id="owner"></strong><small id="frames"></small>
+            <strong id="owner"></strong>
+            <button data-do="take" id="terminalTake">接管</button>
+            <span id="cliTools" hidden>
+              <button type="button" popovertarget="cliHelp" aria-label="Codex CLI 快捷键">/ 快捷键</button>
+              <aside id="cliHelp" popover="auto" aria-label="Codex CLI 快捷键">
+                <div class="row"><strong>Codex CLI</strong><button type="button" popovertarget="cliHelp" popovertargetaction="hide" data-icon="close" aria-label="关闭"></button></div>
+                <p>接管后，在终端输入以下快捷键。</p>
+                <dl>
+                  <div><dt><kbd>/</kbd></dt><dd>打开命令菜单</dd></div>
+                  <div><dt><kbd>/model</kbd></dt><dd>查看模型和推理档位</dd></div>
+                  <div><dt><kbd>/skills</kbd> · <kbd>$</kbd></dt><dd>查看隔离环境中的技能</dd></div>
+                  <div><dt><kbd>Esc</kbd></dt><dd>退出菜单</dd></div>
+                  <div><dt><kbd>Ctrl + Shift + F</kbd></dt><dd>在终端内查找</dd></div>
+                </dl>
+                <p>本任务仅可使用已确认的模型。更换模型请新建任务，调整推理档位请用「改档」。</p>
+              </aside>
+            </span>
+            <small id="frames"></small>
             <button data-do="smaller" aria-label="缩小字号">A−</button><button data-do="larger" aria-label="放大字号">A+</button>
             <button data-do="split" title="对话分屏" data-icon="side" aria-label="对话分屏"></button>
             <button data-do="full" title="终端全屏" data-icon="expand" aria-label="终端全屏"></button>
             <button type="button" id="termFind" title="在当前终端内查找 (Ctrl+Shift+F)" aria-expanded="false" aria-controls="termSearch">查找</button>
-            <button data-do="take" id="terminalTake">接管</button>
             <button data-do="pasteTerminal" id="terminalPaste" disabled>粘贴文本</button>
             <button data-do="effort" id="terminalEffort" disabled>改档</button>
           </div>
@@ -113,6 +132,5 @@
     <footer><button type="button" data-do="dismiss">返回</button><button type="submit" class="primary" id="submit"></button></footer>
   </form>
 </dialog>
-<div id="notice" role="alert" hidden><span></span><button data-do="hide" data-icon="close" aria-label="关闭通知"></button></div>
 <noscript>工作台需要本地 JavaScript 组件。</noscript>
 </body></html>

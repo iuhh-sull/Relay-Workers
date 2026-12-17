@@ -2,7 +2,7 @@
 
 ## 一次任务怎样流转
 
-主端审查待发送材料，选择角色、渠道、模型、档位和工具。MCP 的 `worker_spawn` 或工作台新建生成任务及输入快照。排队任务先等待资源和依赖。交互式渠道在本人确认后取得运行租约，启动隔离终端，网关负责请求和回执。任务收到答复后保留原副本供追问。回传的文件、差异和测试证据仍需独立验收，合并由主端决定。
+主端审查待发送材料，选择角色、渠道、模型、档位和工具。MCP 的 `worker_spawn` 或工作台新建生成任务及输入快照。排队任务先等待资源和依赖。交互任务在本人核对或匹配本机预先授权后申请运行名额，启动隔离终端，网关负责请求和回执。收到完整答复后释放站点名额，保留任务与副本供追问。回传的文件、差异和测试证据仍需独立验收，合并由主端决定。
 
 | 入口或目录 | 职责 | 交接点 |
 |---|---|---|
@@ -26,7 +26,7 @@
 | 默认工具 | 选择方式 |
 |---|---|
 | `worker_discover` | `view` 取 list、health、assistants 或 capabilities |
-| `worker_spawn` | `op` 取 spawn、batch 或 enqueue |
+| `worker_spawn` | `op` 取 project、spawn、batch 或 enqueue |
 | `worker_wait` | 传 job_id 或 job_ids，可传 after_event，等待超时保留任务 |
 | `worker_inspect` | `view` 取 status、events、result、usage、diagnostics、review 或 verify |
 | `worker_message` | `op` 取 send、list、jobs、edit、remove、reorder 或 clear |
@@ -36,6 +36,54 @@
 | `worker_memory` | 按 op 和准确作用域查询、添加或维护记忆 |
 
 新建操作使用唯一 `operation_id` 和 `expected_version=0`，更新时填写对应任务或配置版本。收到冲突回执先核对当前事件，避免重复提交。支持进度通知的客户端可传 `_meta.progressToken`。
+
+## 用主端 Agent 派发项目任务
+
+先调用 `worker_discover(view="list")`。`workspaces` 提供已授权工作区的摘要，`bundles` 也包括固定副本。主端可复用名称，新增目录时可代填本机路径，读取和保存新目录授权由本机工作台完成。
+
+首次派单可传下面的 `worker_spawn` 参数。把路径、站点编号和操作编号换成自己的值。
+
+```json
+{
+  "op": "project",
+  "folder": "D:\\Projects\\artwork",
+  "bundle": "artwork",
+  "provider": "magpie",
+  "task": "运行导出脚本的现有测试，报告失败原因",
+  "access": "exec",
+  "mode": "commands",
+  "operation_id": "artwork-01",
+  "expected_version": 0
+}
+```
+
+在回执的工作台链接里确认导入。`access` 可用 `read`、`write` 或 `exec`，分别对应只看文件、修改副本、修改并测试。`mode` 可用 `auto`、`commands` 或 `confirm`，分别对应自动开始、运行命令前问我、每次开始前问我。首次省略时通常建议 `exec` 和 `auto`，审查员仅能只读。首次不要传 `selected_files`。
+
+已授权工作区的下一单直接沿用站点、助手和上次保存的权限。
+
+```json
+{
+  "op": "project",
+  "bundle": "artwork",
+  "task": "检查本次修改的回归风险",
+  "operation_id": "artwork-02",
+  "expected_version": 0
+}
+```
+
+`auto_start_requested=true` 仅表示已申请自动开始。用 `worker_inspect` 核对任务状态。若工作台未能及时启动、授权已变或环境未准备好，打开原任务处理，避免重复派单。待确认回执中的 `confirmation_hint` 和 `workbench_shortcuts` 可帮助定位入口。
+
+### 固定副本和自定义参数
+
+对固定副本使用 `op="spawn"`。选择 `workspace="isolated-copy"`、`classification="approved-copy"` 和已登记的 `bundle`。如只交部分文件，`selected_files` 可填 `[{"file":"src/main.ts"}]`。没有已登记副本时，省略 `selected_files` 和 `file_access`，在原草稿补绑目录。
+
+| 需要的范围 | 参数组合 |
+|---|---|
+| 读取或修改文件 | `tools=["filesystem"]`，`file_access` 取 `read` 或 `write` |
+| 修改并运行命令 | `tools=["filesystem","shell"]`，省略 `file_access` |
+| 逐条审批命令 | 在执行权限上增加 `command_review=true` |
+
+参数不兼容时查看 `issues[].fields` 和 `issues[].allowed`。审核角色只允许读取。希望自动开始指定固定副本时，到「独立助手 → 权限上限」勾选交互站点和指定的项目包。固定副本校验已授权文件内容，工作区按目录授权筛选新快照。
 
 ## 消息、状态和故障边界
 
