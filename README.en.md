@@ -38,11 +38,11 @@ Supports local OpenAI Responses streaming gateways already running on your machi
 
 Task, assistant, and project memories are stored in SQLite with AES-256-GCM encryption and a host HMAC rather than plaintext. Project instruction extensions (each `.md` ≤ 32 KiB; up to 16 per task, ≤ 64 KiB total) are registered, enabled, approved by you, and assembled with HMAC-SHA-256 receipts. Task databases, copies, and monitoring records can be relocated to a new empty directory via **Settings → Storage & WSL**.
 
-![Workbench main view with 4+1 layout and Task Settings drawer](docs/images/workbench-main.png)
+![Workbench main view (English UI) with 4+1 layout and Task Settings drawer](docs/images/workbench-main-en.png)
 
-![New Task copy filter and scope review](docs/images/new-task-scope.png)
+![New Task copy filter and scope review (English UI)](docs/images/new-task-scope-en.png)
 
-![Local loopback gateway (Magpie) registration form](docs/images/local-gateway-setup.png)
+![Local loopback gateway (Magpie) registration form (English UI)](docs/images/local-gateway-setup-en.png)
 
 ## Prerequisites
 
