@@ -52,6 +52,7 @@ export type Detail = Omit<Job,'id'|'title'> & GatewayFlags & {
   reviews?:{id:string;reply:number;assistant_id:string;provider:string;current:boolean;status:string}[]
   permission_notice?:{alternative:string,allowed:string[],replanned:boolean,executed?:boolean|null,message?:string,reason?:string}
   tool_status?:{version:number,enabled:string[],pending:string[],connected:boolean,terminal:string,adapter?:string,declared:string[],
+    code_entries?:{name:string,call_type:string}[],
     native_exec?:boolean,command_running:boolean,reload?:{state:string,message?:string},requested:{list_files:boolean,read_file:boolean,write_file:boolean,run:string,web_search:boolean},
     effective:{list_files:boolean,read_file:boolean,write_file:boolean,run:string,web_search:boolean},
     last_denial?:{tool:string,stage:string,message:string,reason:string,alternative:string,executed:boolean|null}}

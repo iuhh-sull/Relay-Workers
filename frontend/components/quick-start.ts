@@ -9,7 +9,7 @@ const presets=[
     hint:'说明公开问题、时间范围和需要的出处。'},
   {id:'read',name:'审阅文件',scope:'只读选中的副本',icon:'board',level:'read',role:'reviewer',
     hint:'选择已脱敏的副本，说明希望重点核对的部分。'},
-  {id:'write',name:'编写代码',scope:'读写副本 · 不执行',icon:'plus',level:'write',role:'developer',
+  {id:'write',name:'编写代码',scope:'修改并测试 · 仅限副本',icon:'plus',level:'exec',role:'developer',
     hint:'描述接口、预期输出和文件名。可从空目录开始。'},
   {id:'exec',name:'测试或建模',scope:'副本内执行 · 断网',icon:'terminal',level:'exec',role:'analyst',
     hint:'提供公开样本和测试标准，列明希望取回的文件。'}
@@ -37,8 +37,10 @@ export function applyPreset(form:HTMLFormElement,key:string){
   const search=form.elements.namedItem('public_search') as HTMLInputElement|null
   if([...role.options].some(o=>o.value===preset.role))role.value=preset.role
   role.dispatchEvent(new Event('change'))
-  const allowed=[...access.options].some(o=>o.value===preset.level&&!o.disabled)
+  const available=(level:string)=>[...access.options].some(o=>o.value===level&&!o.disabled)
+  const allowed=available(preset.level)
   if(allowed)access.value=preset.level
+  else if(key==='write')access.value=['write','read','text'].find(available)??'text'
   access.dispatchEvent(new Event('change'))
   if(search)search.checked=key==='search'&&!search.disabled
   if(!allowed||key==='search'&&!search?.checked){

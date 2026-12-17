@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {activeNames,initialTools,toolNames,describeTools,type BoxName,type Selection} from './toolset.js';
+import {activeNames,boxNames,initialTools,toolNames,describeTools,type BoxName,type Selection} from './toolset.js';
 import type {Job} from '../task-policy.js';
 
 export const reasons={
@@ -13,7 +13,7 @@ type Missing=typeof toolNames[number]|BoxName|'unavailable'|'format'|'path'|'pri
 type Stage='declaration'|'mapping'|'arguments'|'policy'|'executor';
 export function safeToolName(value:unknown){
  if(typeof value!=='string')return 'unknown';
- if(value==='edit_file'||toolNames.some(t=>t===value)||['functions.exec','functions.wait','web__run','exec_command','write_stdin','apply_patch','view_image','update_plan'].includes(value))return value;
+ if(value==='edit_file'||toolNames.some(t=>t===value)||['exec','wait','functions.exec','functions.wait','web__run','exec_command','write_stdin','apply_patch','view_image','update_plan'].includes(value))return value;
  return 'tool-'+createHash('sha256').update(value).digest('hex').slice(0,10);
 }
 export class CapabilityDenied extends Error{
@@ -36,8 +36,10 @@ export class CapabilityDenied extends Error{
   return this;
  }
 }
-export function deniedOperation(job:Job,denial:CapabilityDenied,choice:Selection=initialTools(job),version=0){
- const allowed=['text',...activeNames(choice)];
+export type ToolDenial=ReturnType<typeof deniedOperation>;
+export function deniedOperation(job:Job,denial:CapabilityDenied,choice:Selection=initialTools(job),version=0,
+ declared:readonly BoxName[]=boxNames,nativeExec=false,code=true){
+ const allowed=['text',...activeNames(choice,declared)];
  const alternative=['exec_command','write_stdin'].includes(denial.tool)&&choice.run==='confirm'?
   '本单设为逐条确认。请用 tools.mcp__box__run({argv:[程序名, ...参数]})，或在本次工具中允许命令并重载。':
   ['exec_command','write_stdin'].includes(denial.tool)&&choice.run==='off'?'本任务未开放执行命令。请在副本内执行模式下使用。':
@@ -50,5 +52,6 @@ export function deniedOperation(job:Job,denial:CapabilityDenied,choice:Selection
  return {code:'operation_denied',executed:denial.reason==='uncertain'?null:false,missing:denial.missing,
   tool:denial.tool,call_type:denial.call_type,stage:denial.stage,reason:denial.reason,policy_version:version,
   message:reasons[denial.reason],allowed,alternative,
-  guidance:describeTools(choice)+' 不要重放已执行的操作，不能自行扩大权限。'};
+  guidance:(code?describeTools(choice,declared,nativeExec):'按本轮工具声明继续，缺少工具时直接用文字回答。')+
+   ' 不要重放已执行的操作，不能自行扩大权限。'};
 }

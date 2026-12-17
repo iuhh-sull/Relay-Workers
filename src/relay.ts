@@ -11,9 +11,10 @@ import {connections,counters,observeHeaders,recordUsage} from './providers/clien
 import {checkEffort,modelLevels,nativePersistent,nativeUltra,validEffort} from './providers/effort.js';
 import {nativeRequest,receivedSummary} from './context/native.js';
 import {requestTools,clientTool,reserveCalls} from './providers/output.js';
-import {codeMode,declared,type Permit} from './providers/box-adapter.js';
+import type {Permit} from './providers/box-adapter.js';
+import {codeEntries,declared} from './providers/declarations.js';
 import {activeNames,describeTools,scopedJob,type LiveTools} from './permissions/toolset.js';
-import {CapabilityDenied} from './permissions/denial.js';
+import {CapabilityDenied,type ToolDenial} from './permissions/denial.js';
 import {attemptFor} from './transport/accounting.js';
 import {recover,openResponse,runtime,type RetryNotice,type Runtime} from './transport/retry.js';
 import {observeTurnFeedback} from './providers/turn-limits.js';
@@ -26,8 +27,8 @@ export class StreamInterrupted extends WorkerError {
 export type RelayHooks={
  authorize?:()=>void,preview?:(s:string)=>void,
  beforeCommit?:()=>void,
- committed?:(input:any[],output:any[],permits:Permit[])=>void,
- tools?:()=>LiveTools,inventory?:(mode:'code'|'direct'|'none')=>void,
+ committed?:(input:any[],output:any[],permits:Permit[],denials?:ToolDenial[])=>void,
+ tools?:()=>LiveTools,inventory?:(mode:'code'|'direct'|'none',entries:ReturnType<typeof codeEntries>)=>void,
  clock?:Runtime,request?:typeof fetch,deadline?:number,logicalRequest?:object
 };
 type Meter=RecordJob['meter']&{
@@ -76,11 +77,12 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
   }
   const tools=requestTools(v,j,auxiliary||!!compact);
   if(live&&!auxiliary&&!compact){
-   const code=codeMode(tools);
+   const entries=codeEntries(tools),code=entries.length>0;
    const direct=!code&&tools.some(t=>t.type==='function'||t.type==='namespace'&&['box','mcp__box'].includes(t.name));
-   hooks.inventory?.(code?'code':direct?'direct':'none');
+   hooks.inventory?.(code?'code':direct?'direct':'none',entries);
    if(code&&live.declared.length){
-    const text=describeTools(live.available,live.declared,live.nativeExec);
+    const text=describeTools(live.available,live.declared,live.nativeExec).replace('functions.exec',entries[0].name)+
+     (entries[1]?' 如果返回 cell ID，用 '+entries[1].name+'({cell_id}) 续等，不要重跑命令。':'');
     v.input.push({role:'developer',content:[{type:'input_text',text}]});
    }else if(direct&&live.version>0){
     // A long-lived client may retain an older declaration after revocation.
@@ -269,9 +271,9 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
     const usage=response.usage;
     const size=usage?.total_tokens??(usage?.input_tokens+usage?.output_tokens);
     if(Number.isSafeInteger(size)&&size>0)(r.context??={}).tokens=size;
-    await hooks.committed?.(v.input,output,result.permits??[]);
+    await hooks.committed?.(v.input,output,result.permits??[],result.denials);
     active.throwIfAborted();current();
-    m.tools+=calls.length+output.filter(it=>it.type==='web_search_call').length;
+    m.tools+=calls.length-result.denials.length+output.filter(it=>it.type==='web_search_call').length;
     r.summary=summary;r.partial_text=undefined;
     note(r,'已校验第 '+m.turns+' 轮响应 · 工具请求 '+calls.length)
    }

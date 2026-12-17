@@ -1,17 +1,18 @@
 import {createParser} from 'eventsource-parser';
 import {classify,Failure,failureEnvelope,withRetryHeaders} from '../limits.js';
 import {fail,type Job} from '../policy.js';
-import {checkItem,checkOutput,clientTool,incomplete} from '../providers/output.js';
+import {checkItem,checkEnvelope,checkSequence,checkToolIdentity,clientTool,incomplete} from '../providers/output.js';
 import {FrameBuffer} from './buffer.js';
-import {adaptCall,adaptedFrames,type Permit} from '../providers/box-adapter.js';
+import {adaptCall,adaptedFrames,failureCall,type Permit} from '../providers/box-adapter.js';
+import {codeMode,codeName,codeTarget} from '../providers/declarations.js';
 import type {LiveTools} from '../permissions/toolset.js';
-import {CapabilityDenied} from '../permissions/denial.js';
+import {CapabilityDenied,deniedOperation,type ToolDenial} from '../permissions/denial.js';
 import {isDeepStrictEqual} from 'node:util';
 
 type Options={diagnostic?:(message:string)=>void,signal:AbortSignal,now:()=>number,job?:Job,tools?:any[],live?:LiveTools,first?:()=>void,preview?:(text:string)=>void,
  feedback?:(body:unknown)=>void,usage?:(usage:any)=>void};
 const bytesLimit=12000000;
-export type Completed={frames:string,response:any,permits?:Permit[]};
+export type Completed={frames:string,response:any,permits?:Permit[],denials:ToolDenial[]};
 type Fragment={text:string,done?:string,index?:number,kind:string};
 const messageText=(it:any)=>it.content.map((p:any)=>p.text??p.refusal).join('');
 // Some relays reserialize JSON between argument deltas and the completed
@@ -126,14 +127,30 @@ export async function readEvents(res:Response,opts:Options):Promise<Completed>{
   if(!response.output?.length&&finished.length&&finished.every(it=>it.type==='message'))response.output=finished;
   const output=response.output;
   const changes=new Map<any,any>(),permits:Permit[]=[];
-  if(opts.live&&Array.isArray(output)){
-   for(const it of output)if(localCall(it)){
-    const change=adaptCall(it,opts.tools??[],opts.live);
+  const denials:ToolDenial[]=[],tools=opts.tools??[];
+  checkSequence(output,it=>{
+   const live=opts.live;
+   if(!live||!localCall(it)){
+    checkItem(it,true,opts.job,tools);
+    return it;
+   }
+   checkEnvelope(it,true);
+   checkToolIdentity(it.type==='mcp_call'&&it.call_id==null?{...it,call_id:it.id}:it);
+   try{
+    const change=adaptCall(it,tools,live);
+    checkItem(change.item,true,opts.job,tools,live.nativeExec);
     if(change.item!==it)changes.set(it,change.item);
     permits.push(...change.permits);
+    return change.item;
+   }catch(e){
+    if(!(e instanceof CapabilityDenied)||!opts.job||e.reason==='uncertain'||e.reason==='changed')throw e;
+    const denial=deniedOperation(opts.job,e.kind(it.type),live.available,live.version,live.declared,live.nativeExec,codeMode(tools));
+    const failed=failureCall(it,tools,denial);
+    changes.set(it,failed);
+    denials.push(denial);
+    return failed;
    }
-  }
-  checkOutput(changes.size?output.map((it:any)=>changes.get(it)??it):output,opts.job,opts.tools,opts.live?.nativeExec);
+  });
   const byId=new Map<string,any>(),byCall=new Map<string,any>();
   for(const it of output){
    if(it.id)byId.set(it.id,it);
@@ -151,7 +168,11 @@ export async function readEvents(res:Response,opts:Options):Promise<Completed>{
    if(seen.has(final)||!done&&doneItems.has(final))fail('重复输出项事件');
    seen.add(final);
    if(localCall(it)){
-    if(['name','namespace','call_id','server_label'].some(k=>(it[k]??null)!==(final[k]??null))||
+    const wrapper=codeName(it);
+    const sameName=it.name===final.name&&(it.namespace??null)===(final.namespace??null)||
+     opts.live&&wrapper&&wrapper===codeName(final)&&!!codeTarget(tools,wrapper,it)&&
+      isDeepStrictEqual(codeTarget(tools,wrapper,it),codeTarget(tools,wrapper,final));
+    if(!sameName||['call_id','server_label'].some(k=>(it[k]??null)!==(final[k]??null))||
        it.arguments!=null&&it.arguments!==''&&!sameArguments(it.arguments,final.arguments)||
        it.input!=null&&it.input!==''&&it.input!==final.input)fail('工具调用与完成事件不一致')
    }else if(it.type==='message'&&done){
@@ -168,7 +189,7 @@ export async function readEvents(res:Response,opts:Options):Promise<Completed>{
   }
   if(deltaText&&messages.map(messageText).join('')!==deltaText)incomplete('文字片段与完成事件不一致');
   frames.append('event: response.completed\ndata: '+JSON.stringify(ev)+'\n\n');
-  return {frames:adaptedFrames(frames.text(),response,changes),response,permits}
+  return {frames:adaptedFrames(frames.text(),response,changes),response,permits,denials}
  }
  let complete:Completed|undefined,plain:string|undefined,started=false;
  const parser=createParser({maxBufferSize:bytesLimit,onEvent({data,event}){

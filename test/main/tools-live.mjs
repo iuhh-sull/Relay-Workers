@@ -54,10 +54,9 @@ test('182 个副本，exec 断网，xhigh，真实 CLI 通过 box 读、写和 P
    const inventory=[...(body.tools??[]),...body.input.filter(t=>t.type==='additional_tools').flatMap(t=>t.tools)]
    console.log('声明位置',body.tools?.length,body.input.filter(x=>x.type==='additional_tools').map(x=>x.tools.length),'实际声明',JSON.stringify(inventory.map(outline)), 'box 方法', [...new Set(JSON.stringify(body).match(/mcp__box__\w+/g))])
   }
-  if(body.input.at(-1)?.role==='developer'&&JSON.stringify(body.input.at(-1)).includes('operation_denied'))return flat
   return calls[n-1]??message('DONE')
  })
- const r=await h.wait(r=>r.status==='answered'||r.context.awaitingInput)
+ const r=await h.wait(r=>r.status==='answered'||r.status==='interrupted')
  console.log('状态',r.status,'拒绝',r.context.permissionNotice,'执行数',r.timing?.tools)
  assert.equal(r.status,'answered')
  const facts=r.result.evidence.filter(x=>x.state==='finished')
@@ -84,6 +83,15 @@ const change=async(h,fields={},extra={})=>{
 }
 const send=(h,text)=>h.desk.deliver({operation_id:randomUUID(),text,expected_version:h.read().event})
 const answered=n=>r=>r.status==='answered'&&r.reply===n
+const toolOutput=(body,request)=>JSON.stringify(body?.input.find(x=>x.type?.endsWith('_call_output')&&x.call_id===request?.call_id)?.output??'')
+const assertDisabled=(r,body,request)=>{
+ const result=toolOutput(body,request)
+ assert.match(result,/operation_denied/)
+ assert.match(result,/disabled/)
+ assert.equal(r.context.lastToolDenial?.reason,'disabled')
+ assert.equal(r.context.lastToolDenial.executed,false)
+ assert.ok(!r.context.awaitingInput)
+}
 
 test('官方 CLI 原生 exec_command → write_stdin → apply_patch → 回收副本',{timeout:32000},async t=>{
  const call=(name,args)=>({type:'custom_tool_call',namespace:'functions',name:'exec',status:'completed',
@@ -139,10 +147,53 @@ test('官方 CLI 原生 exec_command → write_stdin → apply_patch → 回收�
  await h.finish()
 })
 
-test('原生命令直接调用可在子目录执行，关闭命令后拒绝下一次执行',{timeout:20000},async t=>{
+test('官方 CLI 缺少 namespace 的 exec → wait → apply_patch 保留真实调用和授权',{timeout:23000},async t=>{
+ const custom=(name,input)=>({type:'custom_tool_call',name,input,status:'completed',
+  id:'ctc_'+randomUUID(),call_id:'call_'+randomUUID()})
+ const cmd='sleep 1 && printf "CLI_WAIT_%d" 42'
+ const start=custom('exec','// @exec: {"yield_time_ms": 100}\ntext(await tools.exec_command('+JSON.stringify({cmd,yield_time_ms:3000})+'))')
+ const edit=custom('apply_patch','*** Begin Patch\n*** Add File: '+target+'\n+WAIT_OK\n*** End Patch\n')
+ let wait
+ const h=await stage(t,(body,n)=>{
+  if(n===1)return start
+  if(n===2){
+   const cell=/cell ID\s+([\w-]+)/i.exec(toolOutput(body,start))
+   if(!cell)return message('NO_CELL')
+   wait=fn('wait',{cell_id:cell[1],yield_time_ms:5000})
+   return wait
+  }
+  if(n===3)return edit
+  return message('DONE')
+ },{count:1})
+ const r=await h.wait(r=>answered(1)(r)||r.status==='interrupted')
+ const receipts=[start,wait,edit].map((c,i)=>toolOutput(h.requests[i+1],c))
+ const detail=JSON.stringify([r.activity.slice(-5),r.context.permissionNotice,r.error,receipts])
+ assert.equal(r.status,'answered',detail)
+ assert.ok(wait,detail)
+ assert.match(receipts[1],/CLI_WAIT_42/,detail)
+ assert.equal(r.result.answer,'DONE',detail)
+ assert.equal(h.requests.length,4,detail)
+ assert.equal(r.context.lastToolDenial,undefined,detail)
+ for(const body of h.requests){
+  const extra=body.input.filter(x=>x.role==='developer'&&x.type==='additional_tools').flatMap(x=>x.tools??[])
+  const declared=JSON.stringify([...(body.tools??[]),...extra])
+  assert.doesNotMatch(declared,/view_image/,'The CLI should not advertise disabled image access')
+ }
+ const finished=r.result.evidence.filter(e=>e.state==='finished')
+ assert.deepEqual(finished.map(e=>e.tool),['run','apply_patch'],detail)
+ assert.equal(finished[0].native,true,detail)
+ assert.equal(finished[0].code,0,detail)
+ assert.equal(finished[0].arguments_sha256,digest(JSON.stringify({command:cmd,seconds:0})),detail)
+ assert.equal(fs.readFileSync(path.join(r.result.folder,'files',target),'utf8'),'WAIT_OK\n')
+ await h.finish()
+})
+
+test('原生命令直接调用可在子目录执行，关闭命令后返回拒绝回执，读取缺失文件后仍能答复',{timeout:20000},async t=>{
  const run=fn('exec_command',{cmd:"printf '%s' 'native-ok' > proof.txt",workdir:'/work/sample'})
  const denied=fn('exec_command',{cmd:'touch forbidden.txt'})
- const h=await stage(t,(_,n)=>n===1?run:n===2?message('DONE'):denied,{count:2})
+ const missing=syntheticCall('read_file',{path:'sample/missing-program.py'})
+ const calls=[run,message('DONE'),denied,missing]
+ const h=await stage(t,(_,n)=>calls[n-1]??message('CONTINUED'),{count:2})
  const r=await h.wait(answered(1))
  const receipt=r.result.evidence.find(e=>e.state==='finished')
  assert.equal(receipt?.native,true)
@@ -152,10 +203,15 @@ test('原生命令直接调用可在子目录执行，关闭命令后拒绝下�
  assert.equal((await get(h)).native_exec,true)
  assert.equal((await change(h,{run:'off'})).tools.native_exec,false)
  send(h,'Check permission')
- const stopped=await h.wait(r=>r.context.awaitingInput)
- assert.equal(stopped.context.permissionNotice.executed,false)
+ const after=await h.wait(r=>answered(2)(r)||r.status==='interrupted')
+ assert.equal(after.status,'answered',JSON.stringify([after.error,after.context.permissionNotice,after.activity.slice(-5)]))
+ assert.equal(after.result.answer,'CONTINUED')
+ assert.equal(after.generation,r.generation)
+ assert.equal(h.requests.length,5)
+ assertDisabled(after,h.requests[3],denied)
+ assert.match(toolOutput(h.requests[4],missing),/not_found/)
  assert.equal(fs.existsSync(path.join(h.work,'forbidden.txt')),false)
- await h.finish('closed')
+ await h.finish()
 })
 
 test('原生 box 请求只有项目编号时，CLI 将读取回执关联到该编号',{timeout:25000},async t=>{
@@ -170,9 +226,10 @@ test('原生 box 请求只有项目编号时，CLI 将读取回执关联到该�
 
 test('原会话热撤写联动 Shell、冲突与幂等，拒绝后原地恢复，切换逐条审批和回退',{timeout:65000},async t=>{
  let step=0
+ const blocked=fn('write_file',{path:target,text:sample.toString()},'mcp__box')
  const h=await stage(t,(body,n)=>{
   if(step===0&&n===1)return flat
-  if(step===1)return write
+  if(step===1){step=0;return blocked}
   if(step===2){step=3;return write}
   if(step===4){step=5;return syntheticCall('run',{argv:['python3','-c','print(42)'],seconds:5})}
   return message('READY_'+n)
@@ -192,16 +249,15 @@ test('原会话热撤写联动 Shell、冲突与幂等，拒绝后原地恢复�
  await assert.rejects(change(h,before.requested,{confirmed:false}),/确认/)
  step=1
  const receipt=send(h,'尝试写入新文件')
- const suspended=await h.wait(r=>r.context.awaitingInput)
- assert.equal(suspended.context.permissionNotice.reason,'disabled')
- assert.equal(suspended.context.permissionNotice.executed,false)
+ const refused=await h.wait(answered(2))
+ assertDisabled(refused,h.requests.at(-1),blocked)
  assert.equal(h.api.messageReceipt(h.id,receipt.operation_id).delivered,true)
  assert.equal(fs.existsSync(path.join(h.work,target)),false)
  await change(h,(await get(h)).previous)
  assert.equal((await get(h)).effective.run,'allow')
  step=2
  send(h,'继续尚未执行的写入')
- const r=await h.wait(answered(2))
+ const r=await h.wait(answered(3))
  assert.equal(r.generation,first.generation)
  assert.equal(digest(fs.readFileSync(path.join(h.work,target))),digest(sample))
  assert.equal(digest(fs.readFileSync(path.join(h.work,source))),digest(plan))
@@ -215,7 +271,7 @@ test('原会话热撤写联动 Shell、冲突与幂等，拒绝后原地恢复�
  const request=mutation(h,await get(h),'reload')
  await h.api.deskAction(request)
  await h.api.deskAction(request)
- const loaded=await h.wait(r=>answered(3)(r)||r.context.toolRuntime?.reload?.state==='failed')
+ const loaded=await h.wait(r=>answered(4)(r)||r.context.toolRuntime?.reload?.state==='failed')
  assert.equal(loaded.context.toolRuntime.reload.state,'applied',JSON.stringify(loaded.context.toolRuntime.reload))
  assert.equal(loaded.generation,1)
  assert.equal((await get(h)).effective.run,'confirm')
@@ -228,12 +284,12 @@ test('原会话热撤写联动 Shell、冲突与幂等，拒绝后原地恢复�
  const asking=await h.wait(r=>r.context.approval)
  assert.equal(asking.context.approval.kind,'command')
  await change(h,{write_file:false})
- const denied=await h.wait(answered(4))
+ const denied=await h.wait(answered(5))
  assert.equal(denied.result.evidence.some(x=>x.tool==='run'),false)
  assert.equal(h.api.messageReceipt(h.id,enq).delivered,true)
  await change(h,before.requested)
  await h.api.deskAction(mutation(h,await get(h),'reload'))
- const back=await h.wait(answered(5))
+ const back=await h.wait(answered(6))
  assert.equal(back.generation,2)
  assert.equal((await get(h)).effective.run,'allow')
  assert.equal(digest(fs.readFileSync(path.join(h.work,target))),digest(sample))
@@ -369,14 +425,9 @@ test('本人选择本单前缀，后续同类命令自动执行，其他命令�
 })
 
 test('读写副本预声明不等于执行授权，批准后原 CLI 运行命令，无需重建或压缩',{timeout:32000},async t=>{
- let sent=false
- const h=await stage(t,(_,n)=>{
-  if(n===1)return write
-  if(n===2)return message('READY')
-  if(n===3)return run
-  if(!sent){sent=true;return run}
-  return message('HOT_RUN_OK')
- },{count:1,job:{tools:['filesystem'],file_access:'write'}})
+ const denied=syntheticCall('run',{command:'touch forbidden.txt'})
+ const calls=[write,message('READY'),denied,message('NO_ACCESS'),run]
+ const h=await stage(t,(_,n)=>calls[n-1]??message('HOT_RUN_OK'),{count:1,job:{tools:['filesystem'],file_access:'write'}})
  const before=await h.wait(answered(1))
  const policy=await get(h)
  assert.equal(policy.effective.run,'off')
@@ -384,9 +435,9 @@ test('读写副本预声明不等于执行授权，批准后原 CLI 运行命令
  assert.ok(!policy.enabled.includes('run'))
  const generation=before.generation
  send(h,'请求运行核对')
- const pending=await h.wait(r=>r.context.awaitingInput)
- assert.equal(pending.context.permissionNotice.executed,false)
- assert.equal(pending.context.permissionNotice.reason,'disabled')
+ const refused=await h.wait(answered(2))
+ assertDisabled(refused,h.requests.at(-1),denied)
+ assert.equal(fs.existsSync(path.join(h.work,'forbidden.txt')),false)
  await assert.rejects(change(h,{run:'allow'},{confirmed:false}),/确认/)
  const approved=(await change(h,{run:'allow'})).tools
  assert.equal(approved.effective.run,'allow')

@@ -375,7 +375,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    const priorTitles=titles();
    const send=()=>interactiveRelay(r,client,signal,{
     tools:rehearsal?undefined:()=>liveTools(r),
-    inventory(mode){const inv=inventory(r);if(inv)inv.adapter=mode},
+    inventory(mode,entries){const inv=inventory(r);if(inv){inv.adapter=mode;inv.code_entries=entries}},
     logicalRequest:x.logicalRequest??={},
     beforeCommit:live,
     deadline,authorize(){
@@ -389,7 +389,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      r.preview_text=s?clean(s).slice(-32000):undefined;
      if(!s||Date.now()-lastPreview>=250){lastPreview=Date.now();persistPreview(r)}
     },
-    committed(input:any[],out:any[],checks:Permit[]){
+    committed(input:any[],out:any[],checks:Permit[],denials=[]){
      live();
      if(x.auxiliary||x.committed)fail('无效的重复提交');
      if(x.compact){
@@ -402,7 +402,11 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      permits=checks;
      retireWork(r);
      recordInteractions(r,[],out);r.preview_text=undefined;
-     state();persist(r)
+     if(denials.length){
+      r.context!.lastToolDenial=denials.at(-1);
+      note(r,'工具调用未执行，已向原会话返回失败原因 · '+denials.length);
+     }
+     state();persist(r,undefined,denials.map(data=>({kind:'approval' as const,data})))
     }
    });
    network=(async()=>{

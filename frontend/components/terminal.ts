@@ -145,6 +145,12 @@ export class ConsoleView {
     // instead would also discard keys such as Shift+F3 (CSI 1;2 R).
     for (const id of [{final:'n'},{prefix:'?',final:'n'}])
       term.parser?.registerCsiHandler(id,params=>params.length===1&&params[0]===6)
+    // OSC 10 can also set OSC 11's background in its second slot. Keep
+    // the background black while preserving CLI color queries and ANSI cells.
+    for(const id of [10,11])term.parser?.registerOscHandler?.(id,data=>{
+      const background=data.split(';',2)[11-id]
+      return !!background&&background!=='?'
+    })
     term.open(this.host)
     term.onData(data=>{
       if (this.term!==term || !this.writable) return
@@ -160,13 +166,9 @@ export class ConsoleView {
   }
   private colors(){
     const style=rootStyle()
-    return {background:cssValue(style,'--terminal-bg','#101010'),
+    return {background:cssValue(style,'--terminal-bg','#000000'),
       foreground:cssValue(style,'--terminal-fg','#eeeeee'),
-      cursor:cssValue(style,'--terminal-cursor','#ffffff')}
-  }
-  theme(dark:boolean){
-    if(this.term)this.term.options.theme=this.colors()
-    this.search?.clearDecorations()
+      cursor:'#ffffff',cursorAccent:'#000000',selectionBackground:'#454545'}
   }
   find(text:string,previous=false,incremental=false) {
     if(!text){this.clearSearch();return false}
@@ -176,12 +178,9 @@ export class ConsoleView {
       this.term.loadAddon(addon)
       this.search=addon
     }
-    const style=rootStyle()
     const options={regex:false,incremental,decorations:{
-      matchBackground:cssValue(style,'--terminal-match','#777'),
-      matchOverviewRuler:cssValue(style,'--terminal-match-ruler','#aaa'),
-      activeMatchBackground:cssValue(style,'--terminal-match-active','#555'),
-      activeMatchColorOverviewRuler:cssValue(style,'--terminal-match-ruler','#aaa')
+      matchBackground:'#353535',matchOverviewRuler:'#aaaaaa',
+      activeMatchBackground:'#555555',activeMatchBorder:'#ffffff',activeMatchColorOverviewRuler:'#ffffff'
     }}
     return previous?this.search.findPrevious(text,options):this.search.findNext(text,options)
   }

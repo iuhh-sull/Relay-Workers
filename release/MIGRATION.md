@@ -12,9 +12,9 @@
 
 ## 核对实际入口
 
-新版管理脚本核对本地市场、缓存、版本和 MCP 的启动命令、参数及目录。若 `Install` 提示有同名 MCP，或 `Check` 未通过，可在本机执行 `codex mcp get relay-workers-v2 --json`。正确的启动方式为 `node server.mjs`，工作目录为当前 `CODEX_HOME` 下的 `plugins\cache\relay-local-v2\relay-workers\2.1.1`。手动添加的同名配置可能优先于插件，需先由本人核对来源。不要公开命令的完整输出，其中可能含有本地路径、环境变量和认证信息。
+新版管理脚本核对本地市场、缓存、版本和 MCP 的启动命令、参数及目录。若 `Install` 提示有同名 MCP，或 `Check` 未通过，可在本机执行 `codex mcp get relay-workers-v2 --json`。正确的启动方式为 `node server.mjs`，工作目录为当前 `CODEX_HOME` 下的 `plugins\cache\relay-local-v2\relay-workers\2.1.2`。手动添加的同名配置可能优先于插件，需先由本人核对来源。不要公开命令的完整输出，其中可能含有本地路径、环境变量和认证信息。
 
-## 从 2.0.x 升级到 2.1.1
+## 从 2.0.x 升级到 2.1.2
 
 已安装插件的用户请先保存任务并退出相关客户端，备份本地配置和任务数据。管理脚本会核对准确版本，请保留两个版本的完整目录。先在旧包目录运行 `.\manage.ps1 -Action Remove`，再在新包目录运行 `.\manage.ps1 -Action Install` 和 `.\manage.ps1 -Action Check`。注销插件会保留本地任务、凭据和隔离镜像。只使用解压版的用户可在新目录打开工作台。
 

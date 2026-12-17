@@ -4,11 +4,14 @@ import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {setTimeout as delay} from 'node:timers/promises'
 import assert from 'node:assert/strict'
-import {load,message,eventFrames,syntheticCall} from '../demo/official-cli.mjs'
+import {load,message,eventFrames,syntheticCall,assertDeniedReceipt} from '../demo/official-cli.mjs'
 const cleanup=[]
-const {api,work}=await load({after:fn=>cleanup.push(fn)},'standalone',(body,n)=>eventFrames(
+const write=()=>syntheticCall('write_file',{path:'receipt.txt',text:'confirmed'})
+const rejected=write(),approved=write()
+assert.notEqual(rejected.call_id,approved.call_id)
+const {api,work,requests}=await load({after:fn=>cleanup.push(fn)},'standalone',(body,n)=>eventFrames(
  n===1?syntheticCall('read_file',{path:'test.md'}):
- n===3||n===4?syntheticCall('write_file',{path:'receipt.txt',text:'confirmed'}):message('done '+n),body.model))
+ n===3?rejected:n===5?approved:message('done '+n),body.model))
 const id=randomUUID()
 const task=api.jobInput.parse({provider:'xingchi',approved_providers:['xingchi'],role:'general',model:'gpt-6.3-astra',
  task:'inspect sample',workspace:'isolated-copy',classification:'approved-copy',tools:['filesystem','shell'],network:'disabled',timeout:50})
@@ -44,14 +47,24 @@ try{
  await update(false)
  const a=enqueue('TRY_WRITE')
  process.stdout.write('\r\n__QUEUED_1__\r\n')
- const blocked=await wait(r=>r.context.awaitingInput)
- assert.equal(blocked.context.permissionNotice.reason,'disabled')
+ const blocked=await wait(r=>r.status==='answered'&&r.reply===2)
+ assert.equal(blocked.result.answer,'done 4')
+ assert.equal(requests.length,4)
+ assertDeniedReceipt(requests[3],rejected.call_id,'disabled')
+ assert.ok(!blocked.context.awaitingInput)
+ assert.equal(blocked.context.lastToolDenial.reason,'disabled')
+ assert.equal(blocked.context.lastToolDenial.executed,false)
+ assert.equal(blocked.meter.tools,first.meter.tools)
+ assert.equal(api.factsSince(id,0,'approval').filter(v=>v.data?.code==='operation_denied').length,1)
  assert.ok(a().delivered)
  assert.ok(!fs.existsSync(path.join(work,'receipt.txt')))
  await update(true)
  const b=enqueue('WRITE_APPROVED')
  process.stdout.write('\r\n__QUEUED_2__\r\n')
- const last=await wait(r=>r.reply===2)
+ const last=await wait(r=>r.status==='answered'&&r.reply===3)
+ assert.equal(last.result.answer,'done 6')
+ assert.equal(requests.length,6)
+ assert.ok(requests[5].input.some(x=>x.type==='custom_tool_call_output'&&x.call_id===approved.call_id))
  assert.equal(last.id,id)
  assert.equal(last.generation,first.generation)
  assert.equal(fs.readFileSync(path.join(work,'receipt.txt'),'utf8'),'confirmed')

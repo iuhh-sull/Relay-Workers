@@ -21,7 +21,7 @@ When mixing open-source models, local gateways, or third-party OpenAI-compatible
 - **Local copy filtering & redaction**: Applies nested `.gitignore`, `.relayignore`, and `.relayprivacy` rules before launch and shows exact file counts, bytes, and SHA-256. Project copies support **Standard**, **Large project** (up to 10,000 files, 8 GiB per file, 16 GiB total), and **Custom** limits.
 - **Kernel-level WSL2 isolation**: Runs the pinned Linux CLI inside WSL2 Ubuntu `amd64` with `systemd-run --user`, `bwrap`, Landlock, and `seccomp`. `/mnt/c`, `/run/WSL`, `/run/docker.sock`, and host credentials are not mounted. With per-command approval enabled, commands run as `argv` arrays (no `/bin/bash`), checked against `.rules` before prompting you to allow.
 - **Native Codex commands** are enabled automatically for interactive tasks with direct execution permission. Codex manages `exec_command` and `write_stdin`. Writable copies use the official `apply_patch` engine through Relay’s permission checks. See **Task tools** for availability.
-- **Live WebSocket terminal & capacity release**: Adapts to the UI theme, supports `/`, `/skills`, `$`, `/model`, and mid-run budget/idle adjustments. Answered sessions release provider concurrency slots immediately; idle terminals sleep after 10 minutes by default.
+- **Live WebSocket terminal & capacity release**: The live terminal and saved snapshots keep a pure black background in every theme. The terminal supports `/`, `/skills`, `$`, `/model`, and mid-run budget/idle adjustments. Answered sessions release provider concurrency slots immediately; idle terminals sleep after 10 minutes by default.
 - **Direct providers & local gateways**: Works with direct OpenAI Responses endpoints (keys stored in Windows DPAPI, optional multi-site failover) and local loopback gateways (Ollama, LiteLLM, Bifrost, Magpie). Registered local Magpie instances can start automatically with Relay.
 - **Host MCP & restricted clients**: Exposes 9 compact MCP tools by default via `relay-workers-v2` (set `RELAY_MCP_PROFILE=full` for all 35), plus `relay-restricted` for binding third-party clients to a single task or fixed copy.
 - **Portable skills & encrypted memory**: Edit and export selected assistant instructions and `SKILL.md` files as plain JSON (without credentials). Local memories are stored in SQLite with AES-256-GCM encryption.
@@ -49,7 +49,7 @@ Runtime dependencies and frontend assets are pre-bundled. No `npm install` neede
 
 ### 1. Download and open the Workbench
 
-Grab `Relay-Workers-2.1.1.zip` from [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.1.1), extract it to a new empty folder (keep hidden directories like `.agents`), and double-click `打开子代理工作台.cmd`.
+Grab `Relay-Workers-2.1.2.zip` from [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.1.2), extract it to a new empty folder (keep hidden directories like `.agents`), and double-click `打开子代理工作台.cmd`.
 
 <details>
 <summary>Optional: verify SHA256SUMS, unblock scripts, or launch from the extracted folder</summary>

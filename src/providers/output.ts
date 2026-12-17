@@ -1,11 +1,11 @@
 import {publicSearchArguments} from '../privacy.js';
 import {CapabilityDenied} from '../permissions/denial.js';
 import {access} from '../permissions/task.js';
-import {codeModeCalls} from '../permissions/code-mode.js';
+import {codeModeCalls,waitArguments} from '../permissions/code-mode.js';
 import {safeName} from '../permissions/material.js';
 import {fail,type Job} from '../policy.js';
 import {Failure} from '../limits.js';
-import {declared} from './box-adapter.js';
+import {codeName,declared} from './declarations.js';
 import {isNativeCommand} from './native-tools.js';
 
 export function incomplete(reason:string):never{
@@ -55,7 +55,7 @@ export function checkCapabilities(job:Job,tools:any,auxiliary:boolean){
 
 function authorize(job:Job,item:any,nativeExec=false):void{
  const {name,namespace}=item;
- if(item.type==='custom_tool_call'&&namespace==='functions'&&name==='exec'){
+ if(codeName(item)==='exec'){
   // Validate every operation before releasing any part of the response.
   for(const {name,args} of codeModeCalls(item.input)){
    authorize(job,{type:'function_call',name,arguments:JSON.stringify(args)},nativeExec);
@@ -65,8 +65,14 @@ function authorize(job:Job,item:any,nativeExec=false):void{
  const mode=access(job);
  const isBox=namespace==='mcp__box'||namespace==='box'||namespace==null;
  const key=name.replace(/^mcp__box__/,'');
+ if(codeName(item)==='wait'&&(mode||search(job))){
+  let args;
+  try{args=JSON.parse(item.arguments)}catch{throw new CapabilityDenied('format','format','arguments','functions.wait',item.type)}
+  waitArguments(args);
+  return;
+ }
  if(nativeExec&&mode==='exec'&&!job.command_review&&item.type==='function_call'&&
-    (namespace==null&&isNativeCommand(name)||namespace==='functions'&&name==='wait'))return;
+    namespace==null&&isNativeCommand(name))return;
  if(isBox&&mode&&item.type==='function_call'){
   if(key==='list_files')return;
   if(key==='apply_patch'&&(name!=='apply_patch'||namespace!=null)&&(mode==='write'||mode==='exec'))return;
@@ -93,10 +99,17 @@ function authorize(job:Job,item:any,nativeExec=false):void{
   key==='web__run'||key==='web_search'?'web_search':'unavailable')
 }
 
-export function checkItem(item:any,complete:boolean,job?:Job,tools?:any[],nativeExec=false){
+export function checkToolIdentity(item:any){
+ if(!identifier(item.name)||!identifier(item.call_id))incomplete('工具标识不完整');
+ if(item.namespace!=null&&!identifier(item.namespace))fail('工具命名空间无效');
+}
+export function checkEnvelope(item:any,complete:boolean){
  if(!item||typeof item.type!=='string')incomplete('无效输出项');
  if(item.id!=null&&!identifier(item.id))fail('输出项编号无效');
  if(complete&&item.status!=null&&item.status!=='completed')incomplete('输出项尚未完成');
+}
+export function checkItem(item:any,complete:boolean,job?:Job,tools?:any[],nativeExec=false){
+ checkEnvelope(item,complete);
  if(item.type==='message'){
   if(item.role!=null&&item.role!=='assistant')fail('消息角色无效');
   if(complete&&(!Array.isArray(item.content)||!item.content.length||item.content.some((p:any)=>
@@ -110,8 +123,7 @@ export function checkItem(item:any,complete:boolean,job?:Job,tools?:any[],native
  }
  if(!clientTool(item))fail('未批准的服务端能力');
  if(!complete)return;
- if(!identifier(item.name)||!identifier(item.call_id))incomplete('工具标识不完整');
- if(item.namespace!=null&&!identifier(item.namespace))fail('工具命名空间无效');
+ checkToolIdentity(item);
  if(!declared(item,tools))throw new CapabilityDenied('unavailable','undeclared','declaration',item.name,item.type);
  if(job)authorize(job,item,nativeExec);
  const args=item.type==='function_call'?item.arguments:item.input;
@@ -122,11 +134,11 @@ export function checkItem(item:any,complete:boolean,job?:Job,tools?:any[],native
   if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))incomplete('工具参数格式错误')
  }
 }
-export function checkOutput(output:any,job?:Job,tools?:any[],nativeExec=false){
+export function checkSequence(output:any,validated:(item:any)=>any){
  if(!Array.isArray(output)||!output.length)incomplete('完成事件没有输出');
  const calls=new Set<string>(),ids=new Set<string>();
- for(const it of output){
-  checkItem(it,true,job,tools,nativeExec);
+ for(const raw of output){
+  const it=validated(raw);
   if(it.id){
    if(ids.has(it.id))fail('重复输出项编号');
    ids.add(it.id)
@@ -135,6 +147,12 @@ export function checkOutput(output:any,job?:Job,tools?:any[],nativeExec=false){
   if(calls.has(it.call_id))fail('重复工具调用编号');
   calls.add(it.call_id)
  }
+}
+export function checkOutput(output:any,job?:Job,tools?:any[],nativeExec=false){
+ checkSequence(output,it=>{
+  checkItem(it,true,job,tools,nativeExec);
+  return it;
+ });
 }
 
 // Reserve only validated successful outputs. A later delivery error must never replay a call.

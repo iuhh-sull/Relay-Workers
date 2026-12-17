@@ -81,12 +81,13 @@ try{
   await see('#fields','站点连通性')
   if(process.platform!=='win32')await see('#fields','当前服务未运行在 Windows 上')
   await dismiss()
-  for(const [key,level,role,search] of [['search','text','researcher',true],['read','read','reviewer',false],['write','write','developer',false],['exec','exec','analyst',false]]){
+  for(const [key,level,role,search] of [['search','text','researcher',true],['read','read','reviewer',false],['write','exec','developer',false],['exec','exec','analyst',false]]){
     await click('#overview [data-do=preset][data-arg='+key+']')
     await see('#dialogTitle','新建任务')
     assert.equal(await page.inputValue('[name=access]'),level)
     assert.equal(await page.inputValue('[name=role]'),role)
     assert.equal(await page.isChecked('[name=public_search]'),search)
+    if(level==='exec')assert.equal(await page.isChecked('[name=command_review]'),false)
     assert.equal(await page.inputValue('[name=backup]'),'')
     assert.equal(await page.locator('#inputCopies').evaluate(input=>input.files.length),0)
     if(key==='exec')await capture('modeling')

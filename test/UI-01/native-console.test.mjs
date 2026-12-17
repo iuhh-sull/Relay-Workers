@@ -57,10 +57,12 @@ test('终端帧记录当时行列，摘要只含尺寸，重连保留原始顺�
   assert.deepEqual(writes,[['2',26],['3',undefined]])
 })
 
-test('只读终端按 PTY 尺寸重放，忽略非法尺寸，切换颜色不重建终端',async t=>{
+test('只读终端按 PTY 尺寸重放，忽略非法尺寸，保持纯黑底并允许查询背景色',async t=>{
   const writes=[],frames=new ScreenBuffer()
   let term
   class Terminal{
+    osc={}
+    parser={registerCsiHandler(){},registerOscHandler:(id,handler)=>{this.osc[id]=handler}}
     constructor(options){this.options=options;term=this}
     open(){} loadAddon(){} onData(){} dispose(){}
     write(bytes,done){writes.push([this.cols,this.rows]);done()}
@@ -81,10 +83,11 @@ test('只读终端按 PTY 尺寸重放，忽略非法尺寸，切换颜色不重
   view.open('task',14)
   await new Promise(resolve=>setImmediate(resolve))
   assert.deepEqual(writes,[[102,34],[58,28],[58,28],[58,28]])
-  const before=term
-  view.theme(true)
-  view.theme(false)
-  assert.equal(before,term)
+  assert.equal(term.options.theme.background,'#000000')
+  assert.equal(term.osc[11]('?'),false)
+  assert.equal(term.osc[11]('#ffffff'),true)
+  assert.equal(term.osc[10]('?;?'),false)
+  assert.equal(term.osc[10]('#eeeeee;#ffffff'),true)
   assert.equal(term.options.disableStdin,true)
   view.stop()
 })

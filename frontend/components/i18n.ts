@@ -131,7 +131,7 @@ const words:Record<string,string>={...managementWords,...taskWords,...workspaceW
 '测试或建模':'Test or model',
 '仅文字 · 开启搜索':'Text only · web search on',
 '只读选中的副本':'Read selected copies',
-'读写副本 · 不执行':'Editable copy · no execution',
+'修改并测试 · 仅限副本':'Edit and test in the isolated copy',
 '副本内执行 · 断网':'Run in isolated copy · offline',
 '任务概览':'Overview',
 '最近会话':'Recent sessions',

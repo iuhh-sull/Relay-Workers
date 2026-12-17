@@ -5,7 +5,7 @@ import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {AccessError, Grants, checkedInput, checkMode, checkScope, dataRoot, readEntry, requireMode, toolList, targetSchema} from './access.mjs';
 
-export const version = '2.1.1';
+export const version = '2.1.2';
 
 export function publicError(error) {
   if (error instanceof AccessError) return error;

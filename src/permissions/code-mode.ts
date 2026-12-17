@@ -3,6 +3,28 @@ import {CapabilityDenied} from './denial.js';
 
 function invalid():never{throw new CapabilityDenied('format')}
 
+// Regenerate the official transport options, never copy a source comment
+// (or user code on the same line) into the checked program.
+export function execOptions(input:unknown){
+ const line=typeof input==='string'&&/^[ \t]*\/\/ @exec:[ \t]*([^\r\n]*)/.exec(input);
+ if(!line)return '';
+ let options;
+ try{options=JSON.parse(line[1])}catch{invalid()}
+ if(!options||typeof options!=='object'||Array.isArray(options)||
+    Object.keys(options).some(k=>!['yield_time_ms','max_output_tokens'].includes(k)||
+      !Number.isSafeInteger(options[k])||options[k]<0))invalid();
+ return '// @exec: '+JSON.stringify(options)+'\n';
+}
+
+export function waitArguments(args:any){
+ if(!args||typeof args!=='object'||Array.isArray(args)||
+    typeof args.cell_id!=='string'||!/^[-\w.]{1,256}$/.test(args.cell_id)||
+    Object.keys(args).some(k=>k!=='cell_id'&&(k==='terminate'?typeof args[k]!=='boolean':
+     !['yield_time_ms','max_tokens'].includes(k)||!Number.isSafeInteger(args[k])||args[k]<0)))
+  throw new CapabilityDenied('format','format','arguments','functions.wait','function_call');
+ return JSON.stringify(args);
+}
+
 type Call={name:string,args:Record<string,unknown>};
 const result=Symbol('tool result');
 type Scope=Map<string,unknown>;

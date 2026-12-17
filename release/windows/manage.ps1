@@ -11,7 +11,7 @@ $homePath=if($env:CODEX_HOME){$env:CODEX_HOME}else{Join-Path ([Environment]::Get
 $cfg=Join-Path $homePath 'config.toml'
 $catalog=Join-Path $store 'relay-local-v2'
 $plugin=Join-Path $PSScriptRoot 'plugins\relay-workers'
-$cache=Join-Path $homePath 'plugins\cache\relay-local-v2\relay-workers\2.1.1'
+$cache=Join-Path $homePath 'plugins\cache\relay-local-v2\relay-workers\2.1.2'
 $slot='relay-workers@relay-local-v2'
 function Find-RelayCodex {
  foreach($candidate in @('codex.exe','codex.cmd')){
@@ -57,7 +57,7 @@ function Read-RelayStatus {
  $matchesFound=@($list.installed | Where-Object {$_.pluginId -eq $slot})
  if(!$matchesFound.Count){return}
  $row=$matchesFound[0]
- if($matchesFound.Count -ne 1 -or $row.version -ne '2.1.1' -or
+ if($matchesFound.Count -ne 1 -or $row.version -ne '2.1.2' -or
     $row.source.source -ne 'local' -or $row.marketplaceSource.sourceType -ne 'local' -or
     !(Test-RelayPath $row.marketplaceSource.source $catalog) -or
     !(Test-RelayPath $row.source.path (Join-Path $catalog 'plugins\relay-workers'))){

@@ -65,6 +65,13 @@ test('大补丁按文件定位，历史终端只查本页，查找框不发送�
  await page.keyboard.press('Shift+Enter')
  assert.equal(await page.innerText('#termMatch'),'1 / 2')
  assert.equal(await page.innerText('#snapshot mark'),'[literal].*')
+ for(const colorScheme of ['dark','light']){
+  await page.emulateMedia({colorScheme})
+  assert.deepEqual(await page.locator('#snapshot').evaluate(el=>[el,el.querySelector('mark')].map(node=>{
+   const style=getComputedStyle(node)
+   return [style.backgroundColor,style.color]
+  })),[['rgb(0, 0, 0)','rgb(238, 238, 238)'],['rgb(221, 221, 221)','rgb(17, 17, 17)']])
+ }
  await page.keyboard.press('Escape')
  assert.equal(await page.textContent('#snapshot'),snapshot)
  assert.equal(await page.locator('#snapshot img').count(),0)

@@ -56,6 +56,17 @@ print("RESULT", model["mean"])
 `;
 export const syntheticCall=(name,args)=>({...tool,id:'ctc_'+randomUUID(),call_id:'call_'+randomUUID(),
  input:'text(await tools.mcp__box__'+name+'('+JSON.stringify(args)+'))'});
+export function assertDeniedReceipt(request,callId,reason){
+ const receipts=request.input.filter(x=>x.call_id===callId&&
+  ['custom_tool_call_output','function_call_output'].includes(x.type));
+ assert.equal(receipts.length,1,'原调用必须收到一次失败回执');
+ // The CLI can wrap JSON in a code-mode text block and escape it again.
+ const receipt=JSON.stringify(receipts[0].output).replace(/\\+"/g,'"');
+ assert.match(receipt,/"code"\s*:\s*"operation_denied"/);
+ assert.match(receipt,new RegExp('"reason"\\s*:\\s*"'+reason+'"'));
+ assert.match(receipt,/"executed"\s*:\s*false/);
+ assert.ok(!request.input.some(x=>x.role==='developer'&&JSON.stringify(x.content??'').includes('本机权限反馈 ')));
+}
 const modeling=[
  syntheticCall('write_file',{path:'model.py',text:modelingCode}),
  syntheticCall('run',{command:'python3 model.py',seconds:8}),
@@ -85,7 +96,7 @@ export async function load(t,mode,onRequest,loopback){
  }
  fs.copyFileSync('test/fixtures/profiles.json',path.join(root,'profiles.json'));
  const out=path.join(root,'api.mjs');
- const requests=[],captured=[];
+ const requests=[],captured=[],deniedCalls=[];
  const simulate=async(url,init)=>{
   init.signal?.throwIfAborted();
   if(String(url).endsWith('/models'))return Response.json({object:'list',data:[{id:'gpt-6.3-astra',object:'model',context_window:200000}]});
@@ -116,9 +127,12 @@ export async function load(t,mode,onRequest,loopback){
    if(mode==='outage'&&requests.length===5)
     return new Response('data: {"type":"response.output_text.delta","delta":"UNCOMMITTED_42"}\n\n');
   }
-  if(mode==='denied'&&requests.length===1)return eventFrames(tool,body.model);
-  if(mode==='twice'&&requests.length<=2)
-   return eventFrames(syntheticCall('read_file',{filename:'sample.md'}),body.model);
+  if(mode==='denied'&&requests.length===1||mode==='twice'&&requests.length<=2){
+   const call=mode==='twice'?syntheticCall('read_file',{filename:'sample.md'}):
+    syntheticCall('write_file',{path:fileName,text:'hello'});
+   deniedCalls.push(call.call_id);
+   return eventFrames(call,body.model);
+  }
   if(mode==='syntax'&&requests.length===1)return eventFrames({...tool,input:
    "// Inspect the approved sample\nconst row = await tools.mcp__box__read_file({ path: './sample.csv', }); text(row);"},body.model);
   if(mode==='read'&&requests.length===1)return eventFrames(syntheticCall('read_file',{path:'sample.csv'}),body.model);
@@ -186,12 +200,12 @@ export async function load(t,mode,onRequest,loopback){
  const configureSite=policy=>api.localSites({op:'save',provider:'xingchi',policy,
   expected_hash:api.localSites({op:'list'}).hash,operation_id:randomUUID()});
  t.after(()=>{api.closeStorage();fs.rmSync(root,{recursive:true,force:true})});
- return {api,requests,captured,work,configureSite};
+ return {api,requests,captured,work,configureSite,deniedCalls};
 }
 if(import.meta.url===pathToFileURL(process.argv[1]).href)
 for(const mode of modes.length?modes:['default','exec','persistent','ultra','read','syntax','modeling','filtered','research','denied','twice','outage','manual','restrict','inflight']){
  test('官方 Linux CLI 0.177.4 + 实际 PTY + 模拟站点 · '+mode,{timeout:50000},async t=>{
-  const {api,requests,captured,work,configureSite}=await load(t,mode);
+  const {api,requests,captured,work,configureSite,deniedCalls}=await load(t,mode);
   const outage=mode==='outage'||mode==='manual';
   const revoke=mode==='restrict'||mode==='inflight';
   const command=mode.startsWith('cmd-');
@@ -302,27 +316,6 @@ for(const mode of modes.length?modes:['default','exec','persistent','ultra','rea
     assert.ok(!fs.readFileSync(path.join(api.dir(id),'progress.enc'),'utf8').includes('hello'));
     api.request(id,'retry',randomUUID(),interrupted.event);
    }
-   if(denied){
-    for(let i=0;i<180&&!api.read(id).context?.awaitingInput;i++)await delay(60);
-    const paused=api.read(id);
-    assert.equal(paused.context?.awaitingInput,true);
-    assert.equal(paused.status,'interrupted');
-    assert.equal(paused.error,undefined);
-    assert.equal(paused.result,undefined);
-    assert.equal(paused.reply??0,0);
-    assert.equal(paused.meter.tools,0);
-    assert.equal(paused.context.permissionNotice.reason,mode==='twice'?'format':'disabled');
-    assert.equal(paused.context.permissionNotice.replanned,false);
-    await delay(800);
-    assert.equal(requests.length,mode==='twice'?2:1);
-    const follow={text:'只给建议，不写文件',operation_id:randomUUID(),expected_version:api.read(id).event};
-    const sent=view.deliver(follow);
-    await wait(1);
-    assert.equal(api.messageReceipt(id,follow.operation_id).delivered,true);
-    assert.equal(api.messageReceipt(id,follow.operation_id).message_id,sent.message_id);
-    assert.equal(api.read(id).context?.awaitingInput,undefined);
-    assert.equal(api.messages(id).length,0);
-   }
    const first=await wait(1);
    if(compact){
     assert.equal(first.result.answer,'SAMPLE_5');
@@ -402,19 +395,25 @@ for(const mode of modes.length?modes:['default','exec','persistent','ultra','rea
     assert.doesNotMatch(JSON.stringify(requests),/unrelated\.md|sample-only-EXCLUDED/);
     assert.equal(fs.readFileSync(path.join(work,'sample.csv'),'utf8'),'31,37,43');
     if(denied){
+     const count=mode==='twice'?2:1,reason=mode==='twice'?'format':'disabled';
+     assert.equal(requests.length,count+1);
+     assert.equal(new Set(deniedCalls).size,count);
+     deniedCalls.forEach((callId,i)=>assertDeniedReceipt(requests[i+1],callId,reason));
+     assert.ok(!first.context.awaitingInput);
+     assert.equal(first.error,undefined);
+     assert.equal(api.messages(id).length,0);
      assert.equal(first.meter.tools,0);
      assert.equal(fs.existsSync(path.join(work,'sample.md')),false);
      assert.equal(first.result.answer,'SAMPLE_OK');
      assert.deepEqual(first.result.artifacts,[]);
-     const notices=requests[1].input.filter(x=>x.role==='developer')
-      .flatMap(x=>x.content??[]).filter(c=>c.text?.startsWith('本机权限反馈 '));
-     assert.equal(notices.length,mode==='twice'?1:0);
-     const feedback=mode==='twice'?JSON.parse(notices[0].text.slice('本机权限反馈 '.length)):first.context.lastToolDenial;
+     const feedback=first.context.lastToolDenial;
+     assert.equal(feedback.code,'operation_denied');
+     assert.equal(feedback.reason,reason);
      assert.equal(feedback.executed,false);
      assert.equal(feedback.missing,mode==='twice'?'read_file':'write_file');
      assert.deepEqual(feedback.allowed,['text','list_files','read_file']);
      assert.doesNotMatch(JSON.stringify(feedback),/sample\.md/);
-     assert.equal(api.factsSince(id,0,'approval').filter(v=>v.data?.code==='operation_denied').length,mode==='twice'?2:1);
+     assert.equal(api.factsSince(id,0,'approval').filter(v=>v.data?.code==='operation_denied').length,count);
     }else if(mode==='filtered'){
      assert.ok(requests[0].tools.some(t=>t.type==='web_search'));
      assert.equal(first.meter.tools,2);

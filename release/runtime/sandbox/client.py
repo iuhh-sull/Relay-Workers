@@ -128,7 +128,7 @@ def arguments(q, port, event_id, command_socket=None, tool_socket=None):
         'model_providers.relay.supports_websockets':False,'web_search':'live' if q.get('search') else 'disabled',
         'features.apps':False,'features.plugins':False,'features.hooks':False,'features.multi_agent':False,
         'features.shell_tool':native,'features.unified_exec':native,'features.skip_host_skill_discovery':True,
-        'features.goals':False,'features.image_generation':False,'features.memories':False,
+        'features.goals':False,'features.image_generation':False,'features.view_image':False,'features.memories':False,
         'history.persistence':'none','analytics.enabled':False,'feedback.enabled':False,'project_doc_max_bytes':0,
         'check_for_update_on_startup':False,
     }

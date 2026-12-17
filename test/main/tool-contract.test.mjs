@@ -5,7 +5,7 @@ import {build} from 'esbuild'
 import {mkdtempSync,rmSync,readFileSync,copyFileSync} from 'node:fs'
 import path from 'node:path'
 import {pathToFileURL} from 'node:url'
-import {randomUUID} from 'node:crypto'
+import {createHash,randomUUID} from 'node:crypto'
 
 const folder=testTemp('box-contract-')
 test.after(()=>rmSync(folder,{recursive:true,force:true}))
@@ -68,6 +68,40 @@ test('适配仅接受精确别名，直接声明、扁平、命名空间、原�
  const direct=adaptCall(item,[{type:'function',name:'mcp__box__read_file'}],live)
  assert.equal(direct.item.name,'mcp__box__read_file')
  assert.deepEqual(direct.permits,expected.permits)
+})
+test('六个 mcp__box__ 前缀调用与原生补丁共用归一化参数和授权，拒绝只读写入及越界',()=>{
+ const enabled={...live,declared:[...live.declared,'edit_file','apply_patch']}
+ const readOnly={...choice,write_file:false,run:'off'}
+ const restricted={...enabled,choice:readOnly,available:readOnly}
+ const patch=path=>'*** Begin Patch\n*** Add File: '+path+'\n+测试\n*** End Patch\n'
+ const cases=[
+  ['list_files',{path:'/work/'},{}],
+  ['read_file',{path:'./a.md',start_line:2},{path:'a.md',start_line:2}],
+  ['write_file',{path:'/work/a.md',content:'测试'},{path:'a.md',text:'测试'}],
+  ['edit_file',{path:'./a.md',old_text:'旧',new_text:'新'},{path:'a.md',old_text:'旧',new_text:'新'}],
+  ['apply_patch',{patch:patch('/work/a.md')},{patch:patch('a.md')}],
+  ['run',{command:'pwd',timeout:3,cwd:'/work/src/'},{command:'pwd',seconds:3,cwd:'src'}]
+ ]
+ for(const [name,args,expected] of cases){
+  const key='mcp__box__'+name
+  const fields={id:item.id,call_id:item.call_id,status:item.status}
+  const call=value=>({...fields,type:'function_call',name:key,arguments:JSON.stringify(value)})
+  const calls=[call]
+  if(name==='apply_patch')calls.push(value=>({...fields,type:'custom_tool_call',name,input:value.patch}))
+  const wire=JSON.stringify(expected,Object.keys(expected).sort())
+  const permits=[{name,digest:createHash('sha256').update(wire).digest('hex'),version:live.version}]
+  for(const make of calls){
+   const request=make(args)
+   const mapped=adaptCall(request,tools,enabled)
+   assert.deepEqual(mapped,{item:{...fields,type:'custom_tool_call',namespace:'functions',name:'exec',
+    input:'text(await tools.'+key+'('+JSON.stringify(expected)+'))'},permits})
+   assert.deepEqual(adaptCall(request,[{type:'function',name:key}],enabled),{item:call(expected),permits})
+   if(name==='list_files'||name==='read_file')assert.deepEqual(adaptCall(request,tools,restricted),mapped)
+   else assert.throws(()=>adaptCall(request,tools,restricted),{reason:'disabled'})
+   const outside=name==='apply_patch'?{patch:patch('../x')}:{...args,[name==='run'?'cwd':'path']:'../x'}
+   assert.throws(()=>adaptCall(make(outside),tools,enabled),{reason:'path'})
+  }
+ }
 })
 test('拒绝时只留阶段、原因和已知名称或短编号，不回显未知输入和正文',()=>{
  const bad='sensitive_marker'

@@ -102,7 +102,6 @@ function theme(value:string) {
   control.textContent=black?'◐':'◑'
   control.title=t(black?'切换到白色主题':'切换到黑色主题')
   control.setAttribute('aria-label',control.title)
-  terminal.theme(black)
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change',()=>{
   if((preference('theme')??'system')==='system')theme('system')

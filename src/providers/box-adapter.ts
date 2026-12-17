@@ -1,23 +1,18 @@
 import {createHash} from 'node:crypto';
-import {CapabilityDenied,type Reason} from '../permissions/denial.js';
-import {codeModeCalls} from '../permissions/code-mode.js';
+import {CapabilityDenied,type Reason,type ToolDenial} from '../permissions/denial.js';
+import {codeModeCalls,execOptions,waitArguments} from '../permissions/code-mode.js';
 import {activeNames,isBox,type BoxName,type LiveTools} from '../permissions/toolset.js';
 import {safeName} from '../permissions/material.js';
 import {publicSearchArguments} from '../privacy.js';
 import {fail} from '../core/errors.js';
 import {isNativeCommand,nativeCommand} from './native-tools.js';
+import {codeName,codeTarget,declared} from './declarations.js';
+export {codeMode,declared} from './declarations.js';
 
 export type Permit={name:BoxName,digest:string,version:number};
 export type Adapted={item:any,permits:Permit[]};
-const functions={type:'custom',namespace:'functions',name:'exec'};
 const own=(o:unknown,k:string)=>o!=null&&Object.hasOwn(o,k);
-export function declared(item:any,tools?:any[]){
- const matches=(tool:any)=>tool?.name===item.name&&tool.type===(item.type==='function_call'?'function':'custom');
- return Array.isArray(tools)&&tools.some(t=>matches(t)&&(t.namespace??null)===(item.namespace??null)||
-  item.namespace!=null&&t?.type==='namespace'&&t.name===item.namespace&&Array.isArray(t.tools)&&t.tools.some(matches))
-}
-export const codeMode=(tools:any[])=>declared(functions,tools);
-const prefixed=(name:string)=>/^mcp__box__(list_files|read_file|write_file|edit_file|apply_patch|run)$/.exec(name)?.[1];
+const prefixed=(name:string)=>typeof name==='string'&&name.startsWith('mcp__box__')?name.slice('mcp__box__'.length):undefined;
 function identity(it:any,tools:any[]):BoxName|undefined{
  if(it.type==='mcp_call')return it.server_label==='box'&&it.namespace==null&&isBox(it.name)?it.name:undefined;
  if(it.type!=='function_call')return;
@@ -98,35 +93,52 @@ function permit(name:BoxName,args:object,version:number):Permit{
  const wire=JSON.stringify(args,Object.keys(args).sort());
  return {name,digest:createHash('sha256').update(wire).digest('hex'),version};
 }
-function localCall(item:any,input:string){
- return {id:item.id,type:'custom_tool_call',status:item.status,namespace:'functions',name:'exec',call_id:item.call_id,input};
-}
 function generated(name:string,args:object){
  return 'text(await tools.'+name+'('+JSON.stringify(args)+'))';
+}
+// Return the failure on this call's own CLI result channel. No provider
+// arguments, source, paths or arbitrary tool names enter the replacement.
+// The generated error has no tool calls and receives no execution permits.
+export function failureCall(item:any,tools:any[],denial:ToolDenial){
+ const {code,executed,tool,reason,message,alternative}=denial;
+ const error=JSON.stringify({code,executed,tool,reason,message,alternative});
+ const ids={id:item.id,status:item.status,call_id:item.call_id??item.id};
+ const exec=codeTarget(tools,'exec');
+ if(exec)return {...ids,...exec,input:'throw new Error('+JSON.stringify(error)+')'};
+ // Without code mode, let the official CLI produce its own missing-tool
+ // receipt. Only a reserved, absent name may reach the dispatcher here.
+ const missing={type:'function_call',name:'relay_operation_denied_'+reason};
+ if(declared(missing,tools))fail('本地错误回执名称冲突');
+ return {...ids,...missing,arguments:error};
 }
 export function adaptCall(item:any,tools:any[],live:LiveTools):Adapted{
  const kind=item.type;
  const reject=(reason:Reason):never=>{throw new CapabilityDenied('unavailable',reason,
     reason==='undeclared'?'declaration':'mapping',item.namespace?item.namespace+'.'+item.name:item.name,kind)};
- const canExec=codeMode(tools);
- if(kind==='function_call'&&item.namespace==='functions'&&item.name==='wait'&&declared(item,tools)){
-  if(!live.nativeExec||live.available.run!=='allow')reject('mode');
-  // Join a cell yielded by Codex while a long stdin poll was in progress.
-  return {item,permits:[]};
+ const wrapper=codeName(item);
+ const exec=codeTarget(tools,'exec',wrapper==='exec'?item:undefined);
+ const localCall=(input:string)=>({id:item.id,status:item.status,call_id:item.call_id,...exec,input});
+ if(wrapper==='wait'){
+  const wait=codeTarget(tools,'wait',item);
+  if(!exec||!wait)reject('undeclared');
+  // The host can only join its own cells. Waiting is also needed for
+  // approved MCP commands and reads and never creates another permit.
+  if(!live.connected||!activeNames(live.available).length)reject('mode');
+  return {item:{id:item.id,status:item.status,call_id:item.call_id,...wait,
+   arguments:waitArguments(parseArgs(item))},permits:[]};
  }
  const native=(name:'exec_command'|'write_stdin',args:unknown)=>{
   const checked=nativeCommand(name,args,live,kind);
   return {args:checked.args,permits:checked.run?[permit('run',checked.run,live.version)]:[]};
  };
  if(kind==='function_call'&&item.namespace==null&&isNativeCommand(item.name)){
-  if(!canExec&&!declared(item,tools))reject('undeclared');
+  if(!exec&&!declared(item,tools))reject('undeclared');
   const {args,permits}=native(item.name,parseArgs(item));
-  return {item:canExec?localCall(item,generated(item.name,args)):
+  return {item:exec?localCall(generated(item.name,args)):
    {...item,arguments:JSON.stringify(args)},permits};
  }
- if(kind==='custom_tool_call'&&((item.name==='exec'&&item.namespace==='functions')||
-    (item.namespace==null&&item.name==='functions.exec'))){
-  if(!canExec)reject('undeclared');
+ if(wrapper==='exec'){
+  if(!exec)reject('undeclared');
   const permits:Permit[]=[];
   try{
    const input=codeModeCalls(item.input).map(({name,args})=>{
@@ -146,7 +158,7 @@ export function adaptCall(item:any,tools:any[],live:LiveTools):Adapted{
     permits.push(permit(key,a,live.version));
     return generated('mcp__box__'+key,a);
    }).join(';\n');
-   return {item:localCall(item,input),permits};
+   return {item:localCall(execOptions(item.input)+input),permits};
   }catch(e){
    if(e instanceof CapabilityDenied){
     if(e.missing==='format')e.tool='functions.exec';
@@ -173,11 +185,11 @@ export function adaptCall(item:any,tools:any[],live:LiveTools):Adapted{
  const fn={type:'function_call',name,namespace:'mcp__box'};
  const target=[fn,{...fn,namespace:'box'},{type:'function_call',name:'mcp__box__'+name},
   ...(!patch&&item.namespace==null&&item.name===name?[{type:'function_call',name}]:[])].find(c=>declared(c,tools));
- if(!target&&!canExec)reject('undeclared');
+ if(!target&&!exec)reject('undeclared');
  const raw=patch&&kind==='custom_tool_call'?{patch:item.input}:parseArgs(item);
  const args=canonical(name,patch&&raw&&Object.keys(raw).length===1&&own(raw,'input')?{patch:raw.input}:raw,live,kind);
  const mapped=target?{id:item.id,status:item.status,call_id:item.call_id,...target,arguments:JSON.stringify(args)}:
-  localCall(item,generated('mcp__box__'+name,args));
+  localCall(generated('mcp__box__'+name,args));
  return {item:mapped,permits:[permit(name,args,live.version)]};
 }
 
