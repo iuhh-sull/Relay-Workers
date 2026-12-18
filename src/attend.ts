@@ -157,6 +157,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
  const compactInput=new CompactInput(),options=settings(r);
  let settingsRetryAt=0;
  const keys=new KeyBuffer(),guard=new ExecutionGuard();
+ const journalCalls=new Map<string,string>();
  const evidence:any[]=[...(wake?.evidence??[])];
  let switching=false,stage='隔离环境初始化',box:Box|undefined;
  let review:Review|undefined;
@@ -721,7 +722,10 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     const allow=!!expected&&expected.version===latest.version&&isBox(method)&&activeNames(latest.available,latest.declared).includes(method)&&
      !paused()&&!cancelled(id)&&!ctrl.signal.aborted&&!restricted()&&read(id).revision===r.revision;
     extra.permit={execution_id,allow};
-    if(allow&&expected)guard.grant(execution_id,expected);
+    if(allow&&expected){
+     guard.grant(execution_id,expected);
+     if(expected.callId)journalCalls.set(execution_id,expected.callId);
+    }
     if(!allow){
      const e=new CapabilityDenied(isBox(method)?method:'unavailable',expected?'changed':'format','executor',method,'tools/call');
      r.context!.lastToolDenial=deniedOperation(r.job,e,latest.available,latest.version);
@@ -786,7 +790,9 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     evidence.push(row);if(evidence.length>2048)evidence.shift();
     state();
     r.activity=[...r.activity.slice(-11),[row.tool,row.state,row.code==null?'':'exit='+row.code].join(' ')];
-    persist(r,undefined,[{kind:'execution',data:row}])
+    const linkedCall=guard.conflicted?undefined:journalCalls.get(row.execution_id);
+    if(row.state!=='started')journalCalls.delete(row.execution_id);
+    persist(r,undefined,[{kind:'execution',data:row,linkedCall}])
    }
    if(ctrl.signal.aborted)break;
    if(event.disconnected&&saveFailed){halted=true;continue}

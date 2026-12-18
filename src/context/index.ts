@@ -3,12 +3,13 @@ import {nativeHistory} from './native.js';
 import {profileText} from '../extensions/profile-text.js';
 import {settings,markers} from './continuity.js';
 import {redact} from '../privacy.js';
+import {toolPreview} from '../providers/tool-preview.js';
 import {cachedTurnLimit} from '../providers/turn-limits.js';
 import type {RecordJob} from '../state.js';
 
 export type Interaction = {
  id:string, seq:number, kind:'user'|'assistant'|'tool', digest:string,
- text?:string, call_id?:string, name?:string
+ text?:string, call_id?:string, name?:string,preview?:ReturnType<typeof toolPreview>
 };
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)??'null').digest('hex');
 const body=(x:any):string=>typeof x?.content==='string'?x.content:
@@ -26,7 +27,7 @@ export function recordInteractions(r:RecordJob,input:any[],output:any[],source:'
  const add=(kind:Interaction['kind'],x:any,text?:string)=>{
   const seq=(r.interactions??0)+batch.length+1;
   batch.push({id:randomUUID(),seq,kind,digest:hash(x),text,
-   ...(kind==='tool'?{call_id:x.call_id??x.id,name:x.name??x.type}:{})});
+   ...(kind==='tool'?{call_id:x.call_id??x.id,name:x.name??x.type,preview:toolPreview(x)}:{})});
  };
  const users=input.filter(x=>x?.role==='user');
  const summaryIndex=source==='history'?nativeHistory(r,users):-1;

@@ -28,6 +28,7 @@ import {compareDialog} from './components/compare.js'
 import {taskNotesFields,wireTaskNotes,chosenNotes} from './components/task-notes.js'
 import {assistantsView,centers,managementPanel,manageAction} from './components/management.js'
 import {Timeline} from './components/timeline.js'
+import {latestTools} from './components/tool-activity.js'
 import {readDetail} from './components/detail.js'
 import {post,action,acknowledge,active,ended,pending,direct,restorable,afterReply,queue,validId,onUpdate,visibleRange,
   type Job,type Page,type Detail,type Data,type Bucket} from './components/protocol.js'
@@ -71,7 +72,9 @@ let bucket:Bucket='main'
 function render(el:HTMLElement,html:string) {
   html=localize(html)
   if (markup.get(el)===html) return false
-  const open=[...el.querySelectorAll('details')].map(item=>item.open)
+  const open=[...el.querySelectorAll<HTMLDetailsElement>('details:not([data-tools])')].map(item=>item.open)
+  const tools=new Map([...el.querySelectorAll<HTMLDetailsElement>('details[data-tools][open]')].map(item=>
+    [item.dataset.tools,{scroll:item.querySelector('.toolBody')?.scrollTop??0,focused:item.firstElementChild===document.activeElement}]))
   const focus=el.contains(document.activeElement)?document.activeElement as HTMLElement:undefined
   el.innerHTML=html
   markup.set(el,html)
@@ -80,7 +83,14 @@ function render(el:HTMLElement,html:string) {
       item.dataset.do===focus.dataset.do && item.dataset.arg===focus.dataset.arg)
     replacement?.focus({preventScroll:true})
   }
-  el.querySelectorAll('details').forEach((item,i)=>{if(i<open.length)item.open=open[i]})
+  el.querySelectorAll<HTMLDetailsElement>('details:not([data-tools])').forEach((item,i)=>{if(i<open.length)item.open=open[i]})
+  el.querySelectorAll<HTMLDetailsElement>('details[data-tools]').forEach(item=>{
+    const state=tools.get(item.dataset.tools)
+    if(!state)return
+    item.open=true
+    item.querySelector('.toolBody')!.scrollTop=state.scroll
+    if(state.focused)item.querySelector('summary')!.focus({preventScroll:true})
+  })
   return true
 }
 function warn(text:string) {
@@ -289,7 +299,14 @@ function saveScroll() {
 function renderPane(restore=false) {
   // A live terminal receives several preview updates per second. Avoid
   // reparsing the conversation and highlighting code in an invisible pane.
-  if (!current || tab==='terminal'&&!split) return
+  if (!current) return
+  if(tab==='terminal'){
+    const area=$('terminalActivity')
+    const tools=split||timeline.more?'':latestTools(timeline.lines)
+    area.hidden=!tools
+    render(area,tools)
+    if(!split)return
+  }
   const patchKey=[current.job_id,current.reply,current.patch_sha256].join('/')
   if(patchKey!==diffKey){diffKey=patchKey;diffFile=0}
   const before=content.scrollTop, follow=content.scrollHeight-content.clientHeight-before<36
@@ -424,7 +441,8 @@ async function refreshDetail(light=false) {
     const d=await readDetail(target,light?current:undefined,detailController.signal)
     if (seq!==detailSeq || id!==target || (current && d.event<current.event)) return
     const first=!current, changed=current?.event!==d.event||current?.record_version!==d.record_version
-    const reloadHistory=first || !!timeline.error || current?.interactions!==d.interactions || current?.reply!==d.reply
+    const reloadHistory=first || !!timeline.error || current?.interactions!==d.interactions || current?.reply!==d.reply ||
+      changed&&timeline.lines.at(-1)?.kind==='tool'
     // Never pull a reader out of a settings, review or recovery panel on SSE.
     if(tab==='chat'&&(!current||!nativeConsole(current))&&document.activeElement!==message)
       tab=surface.initial(d,terminal.supported)
@@ -530,6 +548,7 @@ function reset() {
   ++readSeq
   current=undefined
   timeline.reset()
+  render($('terminalActivity'),'')
   render($('sideChat'),'')
   findTerminal.reset()
   id=''

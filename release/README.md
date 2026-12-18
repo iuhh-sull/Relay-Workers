@@ -1,8 +1,8 @@
-# Relay Workers 2.2.1
+# Relay Workers 2.2.2
 
 在首页写下任务，选一次项目。以后可以直接开始，也可以让主端 Agent 准备好项目、助手和权限，只在需要时向你确认。助手在隔离副本里修改和测试，原项目由你决定是否合并。
 
-**工作台协议 35**　已授权的整份工作区可以在原任务里补文件。断开后保留已保存的答复和副本。旧任务请先核对最后一次保存的内容。
+**工作台协议 36**　已授权的整份工作区可以在原任务里补文件。断开后保留已保存的答复和副本。旧任务请先核对最后一次保存的内容。
 
 ## 从这里开始
 
@@ -19,6 +19,7 @@
 | 迁移助手说明和技能 | 「独立助手」→「技能与 AGENTS.md」→「导出已勾选内容」。在目标助手点「导入说明或迁移包」，选择站点再保存 |
 | 让 Codex 改文件、运行测试 | 选「修改并测试」并允许直接执行。交互任务会自动开启 `exec_command` 和 `write_stdin`。在「本次工具」查看原生命令与 `apply_patch` 状态 |
 | 临时调整要求 | 在终端下方直接输入，按 Enter 立即补充。想等助手做完这一轮，点「答复后发送」。只存草稿用「仅排队」 |
+| 看助手用了什么工具 | 在「终端」或「对话」点开「读取 ×2 · 写入 · 执行命令」一类的摘要，查看工具名、文件路径或命令摘要和执行状态 |
 | 刚在电脑上添加新文件 | 原任务 →「同步工作区」。仅添加新文件，保留同名内容，不会写回电脑上的原目录 |
 | 恢复之前的工作 | 休眠或保存结束后，在原任务输入下一句话按 Enter。若限额用完，先点「调整限额」 |
 | 执行回执丢失 | 点「核对后继续」，确认恢复来源和文件。助手按已保存进度接续，旧命令不会自动重放 |
@@ -114,7 +115,7 @@ node.exe --check .\plugins\relay-workers\client.mjs
 | 任务库、副本、本地记忆与监测记录 | 首次优先 `D:\CodexWorkersV2`，不适用时回到 `%LOCALAPPDATA%\CodexWorkersV2` | 可在「设置 → 保存位置与 WSL」迁到独立空目录。WSL 虚拟磁盘另行管理 |
 | 本机设置、客户端授权和存储位置记录 | `%LOCALAPPDATA%\CodexWorkersV2` | 随 Windows 用户保留 |
 | Windows DPAPI 密钥库 | `%LOCALAPPDATA%\CodexWorkerVaultV2` | 由 Windows DPAPI 按当前用户加密保存（`.dpapi` 与 `.bak`），不随任务目录迁移 |
-| 旧版 1.1.0 数据 | `%LOCALAPPDATA%\CodexWorkers` | 与 2.2.1 完全分开，互不覆盖 |
+| 旧版 1.1.0 数据 | `%LOCALAPPDATA%\CodexWorkers` | 与 2.2.2 完全分开，互不覆盖 |
 
 ## 文档导航
 
@@ -122,7 +123,7 @@ node.exe --check .\plugins\relay-workers\client.mjs
 - 沙箱、调度与排查：[沙箱与材料](SANDBOX.md) · [调度与用量](SCHEDULING.md) · [故障排查](TROUBLESHOOTING.md)
 - 本机网关接入：[本机回环网关与 Magpie](LOCAL-GATEWAY.md) · [Magpie 轮次适配与开源许可](MAGPIE.md)
 - 记忆、扩展与兼容：[本地记忆](MEMORY.md) · [扩展与规则](EXTENSIONS.md) · [配置兼容清单（106 项）](../src/config/COMPATIBILITY.md)
-- 多端接入与运维：[受限客户端指南](clients/README.md) · [架构与接口](ARCHITECTURE.md) · [模块维护](MAINTENANCE.md) · [升级与回退](MIGRATION.md) · [第三方声明](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.2.1)
+- 多端接入与运维：[受限客户端指南](clients/README.md) · [架构与接口](ARCHITECTURE.md) · [模块维护](MAINTENANCE.md) · [升级与回退](MIGRATION.md) · [第三方声明](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.2.2)
 
 ## 已验证范围与限制
 

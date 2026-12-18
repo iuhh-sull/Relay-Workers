@@ -52,7 +52,7 @@ Runtime dependencies and frontend assets are pre-bundled. No `npm install` neede
 
 ### 1. Download and open the Workbench
 
-Grab `Relay-Workers-2.2.1.zip` from [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.2.1), extract it to a new empty folder (keep hidden directories like `.agents`), and double-click `打开子代理工作台.cmd`.
+Grab `Relay-Workers-2.2.2.zip` from [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.2.2), extract it to a new empty folder (keep hidden directories like `.agents`), and double-click `打开子代理工作台.cmd`.
 
 <details>
 <summary>Optional: verify SHA256SUMS, unblock scripts, or launch from the extracted folder</summary>

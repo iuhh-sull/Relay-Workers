@@ -1,4 +1,6 @@
 import {workspaceSyncInfo,syncWorkspace} from '../runtime/workspace-sync.js';
+import {outcome} from '../sessions/tool-outcomes.js';
+import type {Interaction} from '../context/index.js';
 import {reopenInfo,localReopen} from './reopen.js';
 import {localWorkspace} from './workspaces.js';
 import {pendingProposal} from './project-intent.js';
@@ -188,7 +190,12 @@ export async function deskAction(q:any){
  if(name==='local_config')return localConfigAction(args);
  if(name==='conversation'){
   const rows=factsSince(args.job_id,args.after??0,'interaction');
-  return {items:rows.map(({cursor,data,generation})=>({cursor,generation,...(data as object)})),more:rows.length===80};
+  const s=store();
+  return {items:rows.map(({cursor,data,generation})=>{
+   const item=data as Interaction;
+   return {cursor,generation,...item,...(item.kind==='tool'&&item.call_id?
+    {outcome:outcome(s,args.job_id,item.call_id)}:{})};
+  }),more:rows.length===80};
  }
  return action(name,q);
 }

@@ -7,6 +7,7 @@ import {publicSearchArguments} from '../privacy.js';
 import {fail} from '../core/errors.js';
 import {isNativeCommand,nativeCommand} from './native-tools.js';
 import {codeName,codeTarget,declared} from './declarations.js';
+import {describeCall} from './tool-preview.js';
 export {codeMode,declared} from './declarations.js';
 
 export type Permit={name:BoxName,digest:string,version:number,callId?:string};
@@ -114,12 +115,12 @@ export function failureCall(item:any,tools:any[],denial:ToolDenial){
   ...(tool==='functions.exec'&&reason==='format'?{guidance:denial.guidance}:{})});
  const ids={id:item.id,status:item.status,call_id:item.call_id??item.id};
  const exec=codeTarget(tools,'exec');
- if(exec)return {...ids,...exec,input:'throw new Error('+JSON.stringify(error)+')'};
+ if(exec)return describeCall({...ids,...exec,input:'throw new Error('+JSON.stringify(error)+')'},[{name:tool}],message);
  // Without code mode, let the official CLI produce its own missing-tool
  // receipt. Only a reserved, absent name may reach the dispatcher here.
  const missing={type:'function_call',name:'relay_operation_denied_'+reason};
  if(declared(missing,tools))fail('本地错误回执名称冲突');
- return {...ids,...missing,arguments:error};
+ return describeCall({...ids,...missing,arguments:error},[{name:tool}],message);
 }
 export function adaptCall(item:any,tools:any[],live:LiveTools):Adapted{
  const kind=item.type;
@@ -143,9 +144,10 @@ export function adaptCall(item:any,tools:any[],live:LiveTools):Adapted{
  };
  if(kind==='function_call'&&item.namespace==null&&isNativeCommand(item.name)){
   if(!exec&&!declared(item,tools))reject('undeclared');
-  const {args,permits}=native(item.name,parseArgs(item));
-  return {item:exec?localCall(generated(item.name,args)):
-   {...item,arguments:JSON.stringify(args)},permits};
+  const raw=parseArgs(item);
+  const {args,permits}=native(item.name,raw);
+  const mapped=exec?localCall(generated(item.name,args)):{...item,arguments:JSON.stringify(args)};
+  return {item:describeCall(mapped,[{name:item.name,args:raw}]),permits};
  }
  if(wrapper==='exec'){
   if(!exec)reject('undeclared');
@@ -155,7 +157,7 @@ export function adaptCall(item:any,tools:any[],live:LiveTools):Adapted{
     declared({type:'function_call',name:'web__run'},tools)||declared({type:'function_call',namespace:'web',name:'run'},tools)));
    if(catalog){
     execOptions(item.input);
-    return {item:localCall(catalog),permits};
+    return {item:describeCall(localCall(catalog),[{name:'ALL_TOOLS'}]),permits};
    }
    const calls=codeModeCalls(item.input);
    if(!calls.length)throw new CapabilityDenied('format');
@@ -176,7 +178,7 @@ export function adaptCall(item:any,tools:any[],live:LiveTools):Adapted{
     permits.push(permit(key,a,live.version));
     return generated('mcp__box__'+key,a,index);
    }).join(';\n');
-   return {item:localCall(execOptions(item.input)+input),permits};
+   return {item:describeCall(localCall(execOptions(item.input)+input),calls),permits};
   }catch(e){
    if(e instanceof CapabilityDenied){
     if(e.missing==='format')e.tool='functions.exec';
@@ -198,7 +200,7 @@ export function adaptCall(item:any,tools:any[],live:LiveTools):Adapted{
  if(!name){
   if(kind==='function_call'&&declared(item,tools)&&
      (item.namespace==='web'&&item.name==='run'||item.namespace==null&&['web__run','web_search','web_search_preview'].includes(item.name)))
-   return {item,permits:[]};
+   return {item:describeCall(item,[{name:item.namespace==='web'?'web.run':item.name}]),permits:[]};
   return reject(item.namespace!=null||kind==='mcp_call'||declared(item,tools)?'identity':'undeclared');
  }
  const fn={type:'function_call',name,namespace:'mcp__box'};
@@ -209,7 +211,7 @@ export function adaptCall(item:any,tools:any[],live:LiveTools):Adapted{
  const args=canonical(name,patch&&raw&&Object.keys(raw).length===1&&own(raw,'input')?{patch:raw.input}:raw,live,kind);
  const mapped=target?{id:item.id,status:item.status,call_id:item.call_id,...target,arguments:JSON.stringify(args)}:
   localCall(generated('mcp__box__'+name,args));
- return {item:mapped,permits:[permit(name,args,live.version)]};
+ return {item:describeCall(mapped,[{name:item.name,args}]),permits:[permit(name,args,live.version)]};
 }
 
 // Work from the fully validated stream. Never forward original code, argument

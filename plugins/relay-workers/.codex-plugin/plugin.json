@@ -1,6 +1,6 @@
 {
   "name": "relay-workers",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "description": "在已授权工作区内自主派单、追问和核验，按进程选择副本文件与工具。",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",

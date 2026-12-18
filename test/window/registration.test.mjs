@@ -138,7 +138,7 @@ test('本机工作台命令使用实际插件目录，兼容带引号的解压�
  const local=a.siteCommands(String.raw`D:\O'Brien $archive\plugins\relay-workers`,()=>true);
  assert.equal(local.setKey,String.raw`& 'D:\O''Brien $archive\manage.ps1' -Action SetKey -Name `);
  assert.equal(local.client,String.raw`node 'D:\O''Brien $archive\plugins\relay-workers\client.mjs'`);
- const cache=a.siteCommands(String.raw`E:\apps\cache\2.2.1`,()=>false);
- assert.equal(cache.setKey,String.raw`& 'E:\apps\cache\2.2.1\vault.ps1' -Action set -Name `);
- assert.equal(cache.client,String.raw`node 'E:\apps\cache\2.2.1\client.mjs'`);
+ const cache=a.siteCommands(String.raw`E:\apps\cache\2.2.2`,()=>false);
+ assert.equal(cache.setKey,String.raw`& 'E:\apps\cache\2.2.2\vault.ps1' -Action set -Name `);
+ assert.equal(cache.client,String.raw`node 'E:\apps\cache\2.2.2\client.mjs'`);
 });

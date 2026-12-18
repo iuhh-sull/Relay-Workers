@@ -1,6 +1,7 @@
 import {action,isRecord,type Detail} from './protocol.js'
+import type {ToolOutcome,ToolPreview} from '../../shared/tool-activity.js'
 
-export type Line={kind:'user'|'answer'|'tool';text:string;seq:number;generation:number}
+export type Line={kind:'user'|'answer'|'tool';text:string;seq:number;generation:number;preview?:ToolPreview;outcome?:ToolOutcome}
 type Page={lines:Line[];cursor:number;more:boolean}
 
 // The only source of conversation history is committed interaction facts.
@@ -38,6 +39,7 @@ export class Timeline {
           cursor=item.cursor
           if(!['user','assistant','tool'].includes(String(item.kind)))continue
           lines.push({kind:item.kind==='assistant'?'answer':item.kind==='tool'?'tool':'user',
+            ...(item.kind==='tool'?{preview:item.preview as ToolPreview|undefined,outcome:item.outcome as ToolOutcome|undefined}:{}),
             text:String(item.kind==='tool'?item.name??'工具调用':item.text??''),seq:Number(item.seq),generation:Number(item.generation)})
         }
         this.error=''

@@ -3,10 +3,11 @@ import {fail} from '../policy.js';
 import type {RecordJob} from '../state.js';
 import {store,type Store} from '../storage/database.js';
 import {head} from './events.js';
+import {recordOutcome} from './tool-outcomes.js';
 
 const kinds=['conversation','session','approval','turn','attempt','interaction','message','tool_invocation',
  'execution','artifact','usage','handoff','recovery','reply'] as const;
-export type Fact={kind:typeof kinds[number],data:unknown};
+export type Fact={kind:typeof kinds[number],data:unknown,linkedCall?:string};
 type Entry=Fact&{id:string,job_id:string,event:number,generation:number,version:1};
 function label(job:string,event:number,generation:number,id:string,kind:string){
  return ['fact',job,event,generation,id,kind].join(':');
@@ -100,5 +101,8 @@ export function recordFacts(s:Store,prior:RecordJob|undefined,r:RecordJob,extra:
   if(r.result.artifacts)add('artifact',{baseline:r.staged,files:r.result.artifacts,reply:r.reply});
  }
  if(r.handoff&&changed(prior?.handoff,r.handoff))add('handoff',r.handoff);
- for(const fact of extra)add(fact.kind,fact.data);
+ for(const fact of extra){
+  add(fact.kind,fact.data);
+  if(fact.kind==='execution')recordOutcome(s,r.id,fact.data,fact.linkedCall);
+ }
 }

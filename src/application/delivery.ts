@@ -6,11 +6,14 @@ import type {View} from '../attend.js';
 import type {AgentInput} from './agent-message.js';
 import {LiveScreen} from '../terminal/live-screen.js';
 import {ControlLease} from '../terminal/index.js';
+import {Viewports} from '../terminal/viewport.js';
 import type {EffortChoice} from '../runtime/effort.js';
 import {validEffort} from '../providers/effort.js';
 
 export class DeskSession implements View {
- rows=34;cols=102;
+ readonly viewports=new Viewports();
+ get rows(){return this.viewports.current(this.controlled()).rows}
+ get cols(){return this.viewports.current(this.controlled()).cols}
  readonly lease=new ControlLease();
  readonly screen=new LiveScreen();
  keys?:View['keys'];

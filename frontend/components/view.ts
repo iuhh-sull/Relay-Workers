@@ -3,6 +3,7 @@ import {locale,t} from './i18n.js'
 import {patchIndex} from './patch-index.js'
 import {destinationNotice} from '../../shared/gateway.js'
 import type {Line} from './timeline.js'
+import {toolGroup} from './tool-activity.js'
 import {configuration} from './config-snapshot.js'
 import {parsePatch} from 'diff'
 import {answerText,escapeHTML,numberedDiff,type Layout} from './readable.js'
@@ -318,7 +319,7 @@ function chat(d:Detail,lines:Line[]) {
   const log=lines.map((line,i)=>{
     const prev=lines[i-1]
     const divider=prev&&prev.generation!==line.generation?`<p class="divider">已接续到世代 ${e(line.generation)}</p>`:''
-    if(line.kind==='tool')return divider+`<p class="step">工具调用 · ${e(line.text)} <small>#${e(line.seq)}</small></p>`
+    if(line.kind==='tool')return prev?.kind==='tool'&&!divider?'':divider+toolGroup(lines,i)
     if(line.kind==='user' && line.seq===1 && line.text===d.task)return ''
     return divider+`<section class="${line.kind==='user'?'question':'response'}"><h3>${line.kind==='user'?'用户消息':e(label(d.role))} <small>#${e(line.seq)}</small></h3>${line.kind==='user'?pre(line.text):answerText(line.text,String(line.seq))}</section>`
   }).join('')

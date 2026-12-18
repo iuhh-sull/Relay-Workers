@@ -72,6 +72,7 @@ function erase(s:Store,id:string){
   db.prepare('DELETE FROM '+table+' WHERE job=?').run(id);
  db.prepare('DELETE FROM operations WHERE scope IN (?,?,?)').run(id,'desk:tools:'+id,'desk:command:'+id);
  db.prepare('DELETE FROM meta WHERE key IN (?,?,?)').run('process:pending:'+id,'workspace:sync:'+id,'auto:message:'+id);
+ db.prepare('DELETE FROM meta WHERE key GLOB ?').run('tool-outcome:'+id+':*');
  db.prepare('DELETE FROM meta WHERE key IN (?,?,?,?) OR key GLOB ? OR key GLOB ? OR key GLOB ?')
   .run('preview:'+id,'transfer:link:'+id,'transfer:preview:'+id,'tool-index:'+id,
    'review:'+id+':*','peer-review:'+id+':*','next-stage:'+id+':*');

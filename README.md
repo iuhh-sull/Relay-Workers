@@ -50,7 +50,7 @@
 
 ### 1. 下载并启动工作台
 
-从 [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.2.1) 下载 `Relay-Workers-2.2.1.zip`，完整解压到空目录（保留 `.agents` 等隐藏目录），直接双击根目录的 `打开子代理工作台.cmd` 即可启动。
+从 [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.2.2) 下载 `Relay-Workers-2.2.2.zip`，完整解压到空目录（保留 `.agents` 等隐藏目录），直接双击根目录的 `打开子代理工作台.cmd` 即可启动。
 
 <details>
 <summary>可选：解压后校验 SHA256SUMS / 解除下载标记 / 本地目录启动</summary>

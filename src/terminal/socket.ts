@@ -11,8 +11,7 @@ export function terminalInput(view:DeskSession|undefined,q:any){
 }
 export function terminalSize(view:DeskSession,q:any){
  view.assert(q.owner,q.generation);
- if(!Number.isInteger(q.rows)||!Number.isInteger(q.cols))fail('终端尺寸无效');
- view.rows=Math.max(10,Math.min(q.rows,200));view.cols=Math.max(30,Math.min(q.cols,400));
+ view.viewports.control(q);
 }
 
 export function terminalSocket(server:Server,base:string,cookie:string,origin:()=>string,
@@ -57,7 +56,7 @@ export function terminalSocket(server:Server,base:string,cookie:string,origin:()
    heartbeat.unref();
    ws.on('pong',()=>{alive=true});
    ws.on('error',()=>ws.terminate());
-   ws.on('close',()=>{clearInterval(heartbeat);off();viewers.delete(ws);local?.release()});
+   ws.on('close',()=>{clearInterval(heartbeat);off();viewers.delete(ws);view.viewports.remove(ws);local?.release()});
    ws.on('message',(data,binary)=>{
     if(binary||!current())return ws.close(1008);
     try{
@@ -70,6 +69,9 @@ export function terminalSocket(server:Server,base:string,cookie:string,origin:()
       local.renew();send({op:'renewed'});
      }else if(q.op==='seen'&&awaiting!==undefined&&q.n===awaiting){
       cursor=awaiting;awaiting=undefined;push();
+     }else if(!local&&q.op==='viewport'&&cursor!==undefined){
+      if(q.hidden===true)view.viewports.remove(ws);
+      else view.viewports.update(ws,q);
      }else if(q.op==='resize'&&cursor!==undefined){
       terminalSize(view,local?{...q,...local.credentials()}:q);
      }else if(q.op==='keys'&&cursor!==undefined&&q.seq===sequence+1){

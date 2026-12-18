@@ -60,6 +60,8 @@ export class ConsoleView {
               private warn:(msg:string)=>void) {
     this.observer=new ResizeObserver(()=>this.resize())
     this.observer.observe(host)
+    window.addEventListener?.('focus',()=>this.resize(true))
+    if(typeof document!=='undefined')document.addEventListener?.('visibilitychange',()=>this.resize(true))
     window.addEventListener?.('offline',()=>{
       if(this.socket){
         this.socket.close()
@@ -116,6 +118,7 @@ export class ConsoleView {
     const id=this.id, lease=this.lease
     this.resetLease()
     if (lease) await this.release(id,lease)
+    this.resize(true)
   }
   stop() {
     this.epoch++
@@ -212,16 +215,30 @@ export class ConsoleView {
     if (this.term) this.term.options.fontSize=size
     this.resize()
   }
-  private resize() {
-    if (!this.term || !this.host.clientWidth || !this.host.clientHeight) return
-    // Only the controller can resize the shared PTY. A viewer must replay
-    // cursor movements at the producer's size even on a narrower display.
+  private viewport(){
+    if(!this.host.clientWidth||!this.host.clientHeight||typeof document!=='undefined'&&document.hidden)return
+    const grid=this.fit?.proposeDimensions()
+    if(!grid||!Number.isInteger(grid.cols)||!Number.isInteger(grid.rows))return
+    return {...grid,focused:typeof document!=='undefined'&&document.hasFocus()}
+  }
+  private resize(force=false) {
+    if (!this.term || this.stopping) return
+    const grid=this.viewport()
+    if(!grid){
+      if(this.ready&&this.socket?.readyState===1&&this.size){
+        this.socket.send(JSON.stringify({op:'viewport',hidden:true}))
+        this.size=''
+      }
+      return
+    }
+    // A viewer reports available space only. Always replay each frame at
+    // the producer's actual size, including frames still in transit.
     if (!this.remoteGrid) this.fit?.fit()
     const auth=credentials(this.lease)
-    if(this.term&&auth&&this.ready&&this.socket?.readyState===1){
-      const {cols,rows}=this.fit?.proposeDimensions()??this.term,size=cols+'x'+rows
-      if(size!==this.size){
-        this.socket.send(JSON.stringify({op:'resize',...auth,cols,rows}))
+    if(this.ready&&this.socket?.readyState===1){
+      const {cols,rows}=grid,size=(auth?'control:':'view:')+cols+'x'+rows
+      if(force||size!==this.size){
+        this.socket.send(JSON.stringify(auth?{op:'resize',...auth,cols,rows}:{op:'viewport',...grid}))
         this.size=size
       }
     }
@@ -350,8 +367,9 @@ export class ConsoleView {
     try {
       if (this.lease && !this.writable) this.lost('控制权已到期')
       const auth=credentials(this.lease)
-      const {cols,rows}=this.host.clientWidth&&this.host.clientHeight?this.fit?.proposeDimensions()??term:term, size=cols+'x'+rows
-      const resize=auth && size!==this.size ? {...auth,cols,rows} : undefined
+      const viewport=this.viewport()
+      const {cols,rows}=viewport??term, size=cols+'x'+rows
+      const resize=auth&&viewport&&size!==this.size?{...auth,cols,rows}:!auth&&viewport?{viewport}:undefined
       const screen=await post<Screen>('screen',{id:this.id,after:this.after,...resize})
       if (epoch!==this.epoch) return
       if (!screen.live) {
