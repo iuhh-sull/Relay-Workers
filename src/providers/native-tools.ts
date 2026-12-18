@@ -1,4 +1,5 @@
 import {CapabilityDenied,type Reason} from '../permissions/denial.js';
+import {randomBytes} from 'node:crypto';
 import type {LiveTools} from '../permissions/toolset.js';
 import {safeName} from '../permissions/material.js';
 
@@ -38,9 +39,12 @@ export function nativeCommand(name:'exec_command'|'write_stdin',args:any,live:Li
  }
  // Single-quote the entire user program as one argument to the fixed
  // launcher. Even an apply_patch heredoc must go through the same gate.
- const cmd='exec "$RELAY_TASK_SHELL" -c '+ "'"+args.cmd.replaceAll("'","'\\''")+"'";
+ // A key belongs to the fixed launcher, never to the shell program or its
+ // argument digest. Two concurrent cells can run the exact same command.
+ const permitId=live.dynamicSteps?randomBytes(16).toString('hex'):undefined;
+ const cmd='exec "$RELAY_TASK_SHELL" -c '+ "'"+args.cmd.replaceAll("'","'\\''")+"'"+(permitId?' '+permitId:'');
  if(Buffer.byteLength(cmd)>=131072)reject('format');
  const {tty,yield_time_ms,max_output_tokens}=args;
  return {args:{cmd,shell:'/bin/bash',login:false,workdir:cwd||'.',tty,yield_time_ms,max_output_tokens},
-  run:{command:args.cmd,seconds:0,...(cwd?{cwd}:{})}};
+  run:{command:args.cmd,seconds:0,...(cwd?{cwd}:{})},permitId};
 }

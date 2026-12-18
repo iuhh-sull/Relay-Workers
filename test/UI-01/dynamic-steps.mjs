@@ -7,16 +7,28 @@ import {ptyFixture,until} from './pty-fixture.mjs'
 
 test('自动执行副本允许按命令结果读写和循环回读，动态越界路径在读取前拒绝',{timeout:35000},async t=>{
  const calls=[
-  `const r=await tools.exec_command({cmd:"printf 'mesh.py\\n'"});
+  `try { await tools.mcp__box__read_file({path:'../outside.txt'}) }
+   catch (error) { text('recovered') }
+   const fs=await import('node:fs');
+   try { fs.readFileSync('/proc/self/environ'); text('UNEXPECTED_ACCESS') }
+   catch { text('isolated') }
+   const config={prefix:'mesh', suffix:'.py'};
+   const data={...config, file:config['prefix']+config.suffix};
+   text(JSON.stringify([data].map(x=>x.file)));
+   store('fixture','remembered');
+   text(ALL_TOOLS.find(x=>x.name==='exec_command').description);
+   text('TOOLKEYS:'+Object.keys(tools).includes('exec_command'));
+   setTimeout(()=>text('UNEXPECTED_TIMER'),15000);
+   const r=await tools.exec_command({cmd:"printf 'mesh.py\\n'"});
    const path=r.output.trim().split('\\n').at(-1);
    const read=await tools.mcp__box__read_file({path});
    const value=JSON.parse(read.content[0].text).trim();
    if(value){await tools.mcp__box__write_file({path:'out.txt',text:value.toUpperCase()})}
-   for(const f of ['out.txt']){
-    const check=await tools.exec_command({cmd:'cat '+f});
-    text(check.output.trim())
-   }`,
-  `const r=await tools.exec_command({cmd:"printf '../outside.txt'"});
+   const checks=await Promise.all(['out.txt','out.txt'].map(async f=>
+    await tools.exec_command({cmd:'cat '+f})));
+   text(checks[0].output.trim())`,
+  `text('SAVED:'+load('fixture'));
+   const r=await tools.exec_command({cmd:"printf '../outside.txt'"});
    text(await tools.mcp__box__read_file({path:r.output.trim().split('\\n').at(-1)}))`
  ].map(input=>({type:'custom_tool_call',id:'ctc_'+randomUUID(),call_id:'call_'+randomUUID(),
    namespace:'functions',name:'exec',status:'completed',input}))
@@ -48,27 +60,41 @@ test('自动执行副本允许按命令结果读写和循环回读，动态越�
   }
   assert.equal(f.api.automaticExecution({...r,job:{...r.job,command_review:true}}),false)
   assert.equal(f.api.automaticExecution({...r,context:{}}),false)
+  const full={read_file:true,list_files:true,write_file:true,run:'allow',web_search:false}
+  assert.equal(f.api.dynamicExecution({...r,context:{}},full),true)
+  assert.equal(f.api.dynamicExecution(r,{...full,run:'confirm'}),false)
+  assert.equal(f.api.dynamicExecution(r,{...full,run:'off'}),false)
+  assert.equal(f.api.dynamicExecution(r,{...full,write_file:false}),false)
+  assert.equal(f.api.dynamicExecution({...r,job:{...r.job,workspace:'text'}},full),false)
   assert.equal(f.api.requestAutoStart(r,files),true)
-  await until(()=>['answered','interrupted','failed'].includes(f.record().status),18000)
+  await until(()=>['answered','interrupted','failed'].includes(f.record().status),25000)
   const record=f.record()
   assert.equal(record.status,'answered')
   assert.equal(record.result.answer,'DONE')
   assert.equal(f.requests.length,3)
   assert.deepEqual(history,calls.map(c=>[c.input]))
   assert.doesNotMatch(JSON.stringify(receipts),/relay_step|ticket/)
+  assert.match(receipts[0],/recovered/)
+  assert.match(receipts[0],/isolated/)
+  assert.match(receipts[0],/Run a command in the isolated workspace/)
+  assert.match(receipts[0],/TOOLKEYS:true/)
+  assert.doesNotMatch(receipts[0],/UNEXPECTED_TIMER/)
+  assert.match(receipts[1],/SAVED:remembered/)
+  assert.doesNotMatch(receipts[0],/UNEXPECTED_ACCESS/)
   assert.match(receipts[0],/HELLO-ORBIT/)
   assert.match(receipts[1],/\bpath\b|路径超出本次副本范围/)
   const evidence=record.result.evidence
   for(const state of ['started','finished']){
-   assert.deepEqual(evidence.filter(e=>e.state===state).map(e=>e.tool),['run','read_file','write_file','run','run'])
+   assert.deepEqual(evidence.filter(e=>e.state===state).map(e=>e.tool).sort(),
+    ['read_file','run','run','run','run','write_file'])
   }
   assert.equal(fs.readFileSync(path.join(f.work,'out.txt'),'utf8'),'HELLO-ORBIT')
   assert.equal(fs.existsSync(path.join(folder,'out.txt')),false)
   const {items}=await f.api.deskAction({action:'conversation',job_id:r.id})
   const tools=items.filter(i=>i.kind==='tool')
   assert.deepEqual(tools[0].preview.counts.map(x=>[x.name,x.count]),[
-   ['exec_command',2],['mcp__box__read_file',1],['mcp__box__write_file',1]])
-  assert.deepEqual(tools[0].preview.steps.map(x=>x.target).slice(1),['mesh.py','out.txt','cat out.txt'])
+   ['mcp__box__read_file',2],['exec_command',3],['mcp__box__write_file',1]])
+  assert.deepEqual(tools[0].preview.steps.map(x=>x.target).slice(-4),['mesh.py','out.txt','cat out.txt','cat out.txt'])
   assert.equal(tools[1].outcome.finished,1)
   assert.match(tools[1].preview.denied,/路径/)
   assert.deepEqual(f.errors,[])

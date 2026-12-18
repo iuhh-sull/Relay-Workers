@@ -2,6 +2,7 @@
 // reviewed prompts outside the interface dictionary.
 export const taskWords:Record<string,string>={
  'Codex 原生命令已开启':'Native Codex commands enabled',
+ '独立命令和读取可并行，文件写入按顺序执行。':'Independent commands and reads can run in parallel. File tools write in order.',
  'Codex 补丁引擎':'Codex patch engine',
  '副本看图随读文件权限开启，图片预览会发给当前模型。':'Read access includes image previews. The current model receives the preview.',
  '当前终端使用兼容命令。重载此任务可启用新版原生命令。':'This terminal uses the compatibility runner. Reload this task to enable native commands in the new version.',

@@ -5,14 +5,14 @@ import {resolveStep,type Permit} from '../providers/box-adapter.js';
 import {describeCall,toolPreview} from '../providers/tool-preview.js';
 import type {ToolPreview} from '../../shared/tool-activity.js';
 
-type Plan={callId:string,version:number,names:string[],seq:number};
+type Plan={callId:string,version:number,names:string[],seen:Set<number>};
 type Decision={allow:boolean,reply:string,permit?:Permit,callId?:string,preview?:ToolPreview};
 export class DynamicSteps{
  private active=new Map<string,Plan>();
  commit(items:any[]){
   for(const item of items){
    const p=dynamicProgram(item);
-   if(p)this.active.set(p.ticket,{callId:item.call_id,version:p.version,names:p.names,seq:0});
+   if(p)this.active.set(p.ticket,{callId:item.call_id,version:p.version,names:p.names,seen:new Set()});
   }
  }
  retain(active:(id:string)=>boolean){
@@ -23,10 +23,10 @@ export class DynamicSteps{
   try{
    if(typeof request!=='string'||request.length>64000)throw new CapabilityDenied('format');
    const q=JSON.parse(request),plan=this.active.get(q?.ticket);
-   if(!plan||q.seq!==plan.seq+1||q.seq>500||!plan.names.includes(q.name))
+   if(!plan||!Number.isSafeInteger(q.seq)||q.seq<1||q.seq>500||plan.seen.has(q.seq)||!plan.names.includes(q.name))
     throw new CapabilityDenied('unavailable','identity');
    name=q.name;callId=plan.callId;
-   plan.seq=q.seq;
+   plan.seen.add(q.seq);
    if(!allowed||live.version!==plan.version||!live.dynamicSteps)throw new CapabilityDenied('unavailable','changed');
    const result=resolveStep(q.name,q.args,live);
    const reply=JSON.stringify({name:result.name,args:result.args});

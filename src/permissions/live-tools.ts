@@ -14,7 +14,7 @@ export type ToolPolicy={
 export type Inventory={
  protocol:1,terminal:'desk'|'standalone',declared:BoxName[],ready:boolean,connected:boolean,
  installed:boolean,structured:boolean,execution:boolean,review:boolean,loopback?:boolean,memory_gib?:number,components:string[],packages:string[],
- nativeExec?:boolean,dynamicSteps?:boolean,adapter?:'code'|'direct'|'none',code_entries?:{name:string,call_type:string}[],running?:string,applied?:number,reload?:{operation:string,state:string,message?:string}
+ nativeExec?:boolean,dynamicSteps?:boolean,parallelSteps?:boolean,adapter?:'code'|'direct'|'none',code_entries?:{name:string,call_type:string}[],running?:string,applied?:number,reload?:{operation:string,state:string,message?:string}
 };
 export function binding(r:RecordJob){
  return createHash('sha256').update(JSON.stringify([r.id,r.context?.autoRoute??r.provider,r.model,r.assistant_id,r.revision,r.staged,r.context?.included])).digest('hex');
@@ -83,7 +83,7 @@ export function allowedTools(r:RecordJob){
 export function toolInventory(info:any,structured:boolean,desk:boolean):Inventory{
  const names=(data:unknown)=>Array.isArray(data)?data.filter(n=>typeof n==='string'&&/^[\w.+-]{1,64}$/.test(n)).slice(0,150):[];
  return {protocol:1,terminal:desk?'desk':'standalone',declared:[],ready:false,connected:true,installed:true,
-  structured,execution:info.command_isolation===true,review:info.structured_commands===1,
+  structured,execution:info.command_isolation===true,review:info.structured_commands===1,parallelSteps:info.parallel_steps===1,
   loopback:info.loopback===true,memory_gib:info.memory_gib,
   components:names(info.available),packages:names(Object.keys(info.components??{}))};
 }
@@ -93,6 +93,12 @@ export function automaticExecution(r:RecordJob){
  if(!j.bundle||!r.context?.workspaceVersion||r.backend!=='codex'||j.command_review||access(j)!=='exec')return false;
  const w=boundWorkspace(j.bundle,r.context.workspaceVersion);
  return !!w&&w.mode==='auto'&&w.access==='exec'&&w.destination===r.context.destination&&!workspaceIssue(w,j,config.providers[r.provider]);
+}
+// Dynamic code uses the same isolated tool gates regardless of whether the
+// workspace permits automatic task creation or follow-up messages.
+export function dynamicExecution(r:RecordJob,choice:Selection){
+ return r.backend==='codex'&&r.job.workspace==='isolated-copy'&&choice.run==='allow'&&
+  choice.read_file&&choice.list_files&&choice.write_file;
 }
 export function liveTools(r:RecordJob,policy=toolPolicy(r),cap=maximum(r)):LiveTools{
  const inv=inventory(r),c=intersect(policy.choice,cap);
@@ -106,7 +112,7 @@ export function liveTools(r:RecordJob,policy=toolPolicy(r),cap=maximum(r)):LiveT
  available.web_search=connected&&c.web_search;
  return {version:policy.version,choice:policy.choice,available,declared,ready:!!inv?.ready,installed:!!inv?.installed,
   connected,structured:!!inv?.structured,nativeExec:inv?.nativeExec===true&&available.run==='allow',
-  dynamicSteps:inv?.dynamicSteps===true&&inv.nativeExec===true&&available.run==='allow'&&automaticExecution(r)};
+  dynamicSteps:inv?.dynamicSteps===true&&inv.nativeExec===true&&dynamicExecution(r,available)};
 }
 export function toolSummary(r:RecordJob){
  if(r.backend!=='codex'||!r.id||!r.job?.tools||!r.staged)return;
@@ -117,6 +123,7 @@ export function toolSummary(r:RecordJob){
  return {version:p.version,requested:p.choice,effective:s.available,enabled,pending:running?pending:[],
   terminal:running?(i?.terminal??'legacy'):'offline',connected:s.connected,protocol:i?.protocol,
   declared:s.declared,adapter:i?.adapter,code_entries:i?.code_entries,native_exec:s.nativeExec,command_running:running&&!!i?.running,
+  dynamic_steps:!!s.dynamicSteps,parallel_steps:!!s.dynamicSteps&&i?.parallelSteps===true&&i.adapter==='code',
   reload:running&&p.reload&&i?.reload?.operation!==p.reload.operation?{state:'requested'}:i?.reload,
   last_denial:r.context?.lastToolDenial??r.context?.permissionNotice};
 }

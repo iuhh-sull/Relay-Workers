@@ -85,7 +85,8 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
     retained.add(item.call_id);
     item.input=original.source;
    }
-   else if(item.input.includes('// relay-steps-v1\n'))fail('本地编排记录无法匹配，请核对原会话');
+   else if(/^(?:\/\/ @exec: [^\n]*\n)?\/\/ relay-(?:native-program|steps)-v1\n/.test(item.input))
+    fail('本地编排记录无法匹配，请核对原会话');
   }
   if(live&&(!live.available.web_search||auxiliary||compact)){
    // The CLI may retain a search declaration from before local revocation.

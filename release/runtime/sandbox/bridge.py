@@ -1,6 +1,8 @@
 """Only runs in the private Linux mount and network namespaces."""
 import hashlib, uuid, base64, io, json, os, pathlib, signal, subprocess, sys, tempfile, shutil
 import contextlib, fcntl, re, select, shlex, socket, stat, time
+import threading
+from concurrent.futures import ThreadPoolExecutor
 root = pathlib.Path('/work')
 CODEX = '/usr/local/bin/codex'
 PRIVATE_LOOPBACK = os.environ.get('RELAY_PRIVATE_LOOPBACK') == '1'
@@ -503,7 +505,7 @@ def check_argv(argv):
         raise ValueError('invalid argv size')
 
 
-def run(c, seconds, *, structured=False, stop=None, cwd=None):
+def run(c, seconds, *, structured=False, stop=None, cwd=None, cancelled=None):
     runner = pathlib.Path(__file__).resolve().with_name('command.py')
     if structured:
         check_argv(c)
@@ -535,7 +537,7 @@ def run(c, seconds, *, structured=False, stop=None, cwd=None):
                 os.close(notify)
             expired = interrupted = False
             try:
-                if stop is None:
+                if stop is None and cancelled is None:
                     p.communicate(input=data, timeout=seconds or None)
                 else:
                     end = time.monotonic() + seconds if seconds else None
@@ -545,9 +547,10 @@ def run(c, seconds, *, structured=False, stop=None, cwd=None):
                             break
                         except subprocess.TimeoutExpired:
                             data = None
-                            if stop.exists():
+                            if cancelled is not None and cancelled.is_set() or stop is not None and stop.exists():
                                 interrupted = True
-                                stop.unlink(missing_ok=True)
+                                if stop is not None:
+                                    stop.unlink(missing_ok=True)
                                 break
                             if end and time.monotonic() >= end:
                                 expired = True
@@ -678,7 +681,7 @@ def dispatch(q):
         for entry in components.values():tools.extend(entry['commands'])
         probe = run('true', 8)
         isolated = probe.get('isolated') and probe['code']==0
-        return dict(components=components,command_isolation=isolated,native_exec=1 if isolated else 0,
+        return dict(components=components,command_isolation=isolated,native_exec=1 if isolated else 0,parallel_steps=1,
                     memory_gib=int(os.environ.get('RELAY_MEMORY_GIB', '2')),
                     loopback_requested=PRIVATE_LOOPBACK,loopback=PRIVATE_LOOPBACK and isolated,
                     structured_commands=1,landlock_abi=abi if abi>0 else None,
@@ -868,15 +871,20 @@ def mcp(access, event_id, channel=None, tool_socket=None, *, dynamic_steps=False
                 return dict(type='integer', minimum=0, maximum=604800)
             return dict(type='integer', minimum=1, maximum=33554433)
         return {'type':kind}
-    for line in sys.stdin.buffer:
-        try:
-            req=json.loads(line)
-            if not isinstance(req,dict):
-                raise ValueError()
-        except (ValueError, UnicodeError):
-            print(json.dumps({'jsonrpc':'2.0','id':None,'error':{'code':-32700,'message':'invalid_json'}}),flush=True)
-            continue
-        if 'id' not in req:continue
+    response_lock = threading.Lock()
+    active_lock = threading.Lock()
+    active_ids = {}
+    slots = threading.BoundedSemaphore(512)
+
+    def emit(response):
+        raw = json.dumps(response, separators=(',', ':'))
+        with response_lock:
+            sys.stdout.write(raw + '\n')
+            sys.stdout.flush()
+
+    def handle(req, cancelled=None):
+        if not isinstance(req, dict) or 'id' not in req:
+            return
         method=req.get('method')
         response={'jsonrpc':'2.0','id':req['id']}
         if method=='initialize':
@@ -887,11 +895,19 @@ def mcp(access, event_id, channel=None, tool_socket=None, *, dynamic_steps=False
                     record(event_id, dict(tool='box_catalog', methods=list(fields)))
                 except (OSError,ValueError) as exc:
                     response['error']={'code':-32603,'message':error_code(exc)}
-                    print(json.dumps(response,separators=(',',':')),flush=True)
-                    continue
-            result={'tools':[dict(name=k,description=description[k],inputSchema=dict(type='object',
-                properties={a:property_schema(a,b) for a,b in v.items()},required=required.get(k,list(v)),
-                additionalProperties=False)) for k,v in fields.items()]}
+                    emit(response)
+                    return
+            tools=[]
+            for name, properties in fields.items():
+                tool=dict(name=name,description=description[name],inputSchema=dict(type='object',
+                    properties={key:property_schema(key,kind) for key,kind in properties.items()},
+                    required=required.get(name,list(properties)),additionalProperties=False))
+                if name in parallel_tools:
+                    tool['annotations']={'readOnlyHint':True}
+                if dynamic_steps and name != 'relay_step':
+                    tool['inputSchema']['properties']['_relay_permit'] = dict(type='string', pattern='^[0-9a-f]{32}$')
+                tools.append(tool)
+            result={'tools':tools}
         elif method=='tools/call':
             event = None
             meta = None
@@ -899,6 +915,13 @@ def mcp(access, event_id, channel=None, tool_socket=None, *, dynamic_steps=False
             try:
                 f = req['params']['name']
                 a = req['params'].get('arguments', {})
+                binding = {}
+                if dynamic_steps and f != 'relay_step' and isinstance(a, dict) and '_relay_permit' in a:
+                    a = a.copy()
+                    token = a.pop('_relay_permit')
+                    if not isinstance(token, str) or not re.fullmatch('[0-9a-f]{32}', token):
+                        raise ValueError('invalid arguments')
+                    binding['permit_id'] = token
                 if f not in fields:
                     raise ValueError('missing write permission' if f in ('write_file','edit_file','apply_patch') else 'method disabled')
                 if (not isinstance(a, dict) or set(a)-set(fields[f]) or
@@ -940,24 +963,24 @@ def mcp(access, event_id, channel=None, tool_socket=None, *, dynamic_steps=False
                     if not isinstance(reply, str):
                         raise PermissionError()
                     response['result'] = {'content':[{'type':'text', 'text':reply}]}
-                    print(json.dumps(response, separators=(',', ':')), flush=True)
-                    continue
+                    emit(response)
+                    return
                 if f == 'run' and structured:
                     check_argv(a['argv'])
                     if not request_command(channel, event_id, execution_id, a):
                         response['result'] = {'isError':True,'content':[{'type':'text',
                             'text':'Command not approved. Nothing ran. You may continue without this command.'}]}
-                        print(json.dumps(response, separators=(',', ':')),flush=True)
-                        continue
+                        emit(response)
+                        return
                 raw = json.dumps(a, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
                 digest = hashlib.sha256(raw).hexdigest()
                 if tool_socket and not authorize(tool_socket, event_id,
                         dict(tool='tool_permit', state='requested', method=f, execution_id=execution_id,
-                             arguments_sha256=digest)):
+                             arguments_sha256=digest, **binding)):
                     response['result'] = {'isError':True,'content':[{'type':'text',
                         'text':'Tool permission changed. Nothing ran. Continue with the currently available tools.'}]}
-                    print(json.dumps(response,separators=(',',':')),flush=True)
-                    continue
+                    emit(response)
+                    return
                 start_event = dict(tool=f, execution_id=execution_id, state='started',
                                    arguments_sha256=digest)
                 if f == 'run':
@@ -967,10 +990,25 @@ def mcp(access, event_id, channel=None, tool_socket=None, *, dynamic_steps=False
                         start_event['cwd'] = a['cwd']
                 record(event_id, start_event)
                 event = start_event
+                # Once a permit is granted the owner expects a matching
+                # started/terminal pair, even when cancellation arrived while
+                # the request was waiting for that permit.
+                stop = pathlib.Path(tool_socket).parent / ('stop-' + execution_id) if f == 'run' and tool_socket else None
+                if cancelled is not None and cancelled.is_set() or stop is not None and stop.exists():
+                    if stop is not None:
+                        stop.unlink(missing_ok=True)
+                    record(event_id, dict(event, state='failed', reason='cancelled',
+                                          interrupted=True, uncertain=False))
+                    event = None
+                    result = {'isError':True,'content':[{'type':'text',
+                        'text':'Cancelled before execution. Nothing ran.'}]}
+                    response['result'] = result
+                    emit(response)
+                    return
                 start = time.monotonic_ns()
                 if f == 'run':
-                    stop = pathlib.Path(tool_socket).parent / ('stop-' + execution_id) if tool_socket else None
-                    r = run(a['argv'] if structured else a['command'], a['seconds'], structured=structured, stop=stop, cwd=a.get('cwd'))
+                    r = run(a['argv'] if structured else a['command'], a['seconds'], structured=structured,
+                            stop=stop, cwd=a.get('cwd'), cancelled=cancelled)
                     if r.get('interrupted'):
                         event['interrupted'] = True
                     # Bound the encoded journal row, retaining the test summary
@@ -1039,10 +1077,115 @@ def mcp(access, event_id, channel=None, tool_socket=None, *, dynamic_steps=False
         elif method=='ping':result={}
         else:
             response['error']={'code':-32601,'message':'unsupported'}
-            print(json.dumps(response),flush=True)
-            continue
+            emit(response)
+            return
         response['result']=result
-        print(json.dumps(response,separators=(',',':')),flush=True)
+        emit(response)
+    # Keep stdin free for cancellation and ping while tool calls are busy.
+    # Only a contiguous prefix of read-only calls may run together. A queued
+    # mutation or command is a barrier even for reads arriving after it.
+    parallel_tools = ('list_files','read_file','view_image','relay_step') if dynamic_steps else ()
+    width = 16 if dynamic_steps else 1
+    pool = ThreadPoolExecutor(max_workers=width, thread_name_prefix='relay-mcp')
+    pending = {}
+    idle = threading.Condition(active_lock)
+    exclusive = False
+
+    def reject_cancelled(req):
+        emit({'jsonrpc':'2.0','id':req['id'],'result':{'isError':True,'content':[
+            {'type':'text','text':'Cancelled before execution. Nothing ran.'}]}})
+
+    def schedule():
+        nonlocal exclusive
+        while pending and not exclusive:
+            running = len(active_ids) - len(pending)
+            if running >= width:
+                break
+            key = next(iter(pending))
+            req = pending[key]
+            params = req.get('params')
+            shared = isinstance(params,dict) and params.get('name') in parallel_tools
+            if running and not shared:
+                break
+            exclusive = not shared
+            del pending[key]
+            pool.submit(dispatch, req, active_ids[key])
+
+    def dispatch(req, cancelled):
+        nonlocal exclusive
+        try:
+            if cancelled.is_set():
+                reject_cancelled(req)
+            else:
+                handle(req, cancelled)
+        except Exception as exc:
+            emit({'jsonrpc':'2.0','id':req.get('id'),'error':{'code':-32603,'message':error_code(exc)}})
+        finally:
+            key = json.dumps(req.get('id'), separators=(',', ':'))
+            with idle:
+                active_ids.pop(key, None)
+                slots.release()
+                exclusive = False
+                schedule()
+                idle.notify_all()
+
+    try:
+        for line in sys.stdin.buffer:
+            try:
+                req=json.loads(line)
+                if not isinstance(req,dict):
+                    raise ValueError()
+            except (ValueError, UnicodeError):
+                emit({'jsonrpc':'2.0','id':None,'error':{'code':-32700,'message':'invalid_json'}})
+                continue
+            if 'id' not in req:
+                if req.get('method') == 'notifications/cancelled':
+                    params = req.get('params')
+                    if isinstance(params, dict) and 'requestId' in params:
+                        key = json.dumps(params['requestId'], separators=(',', ':'))
+                        with active_lock:
+                            cancelled = active_ids.get(key)
+                            if cancelled is not None:
+                                cancelled.set()
+                            queued = pending.pop(key, None)
+                            if queued is not None:
+                                del active_ids[key]
+                                slots.release()
+                                schedule()
+                        if queued is not None:
+                            reject_cancelled(queued)
+                continue
+            if req.get('method') != 'tools/call':
+                handle(req)
+                continue
+            key=json.dumps(req['id'], separators=(',', ':'))
+            with active_lock:
+                if key in active_ids:
+                    error = {'code':-32600,'message':'duplicate_request_id'}
+                elif not slots.acquire(blocking=False):
+                    error = {'code':-32000,'message':'tool_queue_full'}
+                else:
+                    active_ids[key] = threading.Event()
+                    pending[key] = req
+                    schedule()
+                    continue
+            emit({'jsonrpc':'2.0','id':req['id'],'error':error})
+    finally:
+        with idle:
+            if tool_socket or channel:
+                # An owner disconnect must not launch queued work. Already
+                # requested permits still need their terminal journal rows.
+                for cancelled in active_ids.values():
+                    cancelled.set()
+                for key in pending:
+                    del active_ids[key]
+                    slots.release()
+                pending.clear()
+            else:
+                # Standalone, ungated batch input is finite by design.
+                idle.wait_for(lambda: not pending)
+        pool.shutdown(wait=True, cancel_futures=False)
+
 def main():
     global PRIVATE_LOOPBACK
     if sys.argv[1:2] == ['mcp']:

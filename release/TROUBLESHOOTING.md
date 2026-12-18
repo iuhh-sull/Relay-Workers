@@ -93,14 +93,14 @@
 
 ## 工具没有运行时，先核对哪一层
 
-已授权直接执行的新交互任务默认使用 Codex CLI 原生命令。若 `tool_status.native_exec` 未启用，先检查是否为只读、读写或逐条确认任务。旧进程需要保存后用新版本恢复。
+已授权直接执行的新交互任务默认使用 Codex CLI 原生命令。若 `tool_status.native_exec` 未启用，先检查是否为只读、读写或逐条确认任务。用新目录的「启动本目录新版.cmd」打开原任务并追问一次，兼容的旧任务会在本轮结束后接续。
 
 到任务详情打开「本次工具」，或用 `worker_inspect` 查看 `tool_status`。对照 `requested`、`effective`、`pending` 和 `last_denial`。请求中的命名空间只说明调用形式。实际执行需看到 `started` 与 `finished`，写入还需比对文件摘要。没有完成回执时不要重复提交写入或命令。
 
 | 原因或现象 | 本人可以采取的操作 |
 |---|---|
 | `undeclared`、`identity` | 刷新检查。核对终端声明的 box 方法和命名空间。禁止把宿主命令改名后当成副本工具。 |
-| `format`、`invalid_arguments`、`invalid_argv_32k` | 依当前清单使用静态参数。原生 `exec_command` 传 `cmd`，`write_stdin` 传返回的 `session_id` 和可选的 `chars`。逐条确认用 `box.run` 传 `argv`（参数总长不超过 32 KiB）和 `seconds`。 |
+| `format`、`invalid_arguments`、`invalid_argv_32k` | 先看 `tool_status.dynamic_steps`。开启时可使用动态参数，关闭时按清单使用静态参数。原生 `exec_command` 传 `cmd`，`write_stdin` 传返回的 `session_id` 和可选的 `chars`。逐条确认用 `box.run` 传 `argv`（参数总长不超过 32 KiB）和 `seconds`。 |
 | `disabled`、`changed`、`mode` | 核对助手上限、文件范围及已生效项。关闭文件权限会同时关闭通用命令。本人确认后才能增加权限。显示待生效时保存副本并只重载该任务。 |
 | `not_installed`、`offline`、`ENOENT` | 检查所选 WSL 发行版、命令名和组件状态。可先用不带站点的 `worker_health` 查看 `stage`、`missing_tools`、`distro_error`、`landlock_abi`。镜像更新需重新启动对应任务的环境。 |
 | `path`、`outside_work_dir`、`not_found` | 仅使用已交付副本里的相对路径。选择了文件夹时先核对目录前缀和忽略规则。不会自动从原项目补取文件。 |
@@ -113,6 +113,6 @@
 
 **只看见消息排队**　先看是否有其他窗口接管、早先草稿或待确认回执。系统终端按 Ctrl+] 归还。自动项目可让主端用原操作编号查 `worker_message(op="receipt")`。只有 `accepted` 表示已送达。重启不会自动重放未确认的消息。
 
-**升级后看不到工具开关**时，先核对 `modules.json` 的工作台协议是否为 38。启动器可能优先选择旧缓存。已有进程不会自动加载新插件，按[升级与回退](MIGRATION.md)保留现场并核对新入口。独立终端只显示待本人确认时，请在原终端亲自发送准确的队首指令，不要在另一个窗口重复派单。
+**升级后看不到工具开关**时，先核对 `modules.json` 的工作台协议是否为 39。启动器可能优先选择旧缓存。已有进程不会自动加载新插件，按[升级与回退](MIGRATION.md)保留现场并核对新入口。独立终端只显示待本人确认时，请在原终端亲自发送准确的队首指令，不要在另一个窗口重复派单。
 
 **选文件夹后缺少文件**时，核对项目根目录、子目录的忽略规则、单独导入的忽略文件和本次额外忽略文本。拖放不识别目录时，请用「选择文件夹」。导入规则报错时先核对文件编码及大小，重新选择或移除后再提交。检查浏览器是否确实提供了隐藏规则文件，加载份数会显示在清单上方。工作台只提交本次选择的副本。未选择的父目录规则和压缩包里的内容不能自动识别。

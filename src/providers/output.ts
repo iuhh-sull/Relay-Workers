@@ -69,10 +69,11 @@ function authorize(job:Job,item:any,nativeExec=false):void{
  const mode=access(job);
  const isBox=namespace==='mcp__box'||namespace==='box'||namespace==null;
  const key=name.replace(/^mcp__box__/,'');
- if(codeName(item)==='wait'&&(mode||search(job))){
+ if(codeName(item)==='wait'){
   let args;
   try{args=JSON.parse(item.arguments)}catch{throw new CapabilityDenied('format','format','arguments','functions.wait',item.type)}
   waitArguments(args);
+  if(!mode&&!search(job)&&!args.terminate)throw new CapabilityDenied('unavailable','mode');
   return;
  }
  if(nativeExec&&mode==='exec'&&!job.command_review&&item.type==='function_call'&&

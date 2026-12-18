@@ -42,7 +42,7 @@ export async function until(check,timeout=8000,reason='本机条件没有就绪'
   throw Error(reason)
 }
 
-function isolatedBridge(root,env,work){
+function isolatedBridge(root,env,work,sandboxTransform={}){
   const tmp=env.TMPDIR,child=path.join(tmp,'bridge.py'),pids=path.join(tmp,'pty-pids')
   const version=execFileSync(executable,['--version'],{cwd:work,env:{...env,CODEX_HOME:root},encoding:'utf8'}).trim()
   assert.match(version,/0\.177\.4\b/)
@@ -51,11 +51,12 @@ function isolatedBridge(root,env,work){
   const homes=path.join(root,'image-home')
   fs.mkdirSync(homes)
   for(const file of ['command.py','bridge.py','client.py']){
-    const code=fs.readFileSync(path.join('release/runtime/sandbox',file),'utf8')
+    let code=fs.readFileSync(path.join('release/runtime/sandbox',file),'utf8')
       .replaceAll("'/home'",quote(homes)).replaceAll("'/work'",quote(work)).replaceAll("'/usr/local/bin/codex'",quote(executable))
       .replaceAll("'/tmp/","'"+tmp+"/").replaceAll("dir='/tmp'","dir='"+tmp+"'")
       .replace('self.pid, self.fd = pid, fd',
         'self.pid, self.fd = pid, fd\n        with open('+quote(pids)+', "a") as trace: print(pid, os.isatty(fd), file=trace)')
+    if(sandboxTransform[file])code=sandboxTransform[file](code)
     fs.writeFileSync(path.join(tmp,file),code)
   }
   fs.writeFileSync(path.join(root,'profiles.json'),quote({providers:{fixture:{baseURL:origin,backend:'codex',model,
@@ -94,7 +95,7 @@ function isolatedBridge(root,env,work){
   return {plugin,version,pid}
 }
 
-export async function ptyFixture(t,review=false,respond,adapters=[],expectedStarts=1,priorDesk){
+export async function ptyFixture(t,review=false,respond,adapters=[],expectedStarts=1,priorDesk,sandboxTransform={}){
   const root=testTemp('isolated-pty-')
   const tmp=path.join(root,'tmp'),work=path.join(root,'workspace'),panel=path.join(root,'panel')
   for(const folder of [tmp,work,panel,path.join(root,'host-profile')])fs.mkdirSync(folder)
@@ -134,7 +135,7 @@ export async function ptyFixture(t,review=false,respond,adapters=[],expectedStar
       fs.rmSync(root,{recursive:true,force:true})
     }
   })
-  const {plugin,pid,version}=isolatedBridge(root,env,work)
+  const {plugin,pid,version}=isolatedBridge(root,env,work,sandboxTransform)
   for(const [file,bytes] of await assets())fs.writeFileSync(path.join(panel,file),bytes)
   const fixture=path.join(root,'api.mjs')
   await build({stdin:{resolveDir:process.cwd(),contents:[
@@ -148,7 +149,7 @@ export async function ptyFixture(t,review=false,respond,adapters=[],expectedStar
     "export {selectProfile} from './src/extensions/instruction-profile.ts'",
     "export {localWorkspace} from './src/application/workspaces.ts'",
     "export {projectIntent} from './src/application/project-intent.ts'",
-    "export {automaticExecution,allowedTools} from './src/permissions/live-tools.ts'",
+    "export {automaticExecution,dynamicExecution,allowedTools} from './src/permissions/live-tools.ts'",
     "export {deskAction} from './src/application/workbench.ts'",
     "export {pendingAutoStart,requestAutoStart} from './src/permissions/auto-start.ts'",
     "export {state,jobInput,inputs} from './src/policy.ts'"

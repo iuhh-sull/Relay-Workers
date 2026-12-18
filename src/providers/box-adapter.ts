@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto';
+import {createHash,randomBytes} from 'node:crypto';
 import {CapabilityDenied,type Reason,type ToolDenial} from '../permissions/denial.js';
 import {codeModeCalls,discoverCodeTools,execOptions,waitArguments} from '../permissions/code-mode.js';
 import {activeNames,codeToolNames,isBox,type BoxName,type LiveTools} from '../permissions/toolset.js';
@@ -8,10 +8,10 @@ import {fail} from '../core/errors.js';
 import {isNativeCommand,nativeCommand} from './native-tools.js';
 import {codeName,codeTarget,declared} from './declarations.js';
 import {describeCall} from './tool-preview.js';
-import {compileSteps} from '../permissions/dynamic-code.js';
+import {nativeProgram} from '../permissions/native-program.js';
 export {codeMode,declared} from './declarations.js';
 
-export type Permit={name:BoxName,digest:string,version:number,callId?:string};
+export type Permit={name:BoxName,digest:string,version:number,callId?:string,internal?:boolean,permitId?:string};
 export type Adapted={item:any,permits:Permit[]};
 const own=(o:unknown,k:string)=>o!=null&&Object.hasOwn(o,k);
 const prefixed=(name:string)=>typeof name==='string'&&name.startsWith('mcp__box__')?name.slice('mcp__box__'.length):undefined;
@@ -94,25 +94,31 @@ function parseArgs(item:any){
  if(typeof item.arguments==='object'&&item.arguments!==null)return item.arguments;
  try{return JSON.parse(item.arguments)}catch{throw new CapabilityDenied('format','format','arguments',item.name,item.type)}
 }
-function permit(name:BoxName,args:object,version:number):Permit{
+function permit(name:BoxName,args:object,version:number,permitId?:string):Permit{
  // All accepted values are flat JSON objects containing scalar values or an argv array.
  const wire=JSON.stringify(args,Object.keys(args).sort());
- return {name,digest:createHash('sha256').update(wire).digest('hex'),version};
+ return {name,digest:createHash('sha256').update(wire).digest('hex'),version,...(permitId?{permitId}:{})};
 }
 // Resolve the original arguments only after the CLI has computed them.
 // Neither tool names nor command launcher arguments come back unchecked.
 export function resolveStep(name:string,value:unknown,live:LiveTools){
  if(!live.dynamicSteps||!live.nativeExec||live.structured||live.available.run!=='allow'||
-    !codeToolNames(live,false).includes(name))throw new CapabilityDenied('unavailable','disabled','policy',name);
+    !codeToolNames(live,true).includes(name))throw new CapabilityDenied('unavailable','disabled','policy',name);
+ if(name==='web__run'){
+  if(!value||typeof value!=='object'||Array.isArray(value))throw new CapabilityDenied('format','format','arguments','web_search');
+  if(!publicSearchArguments(value))throw new CapabilityDenied('private_search','private_search','arguments','web_search');
+  return {name,args:value,permit:undefined};
+ }
  if(isNativeCommand(name)){
-  const {args,run}=nativeCommand(name,value,live,'custom_tool_call');
-  return {name,args,permit:run?permit('run',run,live.version):undefined};
+  const {args,run,permitId}=nativeCommand(name,value,live,'custom_tool_call');
+  return {name,args,permit:run?permit('run',run,live.version,permitId):undefined};
  }
  const key=name==='apply_patch'||name==='view_image'?name:prefixed(name);
  if(!isBox(key))throw new CapabilityDenied('unavailable','identity','mapping',name);
  const input=name==='apply_patch'&&typeof value==='string'?{patch:value}:value;
  const args=canonical(key,input,live,'custom_tool_call');
- return {name:'mcp__box__'+key,args,permit:permit(key,args,live.version)};
+ const permitId=randomBytes(16).toString('hex');
+ return {name:'mcp__box__'+key,args:{...args,_relay_permit:permitId},permit:permit(key,args,live.version,permitId)};
 }
 function generated(name:string,args:object,index=0){
  if(name==='mcp__box__view_image'){
@@ -150,13 +156,15 @@ export function adaptCall(item:any,tools:any[],live:LiveTools):Adapted{
   if(!exec||!wait)reject('undeclared');
   // The host can only join its own cells. Waiting is also needed for
   // approved MCP commands and reads and never creates another permit.
-  if(!live.connected||!activeNames(live.available).length)reject('mode');
+  const args=parseArgs(item);
+  const stop=args?.terminate===true&&live.cancellable?.includes(args.cell_id);
+  if(!live.connected||!stop&&!activeNames(live.available).length)reject('mode');
   return {item:{id:item.id,status:item.status,call_id:item.call_id,...wait,
-   arguments:waitArguments(parseArgs(item))},permits:[]};
+   arguments:waitArguments(args)},permits:[]};
  }
  const native=(name:'exec_command'|'write_stdin',args:unknown)=>{
   const checked=nativeCommand(name,args,live,kind);
-  return {args:checked.args,permits:checked.run?[permit('run',checked.run,live.version)]:[]};
+  return {args:checked.args,permits:checked.run?[permit('run',checked.run,live.version,checked.permitId)]:[]};
  };
  if(kind==='function_call'&&item.namespace==null&&isNativeCommand(item.name)){
   if(!exec&&!declared(item,tools))reject('undeclared');
@@ -169,18 +177,18 @@ export function adaptCall(item:any,tools:any[],live:LiveTools):Adapted{
   if(!exec)reject('undeclared');
   const permits:Permit[]=[];
   try{
-   const catalog=discoverCodeTools(item.input,()=>codeToolNames(live,
-    declared({type:'function_call',name:'web__run'},tools)||declared({type:'function_call',namespace:'web',name:'run'},tools)));
+   const webDeclared=declared({type:'function_call',name:'web__run'},tools)||declared({type:'function_call',namespace:'web',name:'run'},tools);
+   if(live.dynamicSteps){
+    const result=nativeProgram(localCall(item.input),live,webDeclared,input=>native('exec_command',input));
+    return {...result,item:describeCall(result.item,[])};
+   }
+   const catalog=discoverCodeTools(item.input,()=>codeToolNames(live,webDeclared));
    if(catalog){
     execOptions(item.input);
     return {item:describeCall(localCall(catalog),[{name:'ALL_TOOLS'}]),permits};
    }
    let calls;
-   try{calls=codeModeCalls(item.input)}
-   catch(e){
-    if(!live.dynamicSteps||!(e instanceof CapabilityDenied)||e.reason!=='format')throw e;
-    return {item:compileSteps(localCall(item.input),live),permits:[]};
-   }
+   calls=codeModeCalls(item.input);
    if(!calls.length)throw new CapabilityDenied('format');
    const input=calls.map(({name,args},index)=>{
     if(name==='web__run'){

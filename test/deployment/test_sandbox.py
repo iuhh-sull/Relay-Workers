@@ -328,7 +328,7 @@ class Bridge(Fixture):
                 bridge.mcp('write',uuid.uuid4().hex)
             result = [json.loads(line)['result'] for line in out.getvalue().splitlines()]
             self.assertEqual(result[0]['protocolVersion'],'2025-11-25')
-            self.assertEqual({item['name'] for item in result[1]['tools']},{'list_files','read_file','write_file','edit_file','apply_patch'})
+            self.assertEqual({item['name'] for item in result[1]['tools']},{'list_files','view_image','read_file','write_file','edit_file','apply_patch'})
             self.assertEqual([item['state'] for item in records],['started','finished'])
             self.assertEqual(records[0]['execution_id'],records[1]['execution_id'])
             self.assertEqual(records[1]['result_sha256'],hashlib.sha256(result[2]['content'][0]['text'].encode()).hexdigest())

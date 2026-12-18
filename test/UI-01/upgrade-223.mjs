@@ -10,12 +10,16 @@ import path from 'node:path'
 import {unzipSync} from 'fflate'
 import {ptyFixture,until} from './pty-fixture.mjs'
 
-const archive='dist/Relay-Workers-2.2.3.zip'
+const release=process.env.RELAY_UPGRADE_FROM==='2.2.6'?'2.2.6':'2.2.3'
+const archive='dist/Relay-Workers-'+release+'.zip'
+const prior=release==='2.2.6'
+ ?{protocol:38,sha256:'28e85c4ca56b40916dcf146891c0ae436cdf20ac2ba4becf69aa3fb2be8385f5'}
+ :{protocol:37,sha256:'866d3e6fbcc872880490df57c2632302062ec8ffe1f9368e0084e961ff584ff5'}
 const localFetch=fetch
 async function oldDesk(ctx,control){
  const {root,work,env,api,answer,model,origin,track}=ctx
  const zip=fs.readFileSync(archive)
- assert.equal(createHash('sha256').update(zip).digest('hex'),'866d3e6fbcc872880490df57c2632302062ec8ffe1f9368e0084e961ff584ff5')
+ assert.equal(createHash('sha256').update(zip).digest('hex'),prior.sha256)
  const files=unzipSync(zip),key=Object.keys(files).find(k=>k.endsWith('/relay-workers/server.mjs'))
  const original=Buffer.from(files[key]).toString()
  const start=original.indexOf('(!process.env.SystemRoot||process.platform!=="win32")',original.indexOf('dropping=!1;noise=0'))
@@ -24,7 +28,7 @@ async function oldDesk(ctx,control){
  const args=['-I','-B',path.join(env.TMPDIR,'bridge.py')]
  const adapted=original.slice(0,start)+'this.child=fixtureSpawn("/usr/bin/python3",'+JSON.stringify(args)+','+
    JSON.stringify({cwd:work,env,stdio:'pipe'})+'),'+original.slice(end)
- const code=adapted.replace(/this\.child\.kill\(\);let t=Plt\(this\.exe,.*?t\.unref\(\)/,'this.child.stdin.end()')
+ const code=adapted.replace(/this\.child\.kill\(\);let t=\w+\(this\.exe,.*?t\.unref\(\)/,'this.child.stdin.end()')
   .replace(/"local-test":await \w+\(t\.secret\)/,'"local-test":"offline-fixture"')
  assert.ok(!code.includes('this.child.kill()')&&code.includes('"offline-fixture"'))
  const block=path.join(root,'hold'),count=path.join(root,'calls')
@@ -55,7 +59,7 @@ async function oldDesk(ctx,control){
   await until(()=>fs.existsSync(marker),7000,'旧工作台未启动')
   const desk=JSON.parse(fs.readFileSync(marker))
   assert.equal(desk.pid,old.pid)
-  assert.equal(desk.protocol,37)
+  assert.equal(desk.protocol,prior.protocol)
   const base='http://127.0.0.1:'+desk.port+'/w/'+desk.instance+'/'
   const page=await localFetch(base)
   const cookie=page.headers.get('set-cookie').split(';')[0]
@@ -85,7 +89,7 @@ async function oldDesk(ctx,control){
  }catch(e){await stop();throw e}
 }
 
-test('2.2.3 运行中旧任务改过项目设置，等待答复后自动切换，只投递一次',{timeout:35000,skip:!fs.existsSync(archive)},async t=>{
+test(release+' 运行中旧任务改过项目设置，等待答复后自动切换，只投递一次',{timeout:35000,skip:!fs.existsSync(archive)},async t=>{
  const legacy={}
  t.after(()=>{if(legacy.folder)fs.rmSync(legacy.folder,{recursive:true,force:true})})
  const f=await ptyFixture(t,false,undefined,[],2,ctx=>oldDesk(ctx,legacy))

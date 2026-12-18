@@ -52,7 +52,7 @@ Runtime dependencies and frontend assets are pre-bundled. No `npm install` neede
 
 ### 1. Download and open the Workbench
 
-Grab `Relay-Workers-2.2.4.zip` from [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.2.4), extract it to a new empty folder (keep hidden directories like `.agents`), and double-click `打开子代理工作台.cmd`.
+Grab `Relay-Workers-2.2.7.zip` from [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.2.7), extract it to a new empty folder (keep hidden directories like `.agents`), and double-click `打开子代理工作台.cmd`.
 
 <details>
 <summary>Optional: verify SHA256SUMS, unblock scripts, or launch from the extracted folder</summary>
@@ -102,7 +102,7 @@ Restart your client to pick up `relay-workers-v2`. For upgrades from earlier ver
 
 The main agent can delegate tasks and follow up within the approved scope. A file list supplied on first import limits the entire workspace. Later tasks can use a subset. Web search is off by default for new workspaces. Enable it for non-sensitive projects under **Project settings**. Existing tasks can opt in under **Task tools**.
 
-In 2.2.4 or later, choose **Trust and import** under **Import workspace** or **Project settings** for a folder you have already reviewed. Future imports include `AGENTS.md`, `MEMORY.md`, rules and skills within the selected scope. Clear **Trust this workspace** to return to manual selection.
+In 2.2.7 or later, choose **Trust and import** under **Import workspace** or **Project settings** for a folder you have already reviewed. Future imports include `AGENTS.md`, `MEMORY.md`, rules and skills within the selected scope. Clear **Trust this workspace** to return to manual selection.
 
 Click **Import workspace** on Home to pick a folder, assistant, provider, and permission preset, or click **New Task** to drag in a folder for a one-off copy. When the run finishes, inspect `changes.patch` and command receipts under **Changes & Tests**.
 

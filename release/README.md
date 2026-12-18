@@ -1,8 +1,10 @@
-# Relay Workers 2.2.4
+# Relay Workers 2.2.7
 
 在首页写下任务，选一次项目。以后可以直接开始，也可以让主端 Agent 准备好项目、助手和权限，只在需要时向你确认。助手在隔离副本里修改和测试，原项目由你决定是否合并。
 
-**工作台协议 38**　用新版打开原任务，照常发消息。兼容的旧终端会等本轮答复完成，保存并核对现场，再由新版按原编号继续。已休眠或保存结束的任务可直接接续。
+**工作台协议 39**　用新版打开原任务，照常发消息。兼容的旧终端会等本轮答复完成，保存并核对现场，再由新版按原编号继续。已休眠或保存结束的任务可直接接续。
+
+**2.2.7 工具编排**　隔离副本的命令设为免逐条审批时，`functions.exec` 在隔离进程运行 JavaScript，支持动态工具参数、数组方法和异常处理。等待与终止保留原生入口，内部启动不再显示成用户命令。工具调用仍受本次授权和副本范围约束。使用 `Promise.all` 可并行运行独立命令和读取文件，每个单元最多同时处理 8 个请求。写入、编辑和补丁工具按顺序执行。会修改同一文件的 Shell 命令请依次等待。逐条审批、只读和写入模式沿用原有检查。
 
 ## 从这里开始
 
@@ -120,7 +122,7 @@ node.exe --check .\plugins\relay-workers\client.mjs
 | 任务库、副本、本地记忆与监测记录 | 首次优先 `D:\CodexWorkersV2`，不适用时回到 `%LOCALAPPDATA%\CodexWorkersV2` | 可在「设置 → 保存位置与 WSL」迁到独立空目录。WSL 虚拟磁盘另行管理 |
 | 本机设置、客户端授权和存储位置记录 | `%LOCALAPPDATA%\CodexWorkersV2` | 随 Windows 用户保留 |
 | Windows DPAPI 密钥库 | `%LOCALAPPDATA%\CodexWorkerVaultV2` | 由 Windows DPAPI 按当前用户加密保存（`.dpapi` 与 `.bak`），不随任务目录迁移 |
-| 旧版 1.1.0 数据 | `%LOCALAPPDATA%\CodexWorkers` | 与 2.2.4 完全分开，互不覆盖 |
+| 旧版 1.1.0 数据 | `%LOCALAPPDATA%\CodexWorkers` | 与 2.2.7 完全分开，互不覆盖 |
 
 ## 文档导航
 
@@ -128,7 +130,7 @@ node.exe --check .\plugins\relay-workers\client.mjs
 - 沙箱、调度与排查：[沙箱与材料](SANDBOX.md) · [调度与用量](SCHEDULING.md) · [故障排查](TROUBLESHOOTING.md)
 - 本机网关接入：[本机回环网关与 Magpie](LOCAL-GATEWAY.md) · [Magpie 轮次适配与开源许可](MAGPIE.md)
 - 记忆、扩展与兼容：[本地记忆](MEMORY.md) · [扩展与规则](EXTENSIONS.md) · [配置兼容清单（106 项）](../src/config/COMPATIBILITY.md)
-- 多端接入与运维：[受限客户端指南](clients/README.md) · [架构与接口](ARCHITECTURE.md) · [模块维护](MAINTENANCE.md) · [升级与回退](MIGRATION.md) · [第三方声明](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.2.4)
+- 多端接入与运维：[受限客户端指南](clients/README.md) · [架构与接口](ARCHITECTURE.md) · [模块维护](MAINTENANCE.md) · [升级与回退](MIGRATION.md) · [第三方声明](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.2.7)
 
 ## 已验证范围与限制
 

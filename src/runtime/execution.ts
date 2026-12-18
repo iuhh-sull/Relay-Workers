@@ -12,6 +12,13 @@ const digest=(s:string)=>createHash('sha256').update(s).digest('hex');
 const callTypes=['custom_tool_call','function_call','local_shell_call'];
 const isOutput=(item:any)=>callTypes.some(type=>item?.type===type+'_output');
 
+// Unkeyed grants belong to the static path. Never let a delayed, cancelled
+// request consume another cell's grant even if both used identical arguments.
+export function takePermit(permits:Permit[],request:{method:string,arguments_sha256:string,permit_id?:string}){
+ const index=permits.findIndex(p=>p.name===request.method&&p.digest===request.arguments_sha256&&p.permitId===request.permit_id);
+ return index<0?undefined:permits.splice(index,1)[0];
+}
+
 // Read only the official code-mode envelope. A file or command can print
 // these same words, but its text is below Output: and is never a receipt.
 function yieldedCell(output:unknown){
@@ -27,6 +34,7 @@ export class ExecutionGuard {
  private interactive=new Set<string>();
  private calls=new Map<string,{wait?:string}>();
  private cells=new Map<string,string>(); // original call ID -> yielded CLI cell
+ private stopping=new Set<string>(); // do not issue more permits after terminate
  private grants=new Map<string,Permit>(); // journal execution ID -> consumed permit
  private unissued=new Set<string>(); // gated calls that have not received any execution grant
  private executions=new Set<string>();
@@ -35,7 +43,12 @@ export class ExecutionGuard {
  unknown(){this.ambiguous=true}
  get conflicted(){return this.ambiguous}
  get runningCommand(){
-  for(const [id,tool] of this.running)if(tool==='run')return id
+  let internal:string|undefined;
+  for(const [id,tool] of this.running)if(tool==='run'){
+   if(!this.grants.get(id)?.internal)return id;
+   internal??=id;
+  }
+  return internal;
  }
  get uncertain(){return this.ambiguous||!!this.pending.size||!!this.running.size||!!this.cells.size||!!this.grants.size}
  get ids(){return [...new Set([...this.pending,...this.running.keys(),...this.cells.keys(),...this.grants.keys()])]}
@@ -46,8 +59,24 @@ export class ExecutionGuard {
   this.cells.clear();
   return true;
  }
- awaiting(permit:Permit){return !!permit.callId&&this.cells.has(permit.callId)}
- activeCell(callId:string){return this.cells.has(callId)}
+ get cancellable(){return [...this.cells.values()]}
+ awaiting(permit:Permit){return !!permit.callId&&this.activeCell(permit.callId)}
+ activeCell(callId:string){return this.cells.has(callId)&&!this.stopping.has(callId)}
+ stoppingCall(callId?:string){return !!callId&&this.stopping.has(callId)}
+ terminateCell(cell:string){
+  const stops:string[]=[];
+  for(const [owner,id] of this.cells)if(id===cell){
+   this.stopping.add(owner);
+   // The launcher may be between accepting a grant and publishing started.
+   for(const [execution,permit] of this.grants)
+    if(permit.name==='run'&&permit.callId===owner)stops.push(execution);
+  }
+  return stops;
+ }
+ undelivered(execution:string){
+  if(this.executions.has(execution))this.ambiguous=true;
+  else this.grants.delete(execution);
+ }
  /** Link a one-use permit to its authenticated bridge request. */
  grant(executionId:string,permit:Permit){
   if(permit.callId)this.unissued.delete(permit.callId);
@@ -152,9 +181,9 @@ export class ExecutionGuard {
   // synthesize an exit or permit rollover while any journal entry is open.
   const unaccounted=[...this.running.keys()].some(id=>{
    const permit=this.grants.get(id);
-   return !this.interactive.has(id)&&!(permit&&this.awaiting(permit));
+   return !this.interactive.has(id)&&!(permit&&(this.awaiting(permit)||this.stoppingCall(permit.callId)));
   });
-  const missingStart=[...this.grants].some(([id,permit])=>!this.running.has(id)&&!this.awaiting(permit));
+  const missingStart=[...this.grants].some(([id,permit])=>!this.running.has(id)&&!this.awaiting(permit)&&!this.stoppingCall(permit.callId));
   if(this.ambiguous||this.pending.size||unaccounted||missingStart)fail('工具执行结果不明，已暂停，请先核对执行记录');
   return latest
  }

@@ -6,7 +6,7 @@ import {applyLiveSettings,needsRestart,prepareRestart,requested as requestedSett
 import {destinationNotice} from '../shared/gateway.js';
 import {sandboxSettings} from './application/sandbox.js';
 import {CapabilityDenied,deniedOperation} from './permissions/denial.js';
-import {allowedTools,automaticExecution,availableFrom,inventory,liveTools,toolInventory,toolPolicy,maximum} from './permissions/live-tools.js';
+import {allowedTools,dynamicExecution,availableFrom,inventory,liveTools,toolInventory,toolPolicy,maximum} from './permissions/live-tools.js';
 import {DynamicSteps} from './runtime/dynamic-steps.js';
 import {activeNames,isBox,level,describeTools,scopedJob} from './permissions/toolset.js';
 import type {Permit} from './providers/box-adapter.js';
@@ -36,7 +36,7 @@ import {nativeRequest,boundary} from './context/native.js';
 import {automaticHandoff,settings,idleDelay} from './context/continuity.js';
 import {recordInteractions,shouldRollover,canRollover,handoffText,completeRollover} from './context/index.js';
 import {bindingFingerprint,verifySessionCopy,matchWorkspace,prepareWake,type wakePlan} from './runtime/idle.js';
-import {ExecutionGuard,evidenceRow,handoffPrompt,payload,type Request} from './runtime/execution.js';
+import {ExecutionGuard,evidenceRow,handoffPrompt,payload,takePermit,type Request} from './runtime/execution.js';
 import {recordTiming,toolTime} from './transport/timing.js';
 import {prepareSession} from './runtime/rollover.js';
 import {checkpointSchedule,freezeWork,retireWork} from './runtime/progress.js';
@@ -162,10 +162,13 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
  const keys=new KeyBuffer(),guard=new ExecutionGuard();
  const steps=new DynamicSteps();
  const journalCalls=new Map<string,string>();
+ const internalExecutions=new Set<string>();
+ const stopExecutions=new Set<string>();
  const evidence:any[]=[...(wake?.evidence??[])];
  let switching=false,stage='隔离环境初始化',box:Box|undefined;
  let review:Review|undefined;
- let reviewVersion=0,permit:any;
+ let reviewVersion=0;
+ const permitQueue:any[]=[];
  let originalHead:ReturnType<typeof manualHead>;
  let permits:Permit[]=[];
  let current:Exchange|undefined,network:Promise<void>|undefined;
@@ -314,7 +317,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
   const nativeExec=(choice:typeof desired,report:typeof info)=>
    !rehearsal&&choice.run==='allow'&&choice.read_file&&choice.list_files&&choice.write_file&&
    report.command_isolation===true&&report.native_exec===1;
-  const launch={native_exec:nativeExec(desired,info),dynamic_steps:nativeExec(desired,info)&&automaticExecution(r),structured:desired.run==='confirm',tool_gate:!rehearsal,initial:!wake,model:r.model,effort:r.job.effort,cli:r.context?.configSnapshot?.cli,
+  const launch={native_exec:nativeExec(desired,info),dynamic_steps:nativeExec(desired,info)&&dynamicExecution(r,desired),structured:desired.run==='confirm',tool_gate:!rehearsal,initial:!wake,model:r.model,effort:r.job.effort,cli:r.context?.configSnapshot?.cli,
    native_skills:rehearsal?undefined:nativeTaskSkills(r,files),
    search:desired.web_search,access:declaredAccess(desired,info),confirmedPrompt:wake?.prompt??instructions(rehearsal?r:{...r,job:scopedJob(r.job,desired)},files)};
   if(!rehearsal){
@@ -397,7 +400,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    const titles=()=>Number((r.meter as {titles?:number}).titles??0);
    const priorTitles=titles();
    const send=()=>interactiveRelay(r,client,signal,{
-    tools:rehearsal?undefined:()=>liveTools(r),
+    tools:rehearsal?undefined:()=>({...liveTools(r),cancellable:guard.cancellable}),
     inventory(mode,entries){const inv=inventory(r);if(inv){inv.adapter=mode;inv.code_entries=entries}},
     logicalRequest:x.logicalRequest??={},
     beforeCommit:live,
@@ -423,7 +426,16 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      firstTransfer=false;
      guard.commit(out,checks);x.committed=true;
      steps.commit(out);
+     for(const item of out){
+      if(item?.type!=='function_call'||!['wait','functions.wait'].includes(item.name))continue;
+      try{
+       const args=JSON.parse(item.arguments);
+       if(args.terminate===true&&typeof args.cell_id==='string')
+        for(const id of guard.terminateCell(args.cell_id))stopExecutions.add(id);
+      }catch{/* The protocol validator handles malformed wait arguments. */}
+     }
      // A yielded cell can still reach its next already-authorized operation.
+     steps.retain(id=>!guard.stoppingCall(id));
      permits=permits.filter(p=>guard.awaiting(p)).concat(checks);
      retireWork(r);
      recordInteractions(r,[],out);r.preview_text=undefined;
@@ -460,7 +472,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
   };
   const reload=async(request:{operation:string,generation:number},version:number)=>{
    const inv=inventory(r)!;
-   const valid=()=>!current&&!dirtyInput&&!guard.uncertain&&!saveFailed&&!review&&!permit&&!inv.running&&
+  const valid=()=>!current&&!dirtyInput&&!guard.uncertain&&!saveFailed&&!review&&!permitQueue.length&&!inv.running&&
     (r.status==='answered'||r.context?.awaitingInput)&&!compactInput.busy&&allowed()&&canRollover(r)&&
     (r.generation??0)===request.generation&&toolPolicy(r).version===version&&
     toolPolicy(r).reload?.operation===request.operation&&read(id).revision===r.revision&&!messages(id).some(m=>m.delivery_id);
@@ -478,7 +490,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     if(!r.context?.workPoint)fail('未生成可恢复的工作副本');
     persist(r);checkpointJob(id,undefined,request.operation);
     const target=allowedTools(r);
-    const confirmedPrompt=handoffText({...r,job:scopedJob(r.job,target)},5000)+'\n'+describeTools(target,undefined,false,target.run==='allow'&&automaticExecution(r))+
+    const confirmedPrompt=handoffText({...r,job:scopedJob(r.job,target)},5000)+'\n'+describeTools(target,undefined,false,dynamicExecution(r,target))+
      '\n用户已确认重载本任务。保留原进度，不重放任何已完成操作。'+
      (r.context.awaitingInput?'仅继续尚未执行的步骤。':'只确认接续，等待用户下一条指令。');
     const fresh={...launch,initial:false,structured:target.run==='confirm',search:target.web_search,access:level(target),confirmedPrompt};
@@ -486,7 +498,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     const report=await candidate.info(target.run!=='off');
     fresh.access=declaredAccess(target,report);
     fresh.native_exec=nativeExec(target,report);
-    fresh.dynamic_steps=fresh.native_exec&&automaticExecution(r);
+    fresh.dynamic_steps=fresh.native_exec&&dynamicExecution(r,target);
     if(!['codex','codex-code-mode-host'].every(n=>report.available.includes(n))||fresh.structured&&report.structured_commands!==1)
      fail('新镜像缺少必需的执行组件');
     await candidate.stage(copies,{r,base:files});
@@ -529,7 +541,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
   };
   let nextSync=0;
   const syncInputs=async(force=false)=>{
-   if(!r.context?.workspaceVersion||!force&&Date.now()<nextSync||guard.uncertain||review||permit||saveFailed||
+   if(!r.context?.workspaceVersion||!force&&Date.now()<nextSync||guard.uncertain||review||permitQueue.length||saveFailed||
       switching||holdSync()||ctrl.signal.aborted)return;
    nextSync=Date.now()+500;
    try{await applyWorkspaceSync(r,files,box!)}
@@ -723,36 +735,41 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    const ended=batch.at(-1)?.end;
    let event;
    const extra:Record<string,unknown>=approvalExpired?{approval_timeout:true}:{};
-   if(permit?.method==='relay_step'){
-    const decision=steps.decide(permit.request,liveTools(r),
-     !hold&&!paused()&&!cancelled(id)&&!ctrl.signal.aborted&&!restricted()&&!guard.conflicted&&read(id).revision===r.revision);
-    extra.permit={execution_id:permit.execution_id,allow:decision.allow};
-    extra.step_reply=decision.reply;
-    if(decision.permit)permits.push(decision.permit);
-    if(decision.callId&&decision.preview)persist(r,undefined,[{kind:'execution',linkedCall:decision.callId,
-     data:{state:'resolved',preview:decision.preview}}]);
-    permit=undefined;
-   }else if(permit){
-    const {method,execution_id,arguments_sha256}=permit;
+   const permitAnswers:any[]=[];
+   for(const request of permitQueue.splice(0,64)){
+    if(request.method==='relay_step'){
+     const decision=steps.decide(request.request,liveTools(r),
+      !hold&&!paused()&&!cancelled(id)&&!ctrl.signal.aborted&&!restricted()&&!guard.conflicted&&read(id).revision===r.revision);
+     permitAnswers.push({execution_id:request.execution_id,allow:decision.allow,step_reply:decision.reply});
+     if(decision.permit)permits.push(decision.permit);
+     if(decision.callId&&decision.preview)persist(r,undefined,[{kind:'execution',linkedCall:decision.callId,
+      data:{state:'resolved',preview:decision.preview}}]);
+     continue
+    }
+    const {method,execution_id}=request;
     const latest=liveTools(r);
-    const index=permits.findIndex(a=>a.name===method&&a.digest===arguments_sha256);
-    const expected=index<0?undefined:permits.splice(index,1)[0];
-    const allow=!!expected&&expected.version===latest.version&&isBox(method)&&activeNames(latest.available,latest.declared).includes(method)&&
+    const expected=takePermit(permits,request);
+    const allow=!!expected&&!hold&&!guard.conflicted&&!guard.stoppingCall(expected.callId)&&expected.version===latest.version&&
+     isBox(method)&&activeNames(latest.available,latest.declared).includes(method)&&
      !paused()&&!cancelled(id)&&!ctrl.signal.aborted&&!restricted()&&read(id).revision===r.revision;
-    extra.permit={execution_id,allow};
+    permitAnswers.push({execution_id,allow});
     if(allow&&expected){
      guard.grant(execution_id,expected);
-     if(expected.callId)journalCalls.set(execution_id,expected.callId);
+     if(expected.internal)internalExecutions.add(execution_id);
+     else if(expected.callId)journalCalls.set(execution_id,expected.callId);
     }
     if(!allow){
      const e=new CapabilityDenied(isBox(method)?method:'unavailable',expected?'changed':'format','executor',method,'tools/call');
      r.context!.lastToolDenial=deniedOperation(r.job,e,latest.available,latest.version);
      note(r,e.message);
     }
-    permit=undefined;
    }
+   if(permitAnswers.length)extra.permits=permitAnswers;
    const running=inventory(r)?.running;
-   if(running&&toolPolicy(r).stop===running)extra.interrupt=running;
+   const stop=toolPolicy(r).stop;
+   if(stop&&running===stop)stopExecutions.add(stop);
+   const stops=[...stopExecutions].slice(0,64);
+   if(stops.length){extra.interrupts=stops;for(const id of stops)stopExecutions.delete(id)}
    const grid=size();
    // CPR is terminal protocol traffic. It must work without an observer and
    // must never count as a user edit or be replayed after a session switch.
@@ -778,6 +795,10 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    keyCapacity=event.keyCapacity??65536;frameCapacity=event.frameCapacity??32;
    if(event.terminal)await output(Buffer.from(event.terminal,'base64'),grid);
    declarations(event.box_methods);
+   for(const execution of event.undelivered??[]){
+    guard.undelivered(execution);
+    internalExecutions.delete(execution);journalCalls.delete(execution);
+   }
    for(const e of event.events??[]){
     if(e.tool==='journal'){
      if(e.uncertain)guard.unknown();
@@ -785,8 +806,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      continue
     }
     if(e.tool==='tool_permit'&&e.state==='requested'){
-     if(permit){note(r,'已有操作申请在等待，未批准并发调用');continue}
-     permit=e;continue
+     permitQueue.push(e);continue
     }
     if(e.tool==='command_policy'&&e.state==='requested'){
      if(review){note(r,'已有命令等待核对，未批准并发操作');continue}
@@ -803,6 +823,11 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     if(!guard.event(e))continue;
     const inv=inventory(r);
     if(inv&&e.tool==='run')inv.running=guard.runningCommand;
+    if(internalExecutions.has(e.execution_id)){
+     if(e.state!=='started')internalExecutions.delete(e.execution_id);
+     state();
+     continue;
+    }
     const row=evidenceRow(e);
     if(!guard.conflicted&&row.state==='finished')toolTime(r,row.duration_ms);
     evidence.push(row);if(evidence.length>2048)evidence.shift();
@@ -829,7 +854,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     // A transient screen write failure must not tear down a live terminal.
     savedAt=Date.now()
    }
-   if(!current&&r.summary&&r.status==='running'&&!permit&&!review&&guard.finishIdleCells()){
+   if(!current&&r.summary&&r.status==='running'&&!permitQueue.length&&!review&&guard.finishIdleCells()){
     // A terminal answer ends the batch. Revoke any unused gates before
     // exporting. A later CLI wait may still read its own cell output.
      permits=[];steps.retain(()=>false);state();
@@ -855,7 +880,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     break
    }
    const change=!rehearsal&&!current&&!waitingRequest&&inventory(r)?.protocol===1&&
-    !guard.uncertain&&!saveFailed&&!review&&!permit&&!r.retry&&Date.now()>=settingsRetryAt?requestedSettings(r):undefined;
+    !guard.uncertain&&!saveFailed&&!review&&!permitQueue.length&&!r.retry&&Date.now()>=settingsRetryAt?requestedSettings(r):undefined;
    if(change){
     try{applyLiveSettings(r,change)}
     catch(e){
@@ -869,7 +894,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      !r.context?.terminal?.approval&&!guard.uncertain&&!evidence.length&&!saveFailed&&!dirtyInput&&
      !marked('finish')&&!marked('retry')&&allowed();
     if(!current&&!dirtyInput&&!compactInput.busy)await syncInputs();
-    if(view?.deliverNext&&!review&&!permit&&idle()&&view.deliverNext())continue;
+    if(view?.deliverNext&&!review&&!permitQueue.length&&idle()&&view.deliverNext())continue;
     const restart=change&&needsRestart(change.changes)&&Date.now()>=settingsRetryAt;
     const idleMs=idleDelay(r);
     if(!idle())idleSince=Date.now();
@@ -911,7 +936,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    stage='检查执行回执与交接条件';
    try{
     if(!Array.isArray(body.input))fail('无效请求');
-    if(!compact&&dirtyInput&&!permit&&!review&&body.input.findLast((x:any)=>x?.role!=='developer')?.role==='user'&&
+    if(!compact&&dirtyInput&&!permitQueue.length&&!review&&body.input.findLast((x:any)=>x?.role!=='developer')?.role==='user'&&
        body.input.filter((x:any)=>x?.role==='user').length>(r.context?.userHistory?.length??0)){
      const retired=guard.discardUnissued(body.input);
      if(retired.length){

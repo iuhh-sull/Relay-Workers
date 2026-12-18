@@ -187,7 +187,7 @@ def native_child(root, parent, command):
     os.execve('/bin/bash', ['bash', '--noprofile', '--norc', '-c', command], os.environ)
 
 
-def native(event_id, channel, root, loopback, mode, command):
+def native(event_id, channel, root, loopback, mode, command, permit_id=None):
     """A fixed shell for Codex unified_exec. No relay-side session or I/O proxy."""
     global stage
     stage = 'invalid_native_command'
@@ -202,10 +202,13 @@ def native(event_id, channel, root, loopback, mode, command):
     bridge = runpy.run_path(str(Path(__file__).with_name('bridge.py')))
     execution_id = uuid.uuid4().hex
     identity = dict(execution_id=execution_id, arguments_sha256=hashlib.sha256(raw).hexdigest())
+    request = dict(tool='tool_permit', state='requested', method='run', **identity)
+    if permit_id is not None:
+        if len(permit_id) != 32 or uuid.UUID(hex=permit_id).hex != permit_id:
+            raise ValueError('invalid native permit')
+        request['permit_id'] = permit_id
     stage = 'native_command_not_permitted'
-    if not bridge['authorize'](channel, event_id,
-                               dict(tool='tool_permit', state='requested', method='run', **identity),
-                               native=True):
+    if not bridge['authorize'](channel, event_id, request, native=True):
         raise PermissionError()
     event = dict(tool='run', native=True, command=command[:2000], **identity)
     if cwd != '.':
@@ -222,6 +225,10 @@ def native(event_id, channel, root, loopback, mode, command):
         signal.signal(sig, interrupt)
     record = bridge['record']
     record(event_id, dict(event, state='started'))
+    if interrupted or stop.exists():
+        stop.unlink(missing_ok=True)
+        record(event_id, dict(event, state='failed', reason='cancelled', interrupted=True, uncertain=False))
+        sys.exit(130)
     start = time.monotonic_ns()
     child = None
     try:

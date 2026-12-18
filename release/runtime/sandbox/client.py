@@ -18,6 +18,7 @@ import struct
 import tempfile
 import termios
 import threading
+import time
 import uuid
 
 
@@ -205,49 +206,123 @@ def foreground_pty(args, env):
         os.close(slave)
 
 
-class CommandGate:
-    """One synchronous MCP request, one reply on its own private connection."""
-    def __init__(self, home, name='command.sock'):
+class RequestChannels:
+    """One private connection per journal request. Both arrival orders are independent."""
+    capacity = 512
+
+    def __init__(self, home, name):
         self.path = str(pathlib.Path(home) / name)
         self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-        self.peer = self.pending = self.checked = None
+        self.waiting = {}
+        self.peers = {}
         self.seen = set()
         try:
             self.listener.bind(self.path)
-            self.listener.listen(1)
+            self.listener.listen(self.capacity)
             self.listener.setblocking(False)
         except BaseException:
             self.listener.close()
             raise
 
-    def observe(self, event):
-        # The MCP server queues its digest before appending the request to the
-        # journal. Binding both prevents a stale or unrelated reply channel.
+    @staticmethod
+    def digest(event):
+        raw = json.dumps(event, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
+        return hashlib.sha256(raw).digest()
+
+    def accept_ready(self):
+        # A client connects, sends a digest, then appends its journal row.
+        # A different client can complete all three between any two steps.
+        now = time.monotonic()
+        for digest, (peer, deadline) in list(self.peers.items()):
+            if now >= deadline:
+                self.peers.pop(digest)
+                peer.close()
+        for _ in range(self.capacity):
+            try:
+                peer, _ = self.listener.accept()
+            except BlockingIOError:
+                break
+            except ConnectionAbortedError:
+                continue
+            except OSError as exc:
+                if exc.errno in (errno.EMFILE, errno.ENFILE):
+                    break
+                raise
+            if len(self.waiting) + len(self.peers) >= self.capacity:
+                peer.close()
+                continue
+            peer.setblocking(False)
+            self.waiting[peer] = now + 5
+        for peer, deadline in list(self.waiting.items()):
+            try:
+                digest = peer.recv(33)
+            except BlockingIOError:
+                if now < deadline:
+                    continue
+                digest = None
+            except OSError:
+                digest = None
+            self.waiting.pop(peer)
+            if not digest or len(digest) != 32 or digest in self.peers:
+                peer.close()
+                continue
+            self.peers[digest] = (peer, now + 30)
+
+    def match(self, event, kind):
         execution = event.get('execution_id')
+        if (event.get('tool') != kind or event.get('state') != 'requested' or
+                not isinstance(execution, str) or not re.fullmatch('[0-9a-f]{32}', execution) or
+                execution in self.seen or len(self.seen) >= 100000):
+            raise ValueError('invalid or duplicate request')
+        self.seen.add(execution)
+        digest = self.digest(event)
+        if digest not in self.peers:
+            self.accept_ready()
+        match = self.peers.pop(digest, None)
+        if match is None:
+            # The journal is written after the packet. A missing packet
+            # cannot be recovered by substituting another ready client.
+            return None
+        peer, _ = match
+        try:
+            # EOF or another packet before the decision invalidates the channel.
+            peer.recv(1, socket.MSG_PEEK)
+        except BlockingIOError:
+            return peer
+        except OSError:
+            pass
+        peer.close()
+        return None
+
+    def close(self):
+        for peer in self.waiting:
+            peer.close()
+        for peer, _ in self.peers.values():
+            peer.close()
+        self.waiting.clear()
+        self.peers.clear()
+        self.listener.close()
+
+
+class CommandGate(RequestChannels):
+    """A concurrent request cannot displace the one command under review."""
+    capacity = 32
+
+    def __init__(self, home, name='command.sock'):
+        super().__init__(home, name)
+        self.peer = self.pending = self.checked = None
+
+    def observe(self, event):
+        peer = self.match(event, 'command_policy')
+        if peer is None:
+            return False
         if self.pending:
-            # Another client cannot displace the approval already on screen.
-            with self.listener.accept()[0] as other:
+            with peer:
                 try:
-                    other.setblocking(False)
-                    other.recv(33)
-                    other.sendall(b'B')
+                    peer.sendall(b'B')
                 except OSError:
                     pass
             return False
-        if (event.get('state') != 'requested' or
-                not isinstance(execution, str) or len(execution) != 32 or
-                any(ch not in '0123456789abcdef' for ch in execution) or execution in self.seen):
-            raise ValueError('invalid or duplicate command request')
-        raw = json.dumps(event, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
-        peer, _ = self.listener.accept()
-        try:
-            peer.setblocking(False)
-            if peer.recv(33) != hashlib.sha256(raw).digest():
-                raise ValueError('command request mismatch')
-        except BaseException:
-            peer.close()
-            raise
-        self.seen.add(execution)
         self.peer, self.pending, self.checked = peer, event, None
         return True
 
@@ -270,36 +345,98 @@ class CommandGate:
             raise ValueError('invalid command decision')
         return decision['allow']
 
-    def step_packet(self, q):
-        # Bind the preflight return value to the same authenticated request.
-        # A normal execution permit can only receive a one-byte decision.
-        if self.pending.get('method') != 'relay_step':
-            if 'step_reply' in q:
-                raise ValueError('unexpected step reply')
-            return None
-        reply = q.get('step_reply')
-        if not isinstance(reply, str) or not 0 < len(reply.encode()) <= 120000:
-            raise ValueError('invalid step reply')
-        data = json.loads(reply)
-        fields = {'name', 'args'} if q['permit']['allow'] else {'error'}
-        if not isinstance(data, dict) or set(data) != fields:
-            raise ValueError('step reply does not match decision')
-        return b'S' + reply.encode()
-
-    def answer(self, allow, expired=False, *, step=None):
+    def answer(self, allow, expired=False):
         peer = self.peer
         self.peer = self.pending = self.checked = None
         with peer:
             try:
-                peer.sendall(step if step is not None else b'T' if expired else b'1' if allow else b'0')
-            except (BrokenPipeError, ConnectionResetError):
+                peer.sendall(b'T' if expired else b'1' if allow else b'0')
+            except OSError:
                 pass
 
     def close(self):
         if self.peer is not None:
             self.peer.close()
         self.peer = self.pending = self.checked = None
-        self.listener.close()
+        super().close()
+
+
+class PermitGate(RequestChannels):
+    """Match concurrent one-use permits by authenticated request digest."""
+    def __init__(self, home, name='permit.sock'):
+        super().__init__(home, name)
+        self.pending = {}
+
+    def observe(self, event):
+        peer = self.match(event, 'tool_permit')
+        if peer is None:
+            return False
+        if len(self.pending) >= self.capacity:
+            peer.close()
+            return False
+        self.pending[event['execution_id']] = (event, peer)
+        return True
+
+    @staticmethod
+    def step_packet(event, decision):
+        reply = decision.get('step_reply')
+        if event.get('method') != 'relay_step':
+            if 'step_reply' in decision:
+                raise ValueError('unexpected step reply')
+            return None
+        if not isinstance(reply, str) or not 0 < len(reply.encode()) <= 120000:
+            raise ValueError('invalid step reply')
+        data = json.loads(reply)
+        fields = {'name', 'args'} if decision['allow'] else {'error'}
+        if not isinstance(data, dict) or set(data) != fields:
+            raise ValueError('step reply does not match decision')
+        return b'S' + reply.encode()
+
+    def prepare(self, decisions):
+        if not isinstance(decisions, list) or len(decisions) > 64:
+            raise ValueError('invalid permit batch')
+        prepared, seen = [], set()
+        for decision in decisions:
+            if (not isinstance(decision, dict) or
+                    set(decision) - {'execution_id', 'allow', 'step_reply'} or
+                    set(decision) - {'step_reply'} != {'execution_id', 'allow'} or
+                    type(decision['allow']) is not bool):
+                raise ValueError('invalid permit decision')
+            execution = decision['execution_id']
+            if not isinstance(execution, str) or execution in seen or execution not in self.pending:
+                raise ValueError('unknown or duplicate permit decision')
+            seen.add(execution)
+            event, peer = self.pending[execution]
+            prepared.append((execution, peer, decision['allow'], self.step_packet(event, decision)))
+        return prepared
+
+    def answer(self, prepared, connected=True, undelivered=None):
+        for execution, peer, allow, step in prepared:
+            if execution not in self.pending or self.pending[execution][1] is not peer:
+                raise ValueError('stale permit decision')
+        granted_runs = set()
+        for execution, peer, allow, step in prepared:
+            event, _ = self.pending.pop(execution)
+            with peer:
+                try:
+                    peer.sendall(step if connected and step is not None else
+                                 b'1' if connected and allow else b'0')
+                except OSError:
+                    # A cancelled client must not discard other decisions.
+                    if allow and step is None and undelivered is not None:
+                        undelivered.append(execution)
+                    continue
+                if not connected and allow and step is None and undelivered is not None:
+                    undelivered.append(execution)
+                if connected and allow and event['method'] == 'run':
+                    granted_runs.add(execution)
+        return granted_runs
+
+    def close(self):
+        for _, peer in self.pending.values():
+            peer.close()
+        self.pending.clear()
+        super().close()
 
 
 def local_server():
@@ -327,6 +464,7 @@ class Terminal:
         self.permits = None
         self.catalog = None
         self.running = set()
+        self.starting = set()
         structured = structured_commands(q)
         event_id = uuid.uuid4().hex
         self.report = pathlib.Path('/tmp/relay-events-' + event_id + '.jsonl')
@@ -346,7 +484,7 @@ class Terminal:
             if structured:
                 self.gate = CommandGate(self.home.name)
             if q.get('tool_gate') and q.get('access'):
-                self.permits = CommandGate(self.home.name, 'permit.sock')
+                self.permits = PermitGate(self.home.name)
             args = arguments(q, self.server.server_address[1], event_id,
                              self.gate.path if self.gate else None, self.permits.path if self.permits else None)
             env = dict(os.environ, HOME=self.home.name, CODEX_HOME=self.home.name,
@@ -465,18 +603,31 @@ class Terminal:
             raise ValueError('invalid decision batch')
         gate = getattr(self, 'gate', None)
         permits = getattr(self, 'permits', None)
-        permit = q.get('permit')
-        if permit is not None:
+        if q.get('permits') is not None and q.get('permit') is not None:
+            raise ValueError('conflicting permit batches')
+        permit_answers = q.get('permits')
+        if permit_answers is None:
+            legacy = q.get('permit')
+            if legacy is None and 'step_reply' in q:
+                raise ValueError('step reply without a permit request')
+            permit_answers = ([{**legacy, **({'step_reply': q['step_reply']} if 'step_reply' in q else {})}]
+                              if legacy is not None else [])
+        if permit_answers:
             if not permits or q.get('op') != 'poll':
                 raise ValueError('no tool gate')
-            permits.checked = True
-            permits.validate(permit)
-            step = permits.step_packet(q)
-        elif 'step_reply' in q:
+            prepared_permits = permits.prepare(permit_answers)
+        else:
+            prepared_permits = []
+        if 'step_reply' in q and q.get('permits') is not None:
             raise ValueError('step reply without a permit request')
-        interrupt = q.get('interrupt')
-        if interrupt and permits and interrupt in self.running:
-            pathlib.Path(self.home.name, 'stop-' + interrupt).touch(mode=0o600)
+        interrupts = q.get('interrupts', [])
+        if not isinstance(interrupts, list) or len(interrupts) > 64 or any(not isinstance(x, str) for x in interrupts):
+            raise ValueError('invalid interrupt batch')
+        interrupts = list(interrupts)
+        if q.get('interrupt') is not None:
+            if not isinstance(q['interrupt'], str):
+                raise ValueError('invalid interrupt')
+            interrupts.append(q['interrupt'])
         allow = None
         if decisions:
             if not gate or q.get('op') != 'poll':
@@ -528,6 +679,7 @@ class Terminal:
                 # Reply only after all frames and journal entries validated.
                 if allow is not None:
                     gate.answer(allow,not allow and q.get('approval_timeout') is True)
+        undelivered = []
         if permits and not self.closed:
             for event in results:
                 if event.get('tool') == 'box_catalog':
@@ -539,14 +691,27 @@ class Terminal:
                         event.update(tool='journal',state='already_waiting',uncertain=False)
                 elif event.get('tool') == 'run':
                     if event['state'] == 'started':
+                        self.starting.discard(event['execution_id'])
                         self.running.add(event['execution_id'])
                     else:
+                        self.starting.discard(event['execution_id'])
                         self.running.discard(event['execution_id'])
-            if permit is not None:
+            for execution in set(interrupts):
+                if execution in self.running or execution in self.starting:
+                    pathlib.Path(self.home.name, 'stop-' + execution).touch(mode=0o600)
+            if prepared_permits:
+                # Register before replying. A cancellation in the next poll
+                # must see a grant even if its started row is still in flight.
                 connected = not self.server.disconnected.is_set()
-                permits.answer(permit['allow'] and connected, step=step if connected else None)
+                starting = {execution for execution, _, allow, _ in prepared_permits
+                            if allow and connected and permits.pending[execution][0].get('method') == 'run'}
+                for execution in starting & set(interrupts):
+                    pathlib.Path(self.home.name, 'stop-' + execution).touch(mode=0o600)
+                self.starting.update(starting)
+                granted = permits.answer(prepared_permits, connected=connected, undelivered=undelivered)
+                self.starting.difference_update(starting - granted)
             results = [e for e in results if e.get('tool') != 'box_catalog']
-        return dict(request=request, events=results, box_methods=getattr(self, 'catalog', None),
+        return dict(request=request, events=results, undelivered=undelivered, box_methods=getattr(self, 'catalog', None),
                     terminal=base64.b64encode(out).decode(),
                     finished=bool(pid), code=os.waitstatus_to_exitcode(rc) if pid else None,
                     keyCapacity=65536-len(self.pending), disconnected=self.server.disconnected.is_set(),

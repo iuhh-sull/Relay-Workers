@@ -75,7 +75,7 @@ description: 根据任务自主调度已授权工作区的外部助手，选择�
 - 新项目由主端用同一操作传入用户指定的本机 `folder`、`provider` 和 `task`。可附 `bundle` 起名、`assistant_id` 选助手、`access` 选 read、write 或 exec，`mode` 选 auto、commands 或 confirm。首次仅预填目录，返回工作台链接供用户在原草稿确认。未授权前不读取目录。不要用未核准的数据猜路径。
 - auto 自动开始，commands 在执行命令时核对，confirm 逐单核对。`auto_start_requested=true` 表示已申请，继续查看任务状态，不重复派单。用户可从首页「管理工作区」调整或撤销授权。任务始终使用隔离副本。
 - 交互式「副本内执行」允许直接执行且隔离检查通过时，自动提供 Codex CLI 官方 `exec_command` 和 `write_stdin`。逐条确认模式用 `box.run` 提交 `argv`。读写和执行任务可用 `apply_patch`，由 Relay 核对权限后调用 Codex 官方补丁引擎。只读任务不可用。
-- 在已授权的 `access="exec"`、`mode="auto"` 工作区里，隔离检查通过并启用原生命令后，可在同一次 `functions.exec` 内用上一步结果拼接后续本地工具参数，支持条件、循环和批量处理。直接写出工具名，大量数据就地用 Python 或 Bash 处理。按回执从失败处接续，避免重做已完成的修改。其他模式仍用静态参数，公开搜索单独发起。
+- 在已授权的隔离副本中，`access="exec"` 且命令免逐条审批时，隔离检查通过并启用原生命令后，`functions.exec` 的 JavaScript 在隔离进程中运行，可用变量、数组方法、异常处理和工具结果编排后续调用。在 `tool_status.parallel_steps=true` 时，可用 `Promise.all` 并行执行独立命令和读取。写入工具按提交顺序执行，可能同时改动同一文件的命令请依次 await。收到 cell ID 时用 `functions.wait` 续等，指定 `terminate=true` 停止该单元。按回执从失败处接续，避免重做已完成的修改。逐条审批、只读及写入模式仍用静态参数。公开搜索须由工具声明并取得授权。
 - `bundles` 还含固定文件副本。自定义任务用 `op="spawn"`，设置 `workspace="isolated-copy"` 和 `classification="approved-copy"`。仅对自定义 `op="spawn"` 而言，没有预登记 bundle 时省略 `selected_files` 和 `file_access`。要限定首次导入的文件，请改用 `op="project"`。单独使用文件工具时可选 read 或 write。执行命令时选择 filesystem 与 shell，省略 file_access。按 `issues[].fields` 与 `issues[].allowed` 修正冲突。
 - 「独立助手 → 技能与 AGENTS.md」可以导入、勾选并迁移说明。迁移包是纯文本，不含原站点授权。打开「任务设置 → 本次设置」可只改当次模型、档位、说明、预算或空闲时间。终端用 `/skills` 或 `$` 调用已加载技能，模型仍受站点和任务约束。
 - 已答复且可安全恢复的终端默认空闲 10 分钟后休眠，独立于额外接续策略。休眠记录可正常 close。结束会话前保留所需成果。

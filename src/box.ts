@@ -47,6 +47,9 @@ export class Box {
   this.child.stdout.on('error',()=>this.stop());
   this.child.stderr.on('error',()=>this.stop());
   this.child.stdout.setEncoding('utf8').on('data',(s:string)=>{
+    // stop() has explicitly rejected the last request. Its final in-flight
+    // reply is expected while the child drains stdout before closing.
+    if(this.closed&&!this.pending)return;
     const parts=s.split('\n');
     for(const [index,chunk] of parts.entries()){
      if(!this.dropping)this.msg+=chunk;
