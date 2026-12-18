@@ -63,9 +63,9 @@
 }
 ```
 
-在回执的工作台链接里确认导入。`access` 可用 `read`、`write` 或 `exec`，分别对应只看文件、修改副本、修改并测试。`mode` 可用 `auto`、`commands` 或 `confirm`，分别对应自动开始、运行命令前问我、每次开始前问我。首次省略时通常建议 `exec` 和 `auto`，审查员仅能只读。首次不要传 `selected_files`。
+在回执的工作台链接里确认导入。`access` 可用 `read`、`write` 或 `exec`，分别对应只看文件、修改副本、修改并测试。`mode` 可用 `auto`、`commands` 或 `confirm`，分别对应自动开始、运行命令前问我、每次开始前问我。首次省略时通常建议 `exec` 和 `auto`，审查员仅能只读。首次导入可传 `selected_files`，例如 `[{"file":"scripts/mesh.py"}]`。新工作区会记住这些相对路径，指定的 `sha256` 只核对本次输入。工作区摘要中的 `files_only=true` 表示重用时自动沿用清单。只有工作台能扩大授权。
 
-已授权工作区的下一单直接沿用站点、助手和上次保存的权限。
+已授权工作区沿用站点与助手。主端可自行派单和继续原对话。每单可调整 `access`，用 `selected_files` 限定交付文件。新工作区默认关闭搜索。已获项目授权时用 `network="public-search"` 查询公开资料，用 `network="disabled"` 仅本次关闭。省略则沿用项目选择。也兼容 `public_search` 布尔值。已明确授权的 `auto` 和 `commands` 项目可用 `worker_message` 的 `delivery="auto"` 续聊，后者保留命令审批。
 
 ```json
 {

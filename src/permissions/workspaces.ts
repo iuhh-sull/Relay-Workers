@@ -30,15 +30,22 @@ export const projectOptions={
 };
 export const workspaceSchema=z.strictObject({
  ...projectOptions,bundle:projectId,folder:z.string().min(1).max(2048),
+ file_scope:z.array(z.string().min(1).max(200)).min(1).max(maxCapacity.files).optional(),
  identity:z.string().length(64),destination:z.string().length(64),
  continuous_from:z.int().positive().optional(),version:z.int().positive(),updated:z.int(),count:z.int().nonnegative(),bytes:z.int().nonnegative()
 });
 export type Workspace=z.infer<typeof workspaceSchema>;
 type Revoked={bundle:string,version:number,revoked:true};
 type Item=Workspace|Revoked;
+// Older clients do not understand a per-file grant. Show them a tombstone
+// instead of a directory they could silently reuse in full.
+type Scoped=Revoked&{scoped:Workspace};
 const prefix='project-source:';
 const key=(s:Store,name:string)=>prefix+s.vault.digest(name.toLowerCase());
-const open=(s:Store,k:string,v:unknown)=>s.vault.open<Item>(k,v);
+function open(s:Store,k:string,v:unknown){
+ const record=s.vault.open<Item|Scoped>(k,v);
+ return 'scoped' in record?record.scoped:record;
+}
 export function lookupWorkspace(name:string,s=store()){
  const k=key(s,name);
  const row=s.db.prepare('SELECT value FROM meta WHERE key=?').get(k);
@@ -49,14 +56,22 @@ export function workspace(name:string,s=store()){
  if(saved&&('revoked' in saved||saved.bundle!==name))fail('项目未授权或名称大小写不匹配，请在工作台重新导入');
  return saved;
 }
+// A task may use an additive edit to the same grant, but not a new
+// authorization that happens to reuse the name of a revoked workspace.
+export function boundWorkspace(bundle:string,version:number){
+ const w=lookupWorkspace(bundle);
+ if(!w||'revoked' in w||bundle!==w.bundle||!Number.isSafeInteger(version)||
+    version<(w.continuous_from??w.version)||version>w.version)return;
+ return w;
+}
 export function allWorkspaces(s=store()){
  return s.db.prepare("SELECT key,value FROM meta WHERE key GLOB 'project-source:*'").all()
   .map(row=>open(s,String(row.key),row.value)).filter((w):w is Workspace=>!('revoked' in w))
   .sort((a,b)=>b.updated-a.updated);
 }
 // The MCP inventory is intentionally smaller than the local workbench view.
-export function publicWorkspace({bundle,provider,assistant_id,access,mode,count,bytes,version,capacity,public_search}:Workspace){
- return {bundle,provider,assistant_id,access,mode,public_search:public_search===true,count,bytes,version,capacity:capacity??standardCapacity};
+export function publicWorkspace({bundle,provider,assistant_id,access,mode,count,bytes,version,capacity,public_search,file_scope}:Workspace){
+ return {bundle,provider,assistant_id,access,mode,public_search:public_search===true,files_only:!!file_scope,count,bytes,version,capacity:capacity??standardCapacity};
 }
 export function inboxBundles(){
  const inbox=path.join(dataRoot,'inbox');
@@ -94,15 +109,23 @@ export function writeWorkspace(s:Store,item:Item,expected:number){
   // Re-indexing the same folder or raising the capacity does not revoke a
   // live grant. A revoke, destination, filtering or authority change does.
   const grant=(w:Workspace)=>JSON.stringify([w.identity,w.destination,w.provider,w.assistant_id,
-   w.mode,w.access,w.ignore,w.notes,!!w.include_skills,!!w.public_search]);
+   w.mode,w.access,w.ignore,w.notes,!!w.include_skills,!!w.public_search,w.file_scope]);
   const noReduction=accessLevels.indexOf(prior.access)<=accessLevels.indexOf(item.access)&&
    (prior.mode===item.mode||item.mode==='auto')&&(!prior.public_search||item.public_search);
   if(noReduction&&grant({...prior,access:item.access,mode:item.mode,public_search:item.public_search})===grant(item))
    item={...item,continuous_from:prior.continuous_from??prior.version};
  }
  const k=key(s,bundle);
+ const record:Item|Scoped=!('revoked' in item)&&item.file_scope?
+  {bundle,version:item.version,revoked:true,scoped:item}:item;
  s.db.prepare('INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
-  .run(k,s.vault.seal(k,item));
+  .run(k,s.vault.seal(k,record));
+}
+export function fileScopeIssue(scope:Workspace['file_scope'],selection:Job['selected_files']){
+ if(!scope)return;
+ const allowed=new Set(scope);
+ if(!selection?.length||selection.some(item=>!allowed.has(item.file)))
+  return '文件超出工作区授权清单，请在项目设置中核对指定文件';
 }
 export function workspaceIssue(w:Workspace,j:Job,provider?:Provider){
  if(!provider||provider.backend!=='codex'||destination(provider)!==w.destination||
@@ -114,6 +137,7 @@ export function workspaceIssue(w:Workspace,j:Job,provider?:Provider){
  const level=access(j);
  if(!level||accessLevels.indexOf(level)>accessLevels.indexOf(w.access))return '任务超出项目权限，请在工作台调整项目设置';
  if(w.mode==='commands'&&level==='exec'&&!j.command_review)return '此项目执行命令前需核对，请启用 command_review';
+ return fileScopeIssue(w.file_scope,j.selected_files);
 }
 export function projectFiles(w:Workspace,j:Job,provider?:Provider){
  const issue=workspaceIssue(w,j,provider);

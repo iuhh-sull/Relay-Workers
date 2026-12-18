@@ -14,6 +14,7 @@ import {once,operationResult,store,type Store} from '../storage/database.js';
 import {requireActive,instructionScope} from '../permissions/active.js';
 import {loadInstructions} from '../extensions/runtime.js';
 import {lookupWorkspace} from '../permissions/workspaces.js';
+import {pendingProposal} from './project-intent.js';
 import {deskSubmission,inputManifest} from './scope.js';
 import type {Scheduled} from '../orchestration/scheduler.js';
 
@@ -46,6 +47,12 @@ export function bindDraftBundle(input:unknown,content?:readonly Buffer[]){
  const {files}=deskSubmission({task:r.job.task,provider:r.provider,access:'read',
   mask_identity:q.mask_identity,files:q.files},content);
  const selected_files=inputManifest(files).map(({file,sha256})=>({file,sha256}));
+ const proposed=pendingProposal(r)?.selected_files;
+ if(proposed){
+  const hashes=new Map(selected_files.map(item=>[item.file,item.sha256]));
+  if(hashes.size!==proposed.length||proposed.some(({file,sha256})=>!hashes.has(file)||sha256&&hashes.get(file)!==sha256))
+   fail('请按草稿指定的文件清单导入工作区');
+ }
  const fingerprint=[q,selected_files];
  const previous=operationResult<Receipt>(store(),domain,q.operation_id,fingerprint);
  if(previous)return previous;

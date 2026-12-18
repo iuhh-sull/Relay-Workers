@@ -35,7 +35,7 @@ import {serverFile,rehearsal} from './core/variant.js';
 const address=path.join(state,'desk.json');
 const sessions=new Map<string,DeskSession>();
 const delay=(ms:number)=>new Promise(r=>setTimeout(r,ms));
-const protocol=34;
+const protocol=35;
 const archive=(pid:number)=>path.join(state,'desk-'+pid+'.json');
 function discover(file=address){
  try{

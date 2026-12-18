@@ -21,7 +21,7 @@ const unavailable='请选择本机普通项目文件夹，避开盘符根目录�
 type Selection={file:string,sha256?:string};
 export type ProjectSourceOptions={
  selected?:readonly Selection[],notes?:readonly string[],ignore?:string,expectedIdentity?:string,capacity?:ProjectCapacity,
- additionalTo?:ReadonlyMap<string,Content>,include_skills?:boolean
+ additionalTo?:ReadonlyMap<string,Content>,include_skills?:boolean,preview?:boolean
 };
 type Preview={file:string,text:string,truncated:boolean};
 
@@ -179,7 +179,7 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
   for(const item of selected){
    const file=safeName(item.file);
    if(options.include_skills===false&&file.split('/').includes('.agents'))fail('该工作区没有开启项目技能');
-   if(note.test(file)&&!skill.test(file)&&!enabled.has(file))fail('请先勾选指定的项目说明');
+   if(!options.preview&&note.test(file)&&!skill.test(file)&&!enabled.has(file))fail('请先勾选指定的项目说明');
    let sub='';
    rules(sub);
    for(const part of file.split('/').slice(0,-1)){

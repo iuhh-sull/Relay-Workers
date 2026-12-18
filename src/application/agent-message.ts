@@ -21,9 +21,9 @@ export type AgentInput={r:RecordJob,mid:string,text:string,delivery:string};
 
 function authorize(s:Store,r:RecordJob){
  const c=r.context,t=c?.terminal,w=r.job.bundle&&workspace(r.job.bundle,s);
- if(rehearsal||!w||w.mode!=='auto'||!c?.workspaceVersion||r.backend!=='codex'||r.from||r.handoff||
+ if(rehearsal||!w||(w.mode!=='auto'&&w.mode!=='commands')||!c?.workspaceVersion||r.backend!=='codex'||r.from||r.handoff||
     cancelled(r.id)||recordState(s,r.id).bucket!=='main')
-  fail('自动追问仅用于已授权自动开始的原项目，请在工作台发送');
+  fail('自动追问适用于「自动开始」或「运行命令前问我」的原项目，请检查项目设置');
  requireActive(r);
  // An active command has a pending receipt while it runs. The live
  // terminal's canSteer checks for an actual conflict before accepting input.

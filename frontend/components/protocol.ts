@@ -11,10 +11,10 @@ export type StorageSummary={folder:string;fallback?:'occupied'|'space'|'unavaila
 export type WorkspaceAccess='read'|'write'|'exec'
 export type WorkspaceMode='auto'|'commands'|'confirm'
 type ProjectCapacity=import("../../shared/project-capacity.js").ProjectCapacity
-export type WorkspaceSummary={capacity?:ProjectCapacity,include_skills?:boolean,public_search?:boolean,bundle:string,assistant_id:string,provider:string,access:WorkspaceAccess,mode:WorkspaceMode,version:number,count:number,bytes:number}
+export type WorkspaceSummary={capacity?:ProjectCapacity,include_skills?:boolean,public_search?:boolean,files_only?:boolean,bundle:string,assistant_id:string,provider:string,access:WorkspaceAccess,mode:WorkspaceMode,version:number,count:number,bytes:number}
 type CopyFinding={file:string,reason:string,line?:number,column?:number}
 export type CopyReport={warnings:CopyFinding[],restricted:CopyFinding[],warning_count:number,restricted_count:number}
-export type ProjectProposal={capacity?:ProjectCapacity,public_search?:boolean,folder:string,bundle?:string,access:WorkspaceAccess,mode:WorkspaceMode}
+export type ProjectProposal={capacity?:ProjectCapacity,public_search?:boolean,selected_files?:{file:string}[],folder:string,bundle?:string,access:WorkspaceAccess,mode:WorkspaceMode}
 export type Page = {storage?:StorageSummary;workspaces?:WorkspaceSummary[];profile_issue?:string; jobs:Job[]; roles:string[]; providers:Provider[]; total?:number; hasMore?:boolean; demo?:boolean
   bucket?:Bucket; history_version?:number; reset_history?:boolean; moves?:{id:string;bucket:Bucket|'purged';version:number}[]
   cleanup?:{id:string;version:number}[]}

@@ -12,7 +12,7 @@ import {registryHash} from '../config/registered.js';
 import {health} from '../gateway.js';
 import {z as validator} from 'zod';
 import {taskTools} from './tools.js';
-import {toolPolicy} from '../permissions/live-tools.js';
+import {allowedTools} from '../permissions/live-tools.js';
 import {scopedJob} from '../permissions/toolset.js';
 import {dependencySummary} from '../orchestration/dependencies.js';
 import {readBudgetAt} from '../config/budget.js';
@@ -95,7 +95,7 @@ function verifiedPatch(r:RecordJob){
 export function describe(id:string,live:boolean,r=read(id)){
  const runtime=runtimeCapabilities(id);
  const recovery=!live&&recoverySource(r);
- const effective=!rehearsal&&r.backend==='codex'?scopedJob(r.job,toolPolicy(r).choice):r.job;
+ const effective=!rehearsal&&r.backend==='codex'?scopedJob(r.job,allowedTools(r)):r.job;
  const staged=['awaiting_confirmation','queued'].includes(r.status)?snapshot(r,{lazy:true}):undefined;
  const notesIssue=instructionIssue(r);
  let files=r.result?.artifacts,export_error=r.result?.export_error;

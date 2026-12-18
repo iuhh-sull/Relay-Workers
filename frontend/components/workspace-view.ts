@@ -8,7 +8,8 @@ export const startLabel=(mode:WorkspaceMode)=>mode==='confirm'?'导入并核对'
 export const amount=(bytes:number)=>bytes<1024?bytes+' B':bytes<1048576?Math.ceil(bytes/1024)+' KiB':(bytes/1048576).toFixed(1)+' MiB'
 export function summary(w:WorkspaceSummary){
   return [w.assistant_id==='default'?t('默认助手'):w.assistant_id,w.provider,t(accessLabels[w.access]),
-    t(modeLabels[w.mode]),t(w.public_search?'公开搜索已开启':'公开搜索已关闭')].join(' · ')
+    t(modeLabels[w.mode]),...(w.files_only?[t('仅指定文件')+' ('+w.count+')']:[]),
+    t(w.public_search?'公开搜索已开启':'公开搜索已关闭')].join(' · ')
 }
 export function option(value:string,label:string,selected=false){
   return `<option value="${e(value)}"${selected?' selected':''} data-user-content>${e(label)}</option>`

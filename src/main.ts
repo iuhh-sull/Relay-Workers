@@ -43,7 +43,7 @@ import {requestAutoStart,pendingAutoStart} from './permissions/auto-start.js';
 import {followupCopy} from './artifacts/review.js';
 export {runtimeHostV1} from './runtime/host.js';
 
-const server=new Server({name:'relay-workers',version:'2.2.0'},{capabilities:{tools:{}}});
+const server=new Server({name:'relay-workers',version:'2.2.1'},{capabilities:{tools:{}}});
 const full=process.env.RELAY_MCP_PROFILE==='full';
 const jobId=z.string().regex(UUID);
 function plan(j:Job):{j:Job,id:string,files:ReturnType<typeof inputs>}{
@@ -123,12 +123,14 @@ register('worker_health','仅查询显式指定站点的模型目录，未指定
  const [providers,sandbox]=await Promise.all([Promise.all(ids.map(id=>health(id,bounded))),v.check_sandbox?inspectBox():null]);
  return {providers,sandbox,copt:'未配置专用许可，使用隔离环境的 SciPy/HiGHS'}
 });
-register('worker_project','工作区一键派单。已有项目传 bundle 与 task，首次导入传 folder、provider 与 task，工作台确认后才读取目录。',projectRequest,v=>{
+register('worker_project','工作区一键派单。已有项目传 bundle 与 task。按需选 access。selected_files 首次限定工作区，复用时限定本单。network 可选 disabled 或已授权的 public-search。新项目传 folder、provider 与 task，工作台确认后才读取目录。',projectRequest,v=>{
  const {job,proposal}=projectIntent(v);
  if(!proposal)return submit(plan(job),false);
  const entry=stageProposal(job,proposal);
  return present(entry,false,new Map()).then(info=>({...info,project_proposed:true,public_search:!!proposal.public_search,
-  confirmation_hint:'已预填本机目录，打开工作台核对项目，选择「导入并开始」。确认前不会读取目录。'+(proposal.public_search?'公开搜索会将查询词发给所选站点，隔离命令仍断网。':'')}));
+  confirmation_hint:'已预填本机目录，打开工作台核对项目，选择「导入并开始」。确认前不会读取目录。'+
+   (proposal.selected_files?'新工作区仅授权清单中的 '+proposal.selected_files.length+' 个文件。':'')+
+   (proposal.public_search?'已提议公开搜索，如需使用请勾选「允许公开搜索」。隔离命令仍断网。':'')}));
 });
 register('worker_spawn','准备已授权任务。副本名先查 worker_discover(view=list) 的 bundles。按项目策略确认或自动开始。权限组合不合法时返回含 fields 和 allowed 的 issues。',{...jobInput.shape,expected_destination:z.string().regex(/^[a-f0-9]{64}$/).optional(),open_window:z.boolean().default(false)},v=>{
  const {open_window,expected_destination,...fields}=v;
@@ -150,7 +152,7 @@ register('worker_events','按编号增量读取进度、退出码、异常及最
 register('worker_result','查看不受信任的结果、补丁和验证清单。不要自动应用。',{job_id:jobId},v=>{
  const r=read(v.job_id);return {...status(r),partial_text:r.partial_text,previous_result:r.result?.answer&&!r.result?.partial?undefined:r.previous?.result,result:r.result??(r.summary?{answer:r.summary,export_pending:true,verified_exit_zero:false}:undefined)}
 });
-register('worker_message','自动开始的项目用 delivery=auto 在原任务插话或唤醒，需操作编号和版本。省略时运行中只排草稿，已完成时另开续作。',{
+register('worker_message','自动开始或仅命令确认的项目用 delivery=auto 在原任务插话或唤醒，需操作编号和版本。省略时运行中只排草稿，已完成时另开续作。',{
  job_id:jobId,message:z.string().min(1).max(8000),open_window:z.boolean().default(false),
  delivery:z.enum(['auto','draft']).optional()
 },async v=>{

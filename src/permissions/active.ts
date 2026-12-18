@@ -3,7 +3,7 @@ import {destination,sitePolicy,siteMessages,siteRestriction} from '../config/sit
 import {checkInstructionReceipts} from '../extensions/runtime.js';
 import {fail} from '../core/errors.js';
 import type {RecordJob} from '../state.js';
-import {lookupWorkspace,workspaceIssue} from './workspaces.js';
+import {boundWorkspace,workspaceIssue} from './workspaces.js';
 import {scopeConflict} from './assistant.js';
 
 // The workbench project is a local grouping and grant key. Only a trusted
@@ -34,8 +34,8 @@ export function siteIssue(r:RecordJob){
 export function projectIssue(r:RecordJob){
  if(r.context?.projectProposal&&!r.job.bundle)return '请先确认 Agent 提议的工作区或绑定其他项目副本';
  if(!r.job.bundle||r.context?.workspaceVersion===undefined)return;
- const w=lookupWorkspace(r.job.bundle);
- if(!w||'revoked' in w||r.context.workspaceVersion<(w.continuous_from??w.version)||r.context.workspaceVersion>w.version)return '项目授权已移除或更改，请使用最新设置重新派单';
+ const w=boundWorkspace(r.job.bundle,r.context.workspaceVersion);
+ if(!w)return '项目授权已移除或更改，请使用最新设置重新派单';
  return workspaceIssue(w,r.job,config.providers[r.provider]);
 }
 export function activeIssue(r:RecordJob){

@@ -1,6 +1,6 @@
-# Relay Workers v2.2.0 发版说明
+# Relay Workers v2.2.1 发版说明
 
-Relay Workers 2.2.0（工作台协议 `34`、受限客户端协议 `1`）是面向 Windows + WSL2 的外部 AI 助手隔离工作台与 MCP 调度层。原项目留在本地，只把筛选过的文本或独立副本放进 WSL2 隔离容器里执行，结果停在审查区由你自己决定是否合并。
+Relay Workers 2.2.1（工作台协议 `35`、受限客户端协议 `1`）是面向 Windows + WSL2 的外部 AI 助手隔离工作台与 MCP 调度层。原项目留在本地，只把筛选过的文本或独立副本放进 WSL2 隔离容器里执行，结果停在审查区由你自己决定是否合并。
 
 ## 下载与完整性核对
 
@@ -8,12 +8,12 @@ Relay Workers 2.2.0（工作台协议 `34`、受限客户端协议 `1`）是面�
 
 | 文件名 | 大小 | 包内文件数 | SHA-256 |
 |---|---|---|---|
-| `Relay-Workers-2.2.0.zip` | 2,214,043 B | 51 | `47c786ca957eb10675cf53f9fdd58663c2da609f09fa5014c17e4776d0847069` |
+| `Relay-Workers-2.2.1.zip` | 2,218,880 B | 51 | `67cc526d2d77c596af1623a21bf7cc990452f3bceee0fef85d3d883dddcc48c7` |
 
 下载后请在 PowerShell 7 中核对压缩包摘要，再完整解压到新的空目录（保留 `.agents` 等隐藏目录），对照包内 `SHA256SUMS` 与脚本语法检查：
 
 ```powershell
-(Get-FileHash -Algorithm SHA256 -LiteralPath .\Relay-Workers-2.2.0.zip).Hash -eq '47c786ca957eb10675cf53f9fdd58663c2da609f09fa5014c17e4776d0847069'
+(Get-FileHash -Algorithm SHA256 -LiteralPath .\Relay-Workers-2.2.1.zip).Hash -eq '67cc526d2d77c596af1623a21bf7cc990452f3bceee0fef85d3d883dddcc48c7'
 
 # 进入解压后的新目录执行：
 Get-Content -LiteralPath .\SHA256SUMS | ForEach-Object {
@@ -23,6 +23,12 @@ Get-Content -LiteralPath .\SHA256SUMS | ForEach-Object {
 node.exe --check .\plugins\relay-workers\server.mjs
 node.exe --check .\plugins\relay-workers\client.mjs
 ```
+
+## 2.2.1 更新内容
+
+- **主 Agent 自主分工与续聊**：在已授权的 `auto` 或 `commands` 项目里，主 Agent 可按任务自主选择 `access`（`read` / `write` / `exec`）和 `network` 权限、并行派单，并在原会话直接追问或接续。
+- **指定文件清单记忆与按单收窄**：通过 `selected_files` 首次导入工作区时会记住清单（`files_only=true`），后续复用仅带入指定路径，并支持按单进一步缩小范围。
+- **项目级公开搜索开关**：新工作区默认关闭公开搜索；已脱敏或非敏感项目可在「项目设置」勾选「允许公开搜索」，已有任务可在「本次工具」单独开启（沙箱命令仍保持断网）。
 
 ## 2.2.0 更新内容
 

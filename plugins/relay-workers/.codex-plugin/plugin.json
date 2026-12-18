@@ -1,13 +1,13 @@
 {
   "name": "relay-workers",
-  "version": "2.2.0",
-  "description": "按任务隔离外部模型，用户确认交互请求，主 Codex 验收成果。",
+  "version": "2.2.1",
+  "description": "在已授权工作区内自主派单、追问和核验，按进程选择副本文件与工具。",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
   "requires_local_executor": true,
   "interface": {
     "displayName": "Relay Workers 2.0 · 外部助手",
-    "shortDescription": "独立沙箱、真实终端确认、文件和测试结果回收",
+    "shortDescription": "隔离副本、自动派单、原会话接续与成果核验",
     "longDescription": "按任务限定外部助手的副本、隔离命令和公开搜索权限。支持本人确认、原站续作和成果回收。",
     "category": "Developer Tools",
     "defaultPrompt": [

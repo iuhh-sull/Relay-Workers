@@ -279,7 +279,7 @@ export function scopeSummary(d:Detail,editable=false){
     ${editable&&d.can_bind?`<div class="workBind">
       ${d.project_proposal?`<h3>助手建议的项目目录</h3><code>${e(d.project_proposal.folder)}</code>`:''}
       <div class="wrap">${btn('workspace',d.project_proposal?'核对并导入工作区':'导入或复用工作区','draft','primary')}
-      ${btn('bindDraft','选择或拖入本地目录')}<small>直接添加到当前草稿</small></div></div>`:''}
+      ${d.project_proposal?.selected_files?'<small>仅导入指定文件</small>':btn('bindDraft','选择或拖入本地目录')+'<small>直接添加到当前草稿</small>'}</div></div>`:''}
     ${d.auto_destinations?.length?'<p class="alert">已允许自动切站。上列站点都可能收到本单副本内容、后续消息和工具输出。仅在可安全重发的临时故障时切换，保留当前模型和隔离环境。</p>':''}
     ${d.instruction_files?.length?`<p>${d.instruction_issue?'已失效的说明':'已选项目说明'} · ${e(d.instruction_files.join('、'))}</p>`:''}
     ${d.extension_issues?.map(issue=>`<small>${e(issue.id)} 未加载 · ${e(issue.reason)}</small>`).join('')??''}

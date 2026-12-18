@@ -2,7 +2,7 @@ import {t} from './i18n.js'
 
 // One preset for a single task or a saved workspace. Only a workspace can
 // authorize future automatic starts. Selecting a preset never submits a form.
-export const copyPresetLabel='副本内全开 · 推荐'
+export const copyPresetLabel='副本内全开 · 含搜索'
 export const copyPresetHelp='读写隔离副本、直接运行命令并公开搜索。搜索词会发给所选站点。'
 export const copyPresetMarkup=(id:string)=>`<div class="wrap">
   <button type="button" id="${id}" aria-pressed="false" aria-describedby="${id}Info">${copyPresetLabel}</button>

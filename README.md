@@ -50,7 +50,7 @@
 
 ### 1. 下载并启动工作台
 
-从 [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.2.0) 下载 `Relay-Workers-2.2.0.zip`，完整解压到空目录（保留 `.agents` 等隐藏目录），直接双击根目录的 `打开子代理工作台.cmd` 即可启动。
+从 [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.2.1) 下载 `Relay-Workers-2.2.1.zip`，完整解压到空目录（保留 `.agents` 等隐藏目录），直接双击根目录的 `打开子代理工作台.cmd` 即可启动。
 
 <details>
 <summary>可选：解压后校验 SHA256SUMS / 解除下载标记 / 本地目录启动</summary>
@@ -97,6 +97,8 @@ Get-ChildItem -Recurse -File | Unblock-File
 安装后重启客户端即可看到 `relay-workers-v2`。升级旧版可参考 [升级与回退](release/MIGRATION.md)。
 
 ### 4. 开始第一条任务
+
+主 Agent 可在授权范围内自行分工、派单和续聊。指定文件时，首次导入会记住清单，复用时可按任务进一步缩小范围。新工作区默认关闭公开搜索，已脱敏项目可在「项目设置」允许搜索。已有任务在「本次工具」单独开启。
 
 在首页点击「导入工作区」，选好目录、助手、站点和权限预设后即可启动；单次临时任务也可以在右上角「新建任务」直接拖入文件夹。跑完后在「变更与测试」查看 `changes.patch` 和命令回执。
 

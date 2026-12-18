@@ -7,30 +7,38 @@ import {config,fail,jobInput,safeName,validate,type Job} from '../task-policy.js
 import {rehearsal} from '../core/variant.js';
 import {projectId} from '../config/fields.js';
 import {prepareJob,stageJob,persist,type RecordJob} from '../state.js';
-import {assistantCeiling} from '../permissions/assistant.js';
 import {accessLevels,projectCapacity,workspace,workspaceIssue,projectAlias,projectTools,reviewModes,type Workspace} from '../permissions/workspaces.js';
 
 const shape=jobInput.shape;
 export const projectRequest={
  task:shape.task,bundle:projectId.optional(),folder:z.string().trim().min(1).max(2048).optional(),
  assistant_id:shape.assistant_id,provider:z.string().optional(),access:z.enum(accessLevels).optional(),
- mode:z.enum(reviewModes).optional(),public_search:z.boolean().optional(),capacity:projectCapacity.optional(),role:shape.role,selected_files:shape.selected_files,
+ mode:z.enum(reviewModes).optional(),public_search:z.boolean().optional(),network:z.enum(['disabled','public-search']).optional(),capacity:projectCapacity.optional(),role:shape.role,selected_files:shape.selected_files,
  model:shape.model,effort:shape.effort,timeout:shape.timeout,max_turns:shape.max_turns,token_budget:shape.token_budget,
  expected_destination:z.string().regex(/^[a-f0-9]{64}$/).optional()
 };
 const request=z.strictObject(projectRequest);
 type Intent=z.infer<typeof request>;
-export type Proposal=Pick<Workspace,'folder'|'bundle'|'access'|'mode'|'capacity'|'public_search'>;
+export type Proposal=Pick<Workspace,'folder'|'bundle'|'access'|'mode'|'capacity'|'public_search'>&Pick<Intent,'selected_files'>;
+
+// Omission inherits the saved project grant. For a new folder, no
+// capability is granted until the workspace editor records the user's choice.
+function requestedSearch(q:Partial<Intent>,fallback=false){
+ if(q.network===undefined)return q.public_search??fallback;
+ const search=q.network==='public-search';
+ if(q.public_search!==undefined&&q.public_search!==search)fail('network 与 public_search 不一致，请只传其中一项');
+ return search;
+}
 
 export function projectJob(w:Workspace,values:Partial<Intent>&{task:string}):Job{
  const access=values.role==='reviewer'?'read':values.access??w.access;
  if(values.provider&&values.provider!==w.provider||values.assistant_id&&values.assistant_id!==w.assistant_id||
     values.mode&&values.mode!==w.mode)fail('请沿用工作区的站点、助手和确认方式，或在工作台更改项目设置');
  const job=jobInput.parse({
-  ...projectTools(access,w.mode,values.public_search??w.public_search===true),task:values.task,role:values.role,provider:w.provider,approved_providers:[w.provider],
+  ...projectTools(access,w.mode,requestedSearch(values,w.public_search===true)),task:values.task,role:values.role,provider:w.provider,approved_providers:[w.provider],
   assistant_id:w.assistant_id,bundle:w.bundle,workspace:'isolated-copy',classification:'approved-copy',
   model:values.model,effort:values.effort,timeout:values.timeout,max_turns:values.max_turns,token_budget:values.token_budget,
-  selected_files:values.selected_files
+  selected_files:values.selected_files??w.file_scope?.map(file=>({file}))
  });
  validate(job);
  const issue=workspaceIssue(w,job,config.providers[w.provider]);
@@ -56,16 +64,21 @@ export function projectIntent(input:unknown):{job:Job,proposal?:Proposal}{
   return {job:projectJob(w,q)};
  }
  if(!folder)fail('未找到已授权工作区，请先用 folder 和 provider 提议导入。固定副本请使用 op=spawn');
- if(q.selected_files)fail('首次导入还未授权目录，请先移除 selected_files，授权后可按文件派单');
+ // Keep the selection on the unbound proposal, never on an unapproved job.
+ // Validate path syntax here without inspecting the proposed directory.
+ if(q.selected_files){
+  const names=new Set(q.selected_files.map(item=>safeName(item.file).normalize('NFC').toLowerCase()));
+  if(names.size!==q.selected_files.length)fail('项目文件名重复或大小写冲突');
+ }
  const access=q.role==='reviewer'?'read':q.access??'exec',mode=q.mode??'auto';
  // This is a proposal only. Approval persists the actual checkbox value.
- const public_search=q.public_search??(access==='exec'&&mode==='auto'&&assistantCeiling(q.assistant_id).policy?.public_search!==false);
- const job=jobInput.parse({...projectTools(access,mode,public_search),provider,assistant_id:q.assistant_id,approved_providers:[provider],
+ const public_search=requestedSearch(q);
+ const job=jobInput.parse({...projectTools(access,mode),provider,assistant_id:q.assistant_id,approved_providers:[provider],
   role:q.role,task:q.task,workspace:'isolated-copy',classification:'approved-copy',project_id:bundle,
   model:q.model,effort:q.effort,timeout:q.timeout,max_turns:q.max_turns,token_budget:q.token_budget});
  validate(job);
  // No read, stat or realpath of a proposed host folder before local consent.
- return {job,proposal:{bundle,folder,access,mode,capacity:q.capacity,public_search}};
+ return {job,proposal:{bundle,folder,access,mode,capacity:q.capacity,public_search,selected_files:q.selected_files}};
 }
 export function stageProposal(job:Job,proposal:Proposal){
  const files=new Map();

@@ -6,7 +6,7 @@ import {applyLiveSettings,needsRestart,prepareRestart,requested as requestedSett
 import {destinationNotice} from '../shared/gateway.js';
 import {sandboxSettings} from './application/sandbox.js';
 import {CapabilityDenied,deniedOperation} from './permissions/denial.js';
-import {availableFrom,inventory,liveTools,toolInventory,toolPolicy,maximum,intersect} from './permissions/live-tools.js';
+import {allowedTools,availableFrom,inventory,liveTools,toolInventory,toolPolicy,maximum} from './permissions/live-tools.js';
 import {activeNames,isBox,level,describeTools,scopedJob} from './permissions/toolset.js';
 import type {Permit} from './providers/box-adapter.js';
 import {deliveryNote} from './runtime/delivery-note.js';
@@ -47,7 +47,7 @@ export function preview(r:RecordJob){
  const files=snapshot(r,{lazy:true});
  const resources=!rehearsal?sandboxSettings():undefined;
  const automatic=automaticDestinations(r);
- if(!rehearsal)r={...r,job:scopedJob(r.job,toolPolicy(r).choice)};
+ if(!rehearsal)r={...r,job:scopedJob(r.job,allowedTools(r))};
  return safe(['\n     Codex   /   外部任务确认\n',rehearsal?'本地演练 · 不访问站点，不运行命令':'站点   '+new URL(config.providers[r.provider].baseURL).host+'     '+r.model+'    effort '+(r.job.effort??'default'),
  rehearsal?'':destinationNotice(r.context?.configSnapshot??config.providers[r.provider],!!files.size)?.text??'',
  rehearsal?'':cliEffortNotice(r.job.effort),
@@ -257,7 +257,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    }
   };
   box=new Box(deadline?Math.max(1,Math.ceil((deadline-Date.now())/1000)):0,ctrl.signal,diskBytes);
-  const desired=intersect(toolPolicy(r).choice,maximum(r));
+  const desired=allowedTools(r);
   const info=await box.info(desired.run!=='off');
   if(!['codex','codex-code-mode-host'].every(k=>info.available.includes(k)))fail('请先修复官方 CLI 和执行组件');
   if(desired.run==='confirm'&&(info.command_isolation!==true||info.structured_commands!==1))
@@ -468,7 +468,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     await freezeWork(r,files,async()=>copies,evidence,true);
     if(!r.context?.workPoint)fail('未生成可恢复的工作副本');
     persist(r);checkpointJob(id,undefined,request.operation);
-    const target=intersect(toolPolicy(r).choice,maximum(r));
+    const target=allowedTools(r);
     const confirmedPrompt=handoffText({...r,job:scopedJob(r.job,target)},5000)+'\n'+describeTools(target)+
      '\n用户已确认重载本任务。保留原进度，不重放任何已完成操作。'+
      (r.context.awaitingInput?'仅继续尚未执行的步骤。':'只确认接续，等待用户下一条指令。');

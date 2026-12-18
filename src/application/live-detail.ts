@@ -4,7 +4,7 @@ import {messages,access,cancelled,type RecordJob} from '../state.js';
 import {capabilities} from '../orchestration/control.js';
 import {paused} from '../orchestration/scheduler.js';
 import {rehearsal} from '../core/variant.js';
-import {toolPolicy,toolSummary,inventory} from '../permissions/live-tools.js';
+import {allowedTools,toolSummary,inventory} from '../permissions/live-tools.js';
 import {scopedJob} from '../permissions/toolset.js';
 import {activeIssue} from '../permissions/active.js';
 import {windowCount,threshold} from '../context/index.js';
@@ -31,7 +31,7 @@ export function commandReview(r:RecordJob,enabled:boolean|undefined,staged=false
 export function liveDetail(r:RecordJob,live:boolean,key:unknown,after:unknown){
  if(typeof key!=='string'||key!==liveKey(r,live)||!Number.isSafeInteger(after)||Number(after)<1||Number(after)>r.event!)return;
  const id=r.id,s=store(),caps=capabilities(r);
- const effective=!rehearsal&&r.backend==='codex'?scopedJob(r.job,toolPolicy(r).choice):r.job;
+ const effective=!rehearsal&&r.backend==='codex'?scopedJob(r.job,allowedTools(r)):r.job;
  // A queue can contain a thousand messages. Read its bodies only on a
  // queue event, including claim, settle, edit and clear.
  const queueChanged=after!==r.event&&s.db.prepare(

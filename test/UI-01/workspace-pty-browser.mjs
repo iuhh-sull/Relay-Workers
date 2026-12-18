@@ -10,7 +10,8 @@ test('一次点击导入并开始，直接进入原任务官方 CLI，无需第�
   const folder=fs.mkdtempSync(path.join(import.meta.dirname,'project-pty-'))
   t.after(()=>fs.rmSync(folder,{recursive:true,force:true}))
   fs.writeFileSync(path.join(folder,'model.py'),'print(42)\n')
-  const proposal={folder,bundle:'modelunit',access:'read',mode:'auto'}
+  fs.writeFileSync(path.join(folder,'outside.py'),'print(0)\n')
+  const proposal={folder,bundle:'modelunit',access:'read',mode:'auto',selected_files:[{file:'model.py'}]}
   const job=f.api.jobInput.parse({task:'检查模型数字',role:'general',provider:'fixture',approved_providers:['fixture'],
     assistant_id:'default',project_id:proposal.bundle,classification:'approved-copy',workspace:'isolated-copy',network:'disabled',
     tools:['filesystem'],file_access:'read',timeout:90})
@@ -28,6 +29,10 @@ test('一次点击导入并开始，直接进入原任务官方 CLI，无需第�
     await page.click('.workBind [data-arg=draft]')
     await page.locator('#submit').filter({hasText:'导入并开始'}).waitFor()
     assert.deepEqual(operations,['list'])
+    assert.equal(await page.inputValue('#workScope'),'model.py')
+    await page.click('#workPreview')
+    await page.locator('#workFiles pre').filter({hasText:'model.py'}).waitFor({state:'attached'})
+    assert.ok(!(await page.textContent('#workFiles')).includes('outside.py'))
     assert.equal(f.requests.length,0)
     await page.click('#submit')
     await page.locator('#xterm .xterm-rows').filter({hasText:'REPLY_NO_1'}).waitFor({timeout:12000})
@@ -38,6 +43,8 @@ test('一次点击导入并开始，直接进入原任务官方 CLI，无需第�
     assert.equal(f.record().id,record.id)
     assert.equal(f.requests.length,1)
     assert.equal(fs.readFileSync(path.join(f.work,'model.py'),'utf8'),'print(42)\n')
+    assert.ok(!fs.existsSync(path.join(f.work,'outside.py')))
+    assert.deepEqual(f.api.localWorkspace({op:'list'}).items[0].file_scope,['model.py'])
     assert.deepEqual(operations.filter(op=>op==='save'||op==='confirm'),['save','confirm'])
     assert.equal(seen.keys,0)
     assert.deepEqual(f.errors,[])
@@ -74,7 +81,7 @@ test('已授权工作区在用户没有打开页面时自动启动，票据只�
   assert.deepEqual(f.errors,[])
 })
 
-test('副本内全开仅预选新项目，保留旧授权，项目提案一次核对后启动',{timeout:30000},async t=>{
+test('新工作区和 Agent 提案默认不搜索，手动勾选并确认后生效',{timeout:30000},async t=>{
   const f=await ptyFixture(t)
   const root=fs.mkdtempSync(path.join(import.meta.dirname,'project-preset-'))
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
@@ -86,7 +93,7 @@ test('副本内全开仅预选新项目，保留旧授权，项目提案一次�
   const {destination}=f.api.localWorkspace({op:'list'}).sites.find(s=>s.provider===provider)
   f.api.localWorkspace({op:'save',folder:path.join(root,'before'),provider,bundle:'before',destination,
     access:'exec',mode:'auto',operation_id:randomUUID(),expected_version:0})
-  const {job,proposal}=f.api.projectIntent({folder:path.join(root,'after'),provider,bundle:'after',task:'计算结果'})
+  const {job,proposal}=f.api.projectIntent({folder:path.join(root,'after'),provider,bundle:'after',task:'计算结果',network:'public-search'})
   const rec=f.api.create(randomUUID(),job,provider,new Map())
   rec.context.projectProposal=proposal
   f.api.persist(rec)
@@ -104,7 +111,8 @@ test('副本内全开仅预选新项目，保留旧授权，项目提案一次�
   await back()
   await page.selectOption('#workProject','')
   await open('start')
-  await full(true)
+  await full(false)
+  assert.ok(!await page.isChecked('#workSearch'))
   assert.match(await page.innerText('#workFullInfo'),/搜索词会发给所选站点/)
   await page.selectOption('#workMode','commands')
   await full(false)
@@ -123,6 +131,11 @@ test('副本内全开仅预选新项目，保留旧授权，项目提案一次�
   assert.equal(f.requests.length,0)
   await page.goto(f.base+'#'+rec.id)
   await open('draft')
+  await full(false)
+  assert.ok(!await page.isChecked('#workSearch'))
+  assert.match(await page.innerText('#workSearchHint'),/建议公开搜索|suggests web search/)
+  await page.check('#workSearch')
+  assert.match(await page.innerText('#workSearchHint'),/无法撤回|cannot be recalled/)
   await full(true)
   await page.click('#submit')
   await until(()=>f.record().status==='answered',11000)

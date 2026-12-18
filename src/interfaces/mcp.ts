@@ -71,7 +71,7 @@ function intents(defs:Map<string,Definition>){
  const discover=group('worker_discover','按 view 查询 list 站点、角色、任务、已登记 bundle 名称和占用详情，health 健康，assistants 助手，capabilities 能力。仅 health 显式指定 provider 时查询模型目录。','view','list');
  for(const [choice,target] of Object.entries({list:'worker_list',health:'worker_health',assistants:'assistant_list',capabilities:'assistant_capabilities'}))discover(choice,target);
 
- const spawn=group('worker_spawn','op=project 一键派单，已有工作区传 bundle 和 task，首次传 folder、provider 和 task，工作台一次确认后沿用。默认建议副本内执行、自动开始和公开搜索，查询词会发往所选站点。public_search=false 可关闭本次搜索。可加 capacity 设置 files、file_mib、total_mib。op=spawn 自定义任务，batch 提交 jobs，enqueue 排队。副本查 worker_discover(view=list) 的 bundles。错误见 issues。','op','spawn');
+ const spawn=group('worker_spawn','op=project 一键派单，已有工作区传 bundle 和 task，首次传 folder、provider 和 task，工作台一次确认后沿用。授权内可自主派单，access 选 read、write 或 exec，selected_files 在首次导入时限定工作区，复用时可进一步缩小本单范围。新项目默认关闭搜索，已有项目沿用授权，network 选 public-search 或 disabled。可加 capacity 设置 files、file_mib、total_mib。op=spawn 自定义任务，batch 提交 jobs，enqueue 排队。副本查 worker_discover(view=list) 的 bundles。错误见 issues。','op','spawn');
  for(const [op,target] of [['spawn','worker_spawn'],['batch','worker_batch'],['project','worker_project']]){
   spawn(op,target,{...shape(target),...write,expected_version:z.literal(0)});
  }
@@ -83,14 +83,14 @@ function intents(defs:Map<string,Definition>){
  const inspect=group('worker_inspect','按 view 查 status 状态、events 增量事件、result 成果、usage 用量、diagnostics 诊断、review 或 verify 核验。op=record 保存报告需版本和操作编号。','view','status');
  for(const view of ['status','events','result','usage','diagnostics','review','verify'])inspect(view,'worker_'+view);
 
- const msg=group('worker_message','op=send 追问。自动开始的工作区优先传 delivery=auto，运行中直接补充，休眠或保存结束后在原任务继续。delivery=draft 只排队。op=receipt 用 job_id 和原 operation_id 查送达状态，accepted 才是已送达。list 查看队列，jobs 查调度队列，edit、remove、clear 或 reorder 调整队列。','op','send');
+ const msg=group('worker_message','op=send 追问。auto 或 commands 工作区优先传 delivery=auto，运行中直接补充，休眠或保存结束后在原任务继续。delivery=draft 只排队。op=receipt 用 job_id 和原 operation_id 查送达状态，accepted 才是已送达。list 查看队列，jobs 查调度队列，edit、remove、clear 或 reorder 调整队列。','op','send');
  msg('send','worker_message',{...shape('worker_message'),...write});
  const q=shape('worker_queue'),job={job_id:shape('worker_status').job_id};
  for(const [op,fields] of Object.entries({list:job,receipt:{...job,operation_id:write.operation_id},jobs:{},edit:{...job,...write,message_id:q.message_id.unwrap(),message:q.message.unwrap()},
   remove:{...job,...write,message_id:q.message_id.unwrap()},clear:{...job,...write},reorder:{...job,...write,ids:q.ids.unwrap()}}))
   msg(op,'worker_queue',fields,v=>v);
 
- const control=group('worker_control','按 op 查 status，sync 将自动工作区的新增文件加入当前副本，不覆盖已有文件。也可 pause、resume、retry、cancel、close、compact、checkpoint、recover 或 handoff。恢复不重放未知结果。','op','status');
+ const control=group('worker_control','按 op 查 status，sync 仅将已授权整份目录的自动工作区新增文件加入当前副本，不覆盖已有文件。也可 pause、resume、retry、cancel、close、compact、checkpoint、recover 或 handoff。恢复不重放未知结果。','op','status');
  control('status','worker_control',job);
  control('sync','worker_control',{...job,...write},v=>v);
  for(const op of ['pause','resume','retry','cancel','close','compact','checkpoint','recover','handoff']){

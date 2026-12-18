@@ -54,3 +54,61 @@ test('自动项目从主端插话、答复后追问和保存结束后原编号�
   throw error
  }finally{response.resolve()}
 })
+
+test('仅命令确认项目可在本次工具直接打开项目设置，主端在原会话继续并按新授权检索',{timeout:35000},async t=>{
+ const capabilities=[]
+ const f=await ptyFixture(t,false,async(n,answer,body)=>{
+  const tools=[...(body.tools??[]),...body.input.filter(i=>i.type==='additional_tools').flatMap(i=>i.tools??[])]
+  capabilities.push(tools.some(t=>t.type==='web_search'||t.type==='web_search_preview'))
+  return answer('TEST_REPLY_'+n)
+ })
+ const folder=fs.mkdtempSync(path.join(import.meta.dirname,'public-search-'))
+ t.after(()=>fs.rmSync(folder,{recursive:true,force:true}))
+ fs.writeFileSync(path.join(folder,'public.py'),'print(42)')
+ const provider='fixture',bundle='approved-search'
+ const {destination}=f.api.localWorkspace({op:'list'}).sites.find(s=>s.provider===provider)
+ f.api.localWorkspace({op:'save',folder,provider,bundle,mode:'commands',access:'exec',destination,
+  expected_version:0,operation_id:randomUUID()})
+ const {job}=f.api.projectIntent({bundle,task:'Check a public Blender example'})
+ const files=f.api.inputs(job),r=f.api.create(randomUUID(),job,provider,files)
+ f.track(r.id)
+ const {page}=await f.open('工作区公开搜索')
+ const click=selector=>page.locator(selector).click()
+ const tools=async()=>{
+  await click('#taskSettings')
+  await click('#taskOptions [data-do=taskTools]')
+  await page.waitForSelector('#modal[open] select[name=web_search]')
+ }
+ const field='#fields select[name=web_search]'
+ await tools()
+ assert.equal(await page.isDisabled(field),true)
+ await click('#fields [data-do=workspace][data-arg="edit/approved-search"]')
+ await page.waitForSelector('#workSearch')
+ assert.ok(!await page.isChecked('#workSearch'))
+ await page.check('#workSearch')
+ assert.match(await page.innerText('#workSearchHint'),/无法撤回/)
+ await click('#submit')
+ await page.waitForSelector('#modal',{state:'hidden'})
+ assert.equal(f.api.localWorkspace({op:'list'}).items[0].public_search,true)
+ await click('#content [data-do=confirm]')
+ await click('#submit')
+ await until(()=>f.record().status==='answered',12000)
+ const pid=f.pid()
+ assert.deepEqual(capabilities,[false])
+ await page.selectOption('#language','en')
+ await tools()
+ assert.equal(await page.isEnabled(field),true)
+ assert.equal(await page.inputValue(field),'false')
+ await page.selectOption(field,'true')
+ await page.check('#toolConsent input')
+ await click('#submit')
+ await page.waitForFunction(()=>document.querySelector('#toolConsent')?.hidden===true&&
+   document.querySelector('#fields select[name=web_search]')?.value==='true')
+ const send=async message=>f.api.followProject(r.id,message,randomUUID(),f.record().event)
+ await send('Check the public Blender API documentation')
+ await until(()=>capabilities.length===2&&f.record().status==='answered'&&!f.api.messages(r.id).length,8000)
+ assert.deepEqual(capabilities,[false,true])
+ assert.equal(f.record().job.command_review,true)
+ assert.equal(f.pid(),pid)
+ assert.deepEqual(f.errors,[])
+})

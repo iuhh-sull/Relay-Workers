@@ -7,7 +7,7 @@ import {btn,e} from './view.js'
 import {localize,t} from './i18n.js'
 import {accessLabels,amount,modeLabels,option,previewMarkup,skippedNotice,startLabel,summary,type ProjectPreview,type ProjectSkip} from './workspace-view.js'
 
-type Workspace=WorkspaceSummary&{folder:string,destination:string,identity:string,notes:string[],ignore:string}
+type Workspace=WorkspaceSummary&{folder:string,destination:string,identity:string,notes:string[],ignore:string,file_scope?:string[]}
 type List={items:Workspace[],bundles:string[],can_pick:boolean,sites:{provider:string,host:string,destination:string}[]}
 type Assistant={assistant_id:string,ceiling?:{policy?:{max_access:string,providers?:string[],public_search?:boolean}}}
 type Receipt={bundle:string,version:number,count:number,bytes:number,skipped:ProjectSkip,warning_count?:number,job_id?:string,revision?:number,event?:number}
@@ -162,6 +162,8 @@ export function workspaceFlow(host:Host){
   async function edit(list:List,{draft,existing,withTask}:Edit){
     if(!list.sites.length)return host.dialog('先登记交互站点',btn('siteNew','登记站点'))
     const proposal=draft?.project_proposal
+    const proposedFiles=proposal?.selected_files?.map(item=>item.file)
+    const scope=proposedFiles??existing?.file_scope
     const who=draft?.assistant_id??existing?.assistant_id??host.assistant()
     const where=draft?.provider??existing?.provider??host.provider()
     const assistantData=await action('assistant_list')
@@ -177,8 +179,9 @@ export function workspaceFlow(host:Host){
     const bundle=existing?.bundle??proposal?.bundle??draft?.project??''
     const recipient=assistants.find(a=>a.assistant_id===who)
     if(!recipient)throw Error(t('未找到助手，请刷新'))
-    const search=existing?!!existing.public_search:proposal?!!proposal.public_search:draft?draft.network==='public-search':
-      (recipient.ceiling?.policy?.max_access??'exec')==='exec'
+    // A request in a draft is a suggestion, never a saved workspace grant.
+    const search=existing?.public_search===true
+    const suggested=!existing&&(proposal?.public_search||draft?.network==='public-search')
     if(draft&&!list.sites.some(s=>s.provider===where))throw Error(t('当前站点不可用，请核对站点与限额。'))
     let preview:ProjectPreview|undefined
     const notes=new Set(existing?.notes??[])
@@ -187,9 +190,18 @@ export function workspaceFlow(host:Host){
     const site=()=>list.sites.find(s=>s.provider===select('workSite').value)
     const taskText=()=>field<HTMLTextAreaElement>('workRequest')?.value
     const ignore=()=>field<HTMLTextAreaElement>('workIgnore').value
+    const fileScope=()=>{
+      if(proposedFiles)return proposedFiles
+      if(!input('workLimitFiles').checked)return existing?.file_scope?null:undefined
+      const files=field<HTMLTextAreaElement>('workScope').value.split('\n').filter(line=>line.trim())
+      if(!files.length)throw Error(t('请填写要导入的文件，每行一个相对路径。'))
+      return files
+    }
     host.dialog(draft?'为当前任务导入工作区':existing?'项目设置':'导入工作区',`<section id="workEditor">
       ${draft?`<h3>任务要求</h3><p data-user-content>${e(draft.task)}</p>
         ${proposal?'<p class="workProposal">助手已填好建议，请核对本机目录和权限。</p>':''}`:''}
+      ${proposedFiles?`<label>仅导入指定文件<textarea id="workScope" rows="3" readonly data-user-content>${e(proposedFiles.join('\n'))}</textarea></label>
+        <small>此任务只使用清单内的文件。新工作区会记住这份清单。</small>`:''}
       ${available.length?`<label>使用已授权项目<select id="workUse">${option('',t('导入新目录'),!matched)}
         ${available.map(w=>option(w.bundle,w.bundle,matched===w)).join('')}</select></label>`:''}
       <section id="workReused" hidden></section>
@@ -206,14 +218,20 @@ export function workspaceFlow(host:Host){
           <label>助手可以做什么${picker('workLevel',accessLabels,Object.hasOwn(accessLabels,level)?level:'read')}</label>
           <label>什么时候问我${picker('workMode',modeLabels,mode)}</label>
         </div>
-        <label class="ack"><input type="checkbox" id="workSearch" ${search?'checked':''}>允许公开搜索</label>
+        <label class="ack"><input type="checkbox" id="workSearch" aria-describedby="workSearchHint" ${search?'checked':''}>允许公开搜索</label>
+        <small id="workSearchHint" role="status"></small>
         <p id="workHint"></p>
         ${capacityFields}
         <label><input id="workSkills" type="checkbox" ${!existing||existing.include_skills===true?'checked':''}>
           <span>带入项目技能 <code>.agents/skills</code></span></label>
-        <details id="workOptions"${proposal?.bundle?' open':''}><summary>项目名称与忽略规则</summary>
+        <details id="workOptions"${existing?.file_scope||proposal?.bundle&&!proposedFiles?' open':''}><summary>项目名称与忽略规则</summary>
           <label>项目名称<input id="workName" maxlength="64" value="${e(bundle)}" ${existing||draft?.project?'readonly':''} placeholder="留空自动命名"></label>
           <small>可使用英文、数字、短横线和下划线。</small>
+          ${!proposedFiles?`<label><input id="workLimitFiles" type="checkbox" ${scope?'checked':''}>仅导入指定文件</label>
+            <div id="workScopeEditor" ${scope?'':'hidden'}>
+              <label>每行填写一个相对路径<textarea id="workScope" rows="3" placeholder="scripts/mesh.py" data-user-content>${e(scope?.join('\n')??'')}</textarea></label>
+              <small>工作区只会导入这些文件。取消勾选后将导入整个目录中符合规则的文件。</small>
+            </div>`:''}
           <label>额外忽略的文件<textarea id="workIgnore" maxlength="131072" rows="2" placeholder="每行一条，例如 cache/**">${e(existing?.ignore??'')}</textarea></label>
         </details>
         <div class="wrap"><button type="button" id="workPreview">预览文件和项目说明</button>
@@ -237,7 +255,7 @@ export function workspaceFlow(host:Host){
         throw Error(t('可使用英文、数字、短横线和下划线。'))
       }
       const request={capacity:capacity(),folder:input('workFolder').value.trim(),bundle:name||preview?.bundle,
-        include_skills:input('workSkills').checked,public_search:input('workSearch').checked,
+        include_skills:input('workSkills').checked,public_search:input('workSearch').checked,file_scope:fileScope(),
         assistant_id:select('workAssistant').value,provider:target.provider,destination:target.destination,
         access:select('workLevel').value,mode:select('workMode').value as WorkspaceMode,notes:[...notes],ignore:ignore(),
         identity:existing?.identity??preview?.identity,expected_version:existing?.version??0,
@@ -284,6 +302,9 @@ export function workspaceFlow(host:Host){
       if(levelField.selectedOptions[0]?.disabled)levelField.value=ceiling
       searchField.disabled=policy?.public_search===false
       if(searchField.disabled)searchField.checked=false
+      field('workSearchHint').textContent=t(searchField.disabled?'当前助手未开放公开搜索，请在独立助手中调整权限上限。':
+        searchField.checked?'仅限已脱敏或非敏感副本。搜索词会发给所选站点，已发出的检索词无法撤回。':
+        suggested?'Agent 建议公开搜索。勾选后才会授权这个工作区。':'关闭时仍可在隔离副本中工作。')
       showCopyPreset(full,levelField.value==='exec'&&modeField.value==='auto'&&searchField.checked,
         ceiling==='exec'&&!searchField.disabled)
       for(const o of select('workSite').options)o.disabled=!!policy?.providers?.length&&!policy.providers.includes(o.value)
@@ -293,11 +314,14 @@ export function workspaceFlow(host:Host){
       if(modeField.value==='commands'&&levelField.value!=='exec')modeField.value='confirm'
       const maxed=levelField.value===''||select('workSite').selectedOptions[0]?.disabled||!site()
       const selectedMode=w?.mode??modeField.value as WorkspaceMode
-      field('workHint').textContent=t(maxed?'当前助手无法使用这个范围，请检查助手权限。':modeHint[selectedMode])+
-        (searchField.checked&&full.disabled?' '+t('搜索词会发给所选站点。'):'')
+      const limited=proposedFiles||(w?w.files_only:input('workLimitFiles')?.checked)
+      field('workHint').textContent=t(maxed?'当前助手无法使用这个范围，请检查助手权限。':
+        limited&&selectedMode==='auto'?'仅导入清单内的文件，主端可在原任务追问。':modeHint[selectedMode])
       submit.textContent=t(draft||taskText()?.trim()?startLabel(selectedMode):'保存工作区')
       submit.disabled=busy||(!w&&!!maxed)
     }
+    // Changing the recipient must not silently copy a prior search grant.
+    select('workAssistant').onchange=select('workSite').onchange=()=>{searchField.checked=false}
     full.onclick=()=>{
       if(full.disabled)return
       levelField.value='exec'
@@ -339,10 +363,11 @@ export function workspaceFlow(host:Host){
     const listContents=async()=>{
       const value=folder.value.trim()
       if(!value){folder.focus();throw Error(t('请选择或粘贴项目目录。'))}
-      const data={capacity:capacity(),folder:value,bundle:name.value.trim()||undefined,notes:[...notes],ignore:ignore(),include_skills:input('workSkills').checked}
+      const data={capacity:capacity(),folder:value,bundle:name.value.trim()||undefined,notes:[...notes],ignore:ignore(),include_skills:input('workSkills').checked,file_scope:fileScope()}
       const result=await rpc<ProjectPreview>('preview',data)
       if(!root.isConnected||value!==folder.value.trim()||data.bundle!==(name.value.trim()||undefined)||data.ignore!==ignore()||
-         data.include_skills!==input('workSkills').checked||!sameCapacity(data.capacity,capacity()))return
+         data.include_skills!==input('workSkills').checked||!sameCapacity(data.capacity,capacity())||
+         JSON.stringify(data.file_scope)!==JSON.stringify(fileScope()))return
       preview=result
       area.innerHTML=localize(previewMarkup(result,notes))
       for(const toggle of area.querySelectorAll<HTMLInputElement>('[data-note]')){
@@ -368,6 +393,13 @@ export function workspaceFlow(host:Host){
       area.scrollIntoView({block:'nearest'})
     }
     field('workPreview').onclick=()=>inspect(listContents)
+    if(!proposedFiles){
+      input('workLimitFiles').onchange=()=>{
+        field('workScopeEditor').hidden=!input('workLimitFiles').checked
+        invalidate()
+      }
+      field('workScope').oninput=()=>invalidate()
+    }
     input('workSkills').onchange=()=>invalidate()
     folder.oninput=()=>invalidate(true)
     name.oninput=field('workIgnore').oninput=()=>invalidate()

@@ -7,7 +7,7 @@ import {destination} from '../config/site-access.js';
 import {syncRegisteredSites} from '../config/registered.js';
 import {current} from '../config/records.js';
 import {rehearsal} from '../core/variant.js';
-import {allWorkspaces,inboxBundles,projectAlias,projectOptions,projectTools,lookupWorkspace,
+import {allWorkspaces,fileScopeIssue,inboxBundles,projectAlias,projectOptions,projectTools,lookupWorkspace,
  workspace,workspaceSchema,writeWorkspace,workspaceIssue,type Workspace} from '../permissions/workspaces.js';
 import {enforceCeiling} from '../permissions/assistant.js';
 import {readProjectSource} from '../permissions/project-source.js';
@@ -15,11 +15,12 @@ import {once,operationResult,store,transaction,type Store} from '../storage/data
 import {read,prepareJob} from '../state.js';
 import {commitSubmission} from './submissions.js';
 import {canBindDraft,commitDraft} from './draft-bundle.js';
-import {projectJob} from './project-intent.js';
+import {pendingProposal,projectJob} from './project-intent.js';
 import {pickFolder} from './storage.js';
 
 const source={
  folder:workspaceSchema.shape.folder,bundle:projectId.optional(),
+ file_scope:workspaceSchema.shape.file_scope.nullable(),
  notes:projectOptions.notes,ignore:projectOptions.ignore,capacity:projectOptions.capacity,include_skills:projectOptions.include_skills
 };
 const change={expected_version:z.int().nonnegative(),operation_id:z.uuid()};
@@ -53,15 +54,17 @@ function existing(bundle:string,version:number){
 export function localWorkspace(input:unknown){
  if(rehearsal)fail('本机演练不导入项目目录');
  const q=request.parse(input);
- if(q.op==='list')return {items:allWorkspaces(),bundles:inboxBundles(),sites:sites(),can_pick:process.platform==='win32'};
+ if(q.op==='list')return {items:allWorkspaces().map(w=>({...w,files_only:!!w.file_scope})),bundles:inboxBundles(),sites:sites(),can_pick:process.platform==='win32'};
  if(q.op==='pick')return pickFolder(false);
  if(q.op==='resolve'){
   const bundle=alias(q),record=lookupWorkspace(bundle);
   return {bundle,version:record?.version??0,revoked:!!record&&'revoked' in record,active:!!record&&!('revoked' in record)};
  }
  if(q.op==='preview'){
-  const bundle=alias(q),version=lookupWorkspace(bundle)?.version??0;
-  const {files,bytes,skipped,restricted,warnings,warning_count,identity,notes,ignore}=readProjectSource(q.folder,q);
+  const bundle=alias(q),prior=lookupWorkspace(bundle),version=prior?.version??0;
+  const scope=q.file_scope===undefined&&prior&&!('revoked' in prior)?prior.file_scope:q.file_scope;
+  const {files,bytes,skipped,restricted,warnings,warning_count,identity,notes,ignore}=readProjectSource(q.folder,
+   {...q,selected:scope?.map(file=>({file})),preview:true});
   return {bundle,version,identity,count:files.size,bytes,skipped,restricted,warnings,warning_count,notes,suggestions:ignore,files:[...files.keys()]};
  }
  const {operation_id,expected_version}=q;
@@ -82,14 +85,25 @@ export function localWorkspace(input:unknown){
     draft.context?.destination!==target||draft.job.project_id&&draft.job.project_id!==bundle))
   fail('草稿与项目、助手或站点不匹配，请重新核对');
  // Older grants did not include hidden project skill directories.
- const prior=q.op==='save'&&expected_version?lookupWorkspace(bundle):undefined;
+ const prior=q.op==='save'?lookupWorkspace(bundle):undefined;
+ if(q.op==='save'&&(prior?.version??0)!==expected_version)fail('项目设置已变化，请刷新后再试');
  const retained=prior&&!('revoked' in prior)&&prior.version===expected_version?prior:undefined;
  const include_skills=source.include_skills??retained?.include_skills??(q.op==='save'&&!expected_version);
- const {files,identity,bytes,skipped}=readProjectSource(folder,{expectedIdentity:source.identity,notes,ignore,capacity,include_skills});
+ // Only a local settings change can remove an existing scope. A proposal's
+ // hashes pin the first import, while subsequent jobs read the saved names.
+ const proposed=draft&&pendingProposal(draft)?.selected_files;
+ const scope=source.file_scope===undefined?retained?.file_scope:source.file_scope??undefined;
+ const file_scope=q.op==='save'&&proposed?proposed.map(item=>item.file):scope;
+ const selected_files=proposed??file_scope?.map(file=>({file}));
+ const conflict=fileScopeIssue(scope,selected_files);
+ if(conflict)fail(conflict);
+ const {files,identity,bytes,skipped}=readProjectSource(folder,
+  {expectedIdentity:source.identity,notes,ignore,capacity,include_skills,selected:selected_files});
  if(!files.size)fail('没有可导入的文件，请检查忽略规则或选择其他目录');
  const version=expected_version+Number(q.op==='save');
- const w=workspaceSchema.parse({folder:path.resolve(folder),bundle,assistant_id,provider,destination:target,
-  identity,access,mode,public_search:(source.public_search??retained?.public_search)===true,notes,ignore,capacity,include_skills,version,updated:Date.now(),count:files.size,bytes});
+ const w=workspaceSchema.parse({folder:path.resolve(folder),bundle,assistant_id,provider,destination:target,file_scope,
+  identity,access,mode,public_search:source.public_search??(retained?.assistant_id===assistant_id&&retained?.provider===provider&&
+   retained?.destination===target&&retained?.public_search===true),notes,ignore,capacity,include_skills,version,updated:Date.now(),count:files.size,bytes});
  const receipt={ok:true,bundle,version,count:files.size,bytes,skipped,warning_count:files.copy_report?.warning_count??0};
  const approval=(s:Store)=>{
   // A site may have been edited while the scan ran on the disk worker.
@@ -105,7 +119,7 @@ export function localWorkspace(input:unknown){
    fail('工作区仅支持单站点任务');
   const tools=projectTools(access,mode,w.public_search===true);
   const keepReview=!(q.op==='save'&&mode==='auto')&&draft.job.command_review;
-  const job=jobInput.parse({...draft.job,...tools,bundle,classification:'approved-copy',provider,
+  const job=jobInput.parse({...draft.job,...tools,bundle,classification:'approved-copy',provider,selected_files,
    command_review:access==='exec'&&(keepReview||tools.command_review)||undefined});
   validate(job);
   const issue=workspaceIssue(w,job,config.providers[provider]);

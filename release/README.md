@@ -1,8 +1,8 @@
-# Relay Workers 2.2.0
+# Relay Workers 2.2.1
 
 在首页写下任务，选一次项目。以后可以直接开始，也可以让主端 Agent 准备好项目、助手和权限，只在需要时向你确认。助手在隔离副本里修改和测试，原项目由你决定是否合并。
 
-**工作台协议 34**　已授权的整份工作区可以在原任务里补文件。断开后保留已保存的答复和副本。旧任务请先核对最后一次保存的内容。
+**工作台协议 35**　已授权的整份工作区可以在原任务里补文件。断开后保留已保存的答复和副本。旧任务请先核对最后一次保存的内容。
 
 ## 从这里开始
 
@@ -12,6 +12,9 @@
 | 第一次用 | [准备 Windows 和沙箱](docs/使用手册.md)，双击 [打开子代理工作台.cmd](windows/打开子代理工作台.cmd)，在「设置 → 站点与限额」登记模型站点 |
 | 已有助手和站点 | 首页「开始工作」写下任务 →「导入工作区」→ 选择文件夹或粘贴路径 →「导入并开始」 |
 | 接着处理主端的草稿 | 打开原任务 →「核对并导入工作区」或「导入或复用工作区」。只想上传一次可用「选择或拖入本地目录」 |
+| 让 Agent 自动派单和追问 | 「项目设置」选「自动开始」或「运行命令前问我」。主端会按任务选择授权范围内的工具和文件 |
+| 只让助手处理指定文件 | 直接告诉主 Agent 文件名。首次导入时会显示清单，确认后该工作区只复用这些路径。可在「项目设置 → 项目名称与忽略规则」修改 |
+| 查询 Blender、Three.js 等公开文档 | 仅对已脱敏或非敏感副本，在「项目设置」勾选「允许公开搜索」。已有任务在「本次工具」开启，已发出的检索词无法撤回 |
 | 更换项目、调整权限或取消授权 | 首页「管理工作区」→「项目设置」或「撤销授权」 |
 | 迁移助手说明和技能 | 「独立助手」→「技能与 AGENTS.md」→「导出已勾选内容」。在目标助手点「导入说明或迁移包」，选择站点再保存 |
 | 让 Codex 改文件、运行测试 | 选「修改并测试」并允许直接执行。交互任务会自动开启 `exec_command` 和 `write_stdin`。在「本次工具」查看原生命令与 `apply_patch` 状态 |
@@ -111,7 +114,7 @@ node.exe --check .\plugins\relay-workers\client.mjs
 | 任务库、副本、本地记忆与监测记录 | 首次优先 `D:\CodexWorkersV2`，不适用时回到 `%LOCALAPPDATA%\CodexWorkersV2` | 可在「设置 → 保存位置与 WSL」迁到独立空目录。WSL 虚拟磁盘另行管理 |
 | 本机设置、客户端授权和存储位置记录 | `%LOCALAPPDATA%\CodexWorkersV2` | 随 Windows 用户保留 |
 | Windows DPAPI 密钥库 | `%LOCALAPPDATA%\CodexWorkerVaultV2` | 由 Windows DPAPI 按当前用户加密保存（`.dpapi` 与 `.bak`），不随任务目录迁移 |
-| 旧版 1.1.0 数据 | `%LOCALAPPDATA%\CodexWorkers` | 与 2.2.0 完全分开，互不覆盖 |
+| 旧版 1.1.0 数据 | `%LOCALAPPDATA%\CodexWorkers` | 与 2.2.1 完全分开，互不覆盖 |
 
 ## 文档导航
 
@@ -119,7 +122,7 @@ node.exe --check .\plugins\relay-workers\client.mjs
 - 沙箱、调度与排查：[沙箱与材料](SANDBOX.md) · [调度与用量](SCHEDULING.md) · [故障排查](TROUBLESHOOTING.md)
 - 本机网关接入：[本机回环网关与 Magpie](LOCAL-GATEWAY.md) · [Magpie 轮次适配与开源许可](MAGPIE.md)
 - 记忆、扩展与兼容：[本地记忆](MEMORY.md) · [扩展与规则](EXTENSIONS.md) · [配置兼容清单（106 项）](../src/config/COMPATIBILITY.md)
-- 多端接入与运维：[受限客户端指南](clients/README.md) · [架构与接口](ARCHITECTURE.md) · [模块维护](MAINTENANCE.md) · [升级与回退](MIGRATION.md) · [第三方声明](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.2.0)
+- 多端接入与运维：[受限客户端指南](clients/README.md) · [架构与接口](ARCHITECTURE.md) · [模块维护](MAINTENANCE.md) · [升级与回退](MIGRATION.md) · [第三方声明](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.2.1)
 
 ## 已验证范围与限制
 

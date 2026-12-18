@@ -6,7 +6,7 @@ import {append,head,mutate} from '../sessions/events.js';
 import {writeFact} from '../sessions/facts.js';
 import {once,store} from '../storage/database.js';
 import {component} from '../components.js';
-import {inventory,maximum,policyKey,savedDefaults,setLocal,defaultsKey,toolPolicy,toolSummary,type ToolPolicy} from '../permissions/live-tools.js';
+import {inventory,maximum,searchBlock,policyKey,savedDefaults,setLocal,defaultsKey,toolPolicy,toolSummary,type ToolPolicy} from '../permissions/live-tools.js';
 import {activeNames,selection,boxDefinitions,toolNames,type Selection} from '../permissions/toolset.js';
 import {requireActive} from '../permissions/active.js';
 import {canRollover} from '../context/index.js';
@@ -41,7 +41,7 @@ function currentTools(r:RecordJob){
  const summary=toolSummary(r);
  if(!summary)fail('当前任务不使用交互式工具');
  return {...summary,job_id:r.id,event:r.event,revision:r.revision,assistant_id:r.assistant_id??'default',
-  max:maximum(r),previous:p.previous,previous_seconds:p.previous_seconds,review_seconds:p.review_seconds??300,
+  max:maximum(r),search_block:searchBlock(r),previous:p.previous,previous_seconds:p.previous_seconds,review_seconds:p.review_seconds??300,
   defaults:savedDefaults(s,r.assistant_id??'default'),editable:!!editable(r),execution_id:i?.running,
   loopback:!!i?.loopback,memory_gib:i?.memory_gib,execution:!!i?.execution,review:!!i?.review,structured:!!i?.structured,components:i?.components??[],packages:i?.packages??[],
   definitions:boxDefinitions(summary.effective,summary.declared),can_reload:!!(editable(r)&&r.pid&&!i?.running&&

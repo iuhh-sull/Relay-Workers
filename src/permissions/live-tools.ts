@@ -1,5 +1,7 @@
 import {createHash} from 'node:crypto';
 import type {RecordJob} from '../state.js';
+import {boundWorkspace,workspaceIssue} from './workspaces.js';
+import {config} from '../task-policy.js';
 import {store,type Store} from '../storage/database.js';
 import {assistantCeiling,type Ceiling} from './assistant.js';
 import {activeNames,boxNames,initialTools,isBox,level,none,type LiveTools,type Selection,type BoxName} from './toolset.js';
@@ -44,13 +46,32 @@ export function intersect(a:Selection,b:Selection):Selection{
   a.run==='confirm'||b.run==='confirm'?'confirm':'allow';
  return {list_files,read_file,write_file,run,web_search:a.web_search&&b.web_search};
 }
+export function searchBlock(r:RecordJob,ceiling:Ceiling|null=assistantCeiling(r.assistant_id).policy){
+ if(ceiling?.public_search===false)return '当前助手未开放公开搜索，请在独立助手中调整权限上限。';
+ const j=r.job;
+ if(!j.bundle)return;
+ const version=r.context?.workspaceVersion;
+ if(version===undefined){
+  // Preserve individually selected files and separately reviewed static
+  // inbox snapshots. A matching workspace name alone is never a grant.
+  if(j.selected_files?.length||j.network==='public-search')return;
+  return '固定副本需逐项选择文件或先在工作台核对搜索权限。';
+ }
+ const w=boundWorkspace(j.bundle,version);
+ if(!w||workspaceIssue(w,j,config.providers[r.provider])||r.context?.destination!==w.destination)
+  return '项目授权已移除或更改，请使用最新设置重新派单';
+ if(!j.selected_files?.length&&w.public_search!==true)return '工作区未授权公开搜索，请在项目设置中开启';
+}
 export function maximum(r:RecordJob,ceiling:Ceiling|null=assistantCeiling(r.assistant_id).policy):Selection{
  const j=r.job,cap=ceiling?.max_access??'exec';
  const copy=j.workspace==='isolated-copy'&&cap!=='text';
  const writable=copy&&j.role!=='reviewer'&&cap!=='read';
  const exec=writable&&cap==='exec';
  return {list_files:copy,read_file:copy,write_file:writable,run:exec?'allow':'off',
-   web_search:(ceiling?.public_search??true)&&(!j.bundle||!!j.selected_files||j.network==='public-search')};
+   web_search:!searchBlock(r,ceiling)};
+}
+export function allowedTools(r:RecordJob){
+ return intersect(toolPolicy(r).choice,maximum(r));
 }
 export function toolInventory(info:any,structured:boolean,desk:boolean):Inventory{
  const names=(data:unknown)=>Array.isArray(data)?data.filter(n=>typeof n==='string'&&/^[\w.+-]{1,64}$/.test(n)).slice(0,150):[];

@@ -7,7 +7,7 @@ const names={list_files:'列目录',read_file:'读文件',write_file:'写文件'
 type Key=keyof typeof names
 type Choice={list_files:boolean;read_file:boolean;write_file:boolean;run:'allow'|'confirm'|'off';web_search:boolean}
 type State=NonNullable<Detail['tool_status']>&{
-  requested:Choice;effective:Choice;previous?:Choice;max:Choice;editable:boolean;can_reload:boolean;review:boolean
+  search_block?:string;requested:Choice;effective:Choice;previous?:Choice;max:Choice;editable:boolean;can_reload:boolean;review:boolean
   review_seconds:number;previous_seconds?:number;event:number;revision:number;files:string[];job_id:string;execution_id?:string
   components:string[];packages:string[];defaults:{version:number;choice:Choice|null};structured:boolean
   loopback?:boolean;memory_gib?:number
@@ -30,7 +30,7 @@ function rows(s:State){
     `<option value="${v}" ${s.requested[k]===v?'selected':''}>${value(v)}</option>`).join('')}</select><small data-when="${k}"></small></div>`
  }).join('')
 }
-function detail(s:State){
+function detail(s:State,bundle?:string){
  const denial=s.last_denial
  const title=s.terminal==='desk'?'工作台托管':s.terminal==='standalone'?'独立终端':s.terminal==='legacy'?'旧版进程':'未连接'
  const stage=s.reload?.state
@@ -45,6 +45,7 @@ function detail(s:State){
   ${s.command_running?`<p class="alert">命令仍在运行。收紧授权只影响后续调用。${btn('stopToolCommand','中断这条命令',s.execution_id,'danger')}</p>`:''}
   <details><summary>本次副本 · ${s.files.length} 个输入文件</summary><p>更改工具不会添加文件，也不会将宿主目录挂载到沙箱。</p>${s.files.map(f=>`<small data-user-content>${e(f)}</small>`).join('')}</details>
   <div class="toolRow toolHead"><span>工具</span><span>当前有效</span><span>准备更改</span><span>何时生效</span></div>${rows(s)}
+  ${s.search_block?`<div class="wrap"><small>${e(t(s.search_block))}</small>${bundle&&s.search_block==='工作区未授权公开搜索，请在项目设置中开启'?btn('workspace','打开项目设置','edit/'+bundle):''}</div>`:''}
   <small>命令能读写副本，若关闭任一文件权限，将同时关闭命令。编辑文件需要同时开启读和写。公开检索由站点提供，已发出的检索无法撤回。</small>
   <label>人工审批等待秒数<input name="review_seconds" type="number" min="1" max="3600" required value="${s.review_seconds}" ${s.editable?'':'disabled'}></label>
   <small>逐条确认时使用。超时拒绝当前命令，助手可继续其他步骤。</small>
@@ -123,7 +124,7 @@ export async function taskToolDialog(d:Detail,op:string,dialog:Dialog,refresh:()
  const s=await query(id)
  loaded=s
  const base=lease(s)
- dialog('本次工具',detail(s),'应用到当前任务',s.editable?async()=>{
+ dialog('本次工具',detail(s,d.bundle),'应用到当前任务',s.editable?async()=>{
   await rec({...base,op:'set',choice:choice(s),review_seconds:Number(read('review_seconds').value),
    confirmed:read('consent').checked,save_default:read('save_default').checked,default_version:s.defaults.version})
  }:undefined)
