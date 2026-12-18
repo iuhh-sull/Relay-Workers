@@ -43,6 +43,7 @@ function currentTools(r:RecordJob){
  return {...summary,job_id:r.id,event:r.event,revision:r.revision,assistant_id:r.assistant_id??'default',
   max:maximum(r),search_block:searchBlock(r),previous:p.previous,previous_seconds:p.previous_seconds,review_seconds:p.review_seconds??300,
   defaults:savedDefaults(s,r.assistant_id??'default'),editable:!!editable(r),execution_id:i?.running,
+  package_downloads:!!r.context?.appliedCompute?.packages&&summary.effective.run==='allow',
   loopback:!!i?.loopback,memory_gib:i?.memory_gib,execution:!!i?.execution,review:!!i?.review,structured:!!i?.structured,components:i?.components??[],packages:i?.packages??[],
   definitions:boxDefinitions(summary.effective,summary.declared),can_reload:!!(editable(r)&&r.pid&&!i?.running&&
     (r.status==='answered'||r.context?.awaitingInput)&&canRollover(r)&&!r.context?.terminal?.dirty&&!r.context?.terminal?.switching)};

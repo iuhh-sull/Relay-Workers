@@ -1,3 +1,4 @@
+import {checkDelegation} from '../config/compute.js';
 import {type Content,contentHash} from './file-content.js';
 import type {RecordJob} from '../state.js';
 import {config,inputs,type Job} from '../task-policy.js';
@@ -47,8 +48,10 @@ function grant(r:RecordJob,s:Store,files?:Map<string,Content>):Permit|undefined{
  if(!target||destination(target)!==dest)return;
  const w=workspace(j.bundle,s);
  if(w){
+  if(r.compute)try{checkDelegation(r.compute,w.compute)}catch{return}
   if(w.mode==='confirm'||workspaceIssue(w,j,target)||r.context?.workspaceVersion!==w.version)return;
  }else{
+  if(r.compute?.agents.max_threads||r.compute&&(r.compute.gpu!=='off'||r.compute.gpu_access||r.compute.packages||r.compute.workspace_cli))return;
   // Static inbox grants never included consent to search the public web.
   if(j.network!=='disabled')return;
   if(!rule.policy?.auto_start_bundles?.includes(j.bundle)||!rule.policy.providers?.includes(r.provider))return;

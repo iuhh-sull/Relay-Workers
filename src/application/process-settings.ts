@@ -1,3 +1,4 @@
+import {computeSchema,computeProfile} from '../config/compute.js';
 import {recoverySource} from './recovery-source.js';
 import {reopenInfo,usedLimit} from './reopen.js';
 import {z} from 'zod';
@@ -21,7 +22,7 @@ const schema=z.discriminatedUnion('op',[
   timeout:z.int().positive().optional(),max_turns:z.int().positive().optional(),token_budget:z.int().positive().optional()
  })}),
  z.strictObject({...write,op:z.literal('discard')}),
- z.strictObject({...write,op:z.literal('set'),model:modelSchema,effort:effortSchema.nullable(),
+ z.strictObject({...write,op:z.literal('set'),compute:computeSchema.optional(),model:modelSchema,effort:effortSchema.nullable(),
   timeout:jobInput.shape.timeout,max_turns:jobInput.shape.max_turns,token_budget:jobInput.shape.token_budget,
   idle:z.boolean(),idle_minutes:z.int().min(1).max(10000),
   instructions:z.union([z.literal('keep'),z.literal('off'),portableSchema,
@@ -102,7 +103,8 @@ export function localProcessSettings(input:unknown){
     profile=selected;
    }else profile=selectProfile(instructions,0)??null;
   }
-  const changes=differences(before,{model,effort,timeout,max_turns,token_budget,idle,idle_minutes,profile});
+  const compute=q.compute?computeProfile(q.compute):pending?.changes.compute??before.compute;
+ const changes=differences(before,{compute,model,effort,timeout,max_turns,token_budget,idle,idle_minutes,profile});
   if(!Object.keys(changes).length){
    if(pending)return discard();
    return {ok:true,operation_id:q.operation_id,version:r.event,state:'unchanged'};

@@ -22,12 +22,15 @@ import {recover,openResponse,runtime,type RetryNotice,type Runtime} from './tran
 import {observeTurnFeedback} from './providers/turn-limits.js';
 import {readEvents} from './transport/sse.js';
 import {recordTiming} from './transport/timing.js';
+import type {ResponsePhase} from '../shared/execution-phase.js';
 
 export class StreamInterrupted extends WorkerError {
  constructor(message:string,readonly partial:string,readonly canFailover=false){super(message)}
 }
 export type RelayHooks={
+ signalPhase?:(phase:ResponsePhase)=>void,
  authorize?:()=>void,preview?:(s:string)=>void,
+ agent?:{name:string,turns:number,used:number,reported?:true,input?:number,cached?:number,output?:number},
  beforeCommit?:()=>void,
  committed?:(input:any[],output:any[],permits:Permit[],denials?:ToolDenial[])=>void,
  tools?:()=>LiveTools,inventory?:(mode:'code'|'direct'|'none',entries:ReturnType<typeof codeEntries>)=>void,
@@ -40,7 +43,7 @@ type Meter=RecordJob['meter']&{
 const delivered=new WeakMap<RecordJob,Set<string>>();
 // Keep the local resolver and its single-cell ticket out of provider history.
 // Match exact generated inputs, never a model supplied comment or identifier.
-const programs=new WeakMap<RecordJob,Map<string,{digest:string,source:string}>>();
+const programs=new WeakMap<RecordJob,Map<string,{digest:string,source:string,field:string}>>();
 const programDigest=(s:string)=>createHash('sha256').update(s).digest('hex');
 // Only the live PTY owns this identity. It is never accepted from the wire,
 // persisted, or reused after a changed prompt, successful response or handoff.
@@ -51,6 +54,7 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
  return async (req,emit)=>{
   signal.throwIfAborted();
   const original=structuredClone(r.job),m:Meter=r.meter;
+  const agent=hooks.agent;
   const live=hooks.tools?.(),j=live?scopedJob(original,live.available):original;
   const {provider,model,revision,generation}=r;
   const conn=connections.get(client),key=client.apiKey,baseURL=client.baseURL;
@@ -79,13 +83,14 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
   const history=programs.get(record);
   const retained=new Set<string>();
   for(const item of v.input){
-   if(item?.type!=='custom_tool_call'||typeof item.input!=='string')continue;
+   const field=item?.type==='custom_tool_call'?'input':item?.type==='function_call'?'arguments':undefined;
+   if(!field||typeof item[field]!=='string')continue;
    const original=history?.get(item.call_id);
-   if(original&&programDigest(item.input)===original.digest){
+   if(original&&original.field===field&&programDigest(item[field])===original.digest){
     retained.add(item.call_id);
-    item.input=original.source;
+    item[field]=original.source;
    }
-   else if(/^(?:\/\/ @exec: [^\n]*\n)?\/\/ relay-(?:native-program|steps)-v1\n/.test(item.input))
+   else if(original||/^(?:\/\/ @exec: [^\n]*\n)?\/\/ relay-(?:native-program|steps)-v1\n/.test(item[field]))
     fail('本地编排记录无法匹配，请核对原会话');
   }
   if(live&&(!live.available.web_search||auxiliary||compact)){
@@ -116,7 +121,7 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
   const native=nativePersistent(j.effort,effort);
   const ultra=nativeUltra(j.effort,v);
   const previousEffort={cli_effort:m.cli_effort,effort_conflict:m.effort_conflict,sent_effort:m.sent_effort,effort:m.effort,native_persistent:m.native_persistent,native_ultra:m.native_ultra};
-  if(!auxiliary){
+  if(!auxiliary&&!agent){
    m.cli_effort=validEffort(effort)?effort:undefined;
    m.native_persistent=native;
    m.native_ultra=ultra;
@@ -147,7 +152,7 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
    .update(wire).digest('hex'):'';
   const resumed=logical&&ongoing.get(logical);
   const switched=!!resumed&&resumed.provider!==provider;
-  if(resumed&&(resumed.closed||resumed.fingerprint!==fingerprint||resumed.turn!==m.turns))
+  if(resumed&&(resumed.closed||resumed.fingerprint!==fingerprint||!live?.agents&&resumed.turn!==m.turns))
    fail('原网络请求已经完成或任务内容已变化，请核对现场');
   if(!auxiliary&&!resumed&&j.max_turns&&m.turns>=j.max_turns)fail('达到任务预算');
   const prior={status:r.status,summary:r.summary,result:r.result,previous:r.previous,error:r.error,preview_text:r.preview_text};
@@ -163,7 +168,7 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
    if(route&&!['user-agent','originator','openai-beta','version'].includes(k))continue;
    const val=req.headers?.[k];if(typeof val==='string'&&val.length<=1024&&/^[\x20-\x7e]+$/.test(val))headers.set(k,val)
   }
-  if(!auxiliary&&!compact){
+  if(!auxiliary&&!compact&&!agent){
    if(r.result?.answer&&!r.result.partial)r.previous={reply:r.reply??0,result:r.result};
    r.status='running';r.error=undefined;r.summary=undefined;r.result=undefined
   }
@@ -171,13 +176,13 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
   const previousTiming=r.timing?.latest;
   let lastPreview=-Infinity,partial='',saved=resumed?r.partial_text??'':'',attempts=0;
   const publish=(s:string)=>{
-   if(auxiliary||compact)return;
+   if(auxiliary||compact||agent)return;
    const text=publicAnswer(s,sensitiveKey).slice(-32000);
    r.preview_text=text||undefined;
    hooks.preview?.(text)
   };
   const savePartial=()=>{
-   if(partial&&!auxiliary&&!compact){publish(partial);saved=r.preview_text??''}
+   if(partial&&!auxiliary&&!compact&&!agent){publish(partial);saved=r.preview_text??''}
   };
   const local=new AbortController();
   const active=AbortSignal.any([signal,local.signal]);
@@ -192,10 +197,16 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
     timing:rehearsal?undefined:sample=>recordTiming(r,{...sample,...(route?{provider}:{}),
      ...(resumed?{resumed:true}:{}),...(switched&&sample.attempt===1?{switched:true}:{})}),
     onAttempt(n){
-     attempts=n;r.retry=undefined;
+     hooks.signalPhase?.('network');
+     attempts=n;if(!agent)r.retry=undefined;
      if(n===1&&!resumed){
       if(auxiliary)m.titles=(m.titles??0)+1;
-      else m.turns++
+      else{
+       // A peer may have completed while this attempt was waiting on a
+       // rolling window. Check again at the actual network boundary.
+       if(j.max_turns&&m.turns>=j.max_turns)fail('达到任务预算');
+       m.turns++;if(agent)agent.turns++;
+      }
       if(logical)ongoing.set(logical,{fingerprint,turn:m.turns,closed:false,provider});
      }
      else{
@@ -205,11 +216,13 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
      if(r.preview_text)publish('');
      partial='';lastPreview=-Infinity;
      m.attempts=(m.attempts??0)+1;stats.attempts++;
-     if(!auxiliary)m.sent_effort=effort;
-     note(r,(rehearsal?'本地文字统计':auxiliary?'客户端生成标题':compact?'Codex 原生压缩':'请求 '+model)+(resumed?' · 原轮重试':'')+' · 第 '+n+' 次尝试')
+     if(!auxiliary&&!agent)m.sent_effort=effort;
+     note(r,(agent?agent.name+' · ':'')+(rehearsal?'本地文字统计':auxiliary?'客户端生成标题':compact?'Codex 原生压缩':'请求 '+model)+(resumed?' · 原轮重试':'')+' · 第 '+n+' 次尝试')
     },
     onWait(notice){
-     r.retry=notice;note(r,notice.reason+' · 等待第 '+notice.attempt+' 次尝试')
+     hooks.signalPhase?.('retry');
+     if(!agent)r.retry=notice;
+     note(r,(agent?agent.name+' · ':'')+notice.reason+' · 等待第 '+notice.attempt+' 次尝试')
     },
     onFailure(f,until){
      stats.errors++;stats.cooldown=until;stats.lastFailure=f.category;
@@ -217,7 +230,10 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
      savePartial()
     }
    },async (report,observer)=>{
-    const usage=(u:any)=>{report(u);recordUsage(m,u)};
+    const usage=(u:any)=>{
+     report(u);recordUsage(m,u);
+     if(agent&&recordUsage(agent,u)!==null)agent.reported=true;
+    };
     const feedback=(body:unknown)=>{if(!auxiliary)observeTurnFeedback(r,body)};
     const res=await openResponse(()=>request(baseURL+'/responses',{method:'POST',headers:new Headers(headers),
      body:Buffer.from(wire),redirect:'error',credentials:'omit',referrerPolicy:'no-referrer',signal:active}),active,clock,body=>{
@@ -225,7 +241,7 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
       usage(value?.response?.usage??value?.usage);feedback(body)
      },observer);
     observeHeaders(provider,res);
-    return readEvents(res,{feedback,signal:active,now:clock.now,job:j,tools,live:auxiliary||compact?undefined:live,first:observer.first,diagnostic:message=>note(r,message),
+    return readEvents(res,{feedback,signalPhase:hooks.signalPhase,signal:active,now:clock.now,job:j,tools,live:auxiliary||compact?undefined:live,first:observer.first,diagnostic:message=>note(r,message),
      preview:s=>{
       partial=s;
       if(clock.now()-lastPreview>=100){lastPreview=clock.now();publish(s)}
@@ -246,7 +262,7 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
    const {response,frames}=result;
    const reported=response.reasoning?.effort;
    const conflict=!auxiliary&&reported!=null&&effort!=null&&reported!==effort&&!(native&&reported==='persistent')&&!(ultra&&reported==='ultra');
-   if(!auxiliary){
+   if(!auxiliary&&!agent){
     m.effort=validEffort(reported)?reported:undefined;
     m.effort_conflict=conflict
    }
@@ -256,10 +272,10 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
    }
    const output:any[]=response.output;
    const text=output.filter(it=>it.type==='message').flatMap(it=>it.content).map(p=>p.text??p.refusal??'').join('\n');
-   const title=auxiliary||titleOnly(text,v,j.task);
+   const title=auxiliary||!agent&&titleOnly(text,v,j.task);
    if(r.preview_text)publish('');
    if(compact){
-    receivedSummary(r,compact,output);
+    receivedSummary(agent?{...r,context:{}}:r,compact,output);
     await hooks.committed?.(v.input,output,[]);
     note(r,'已收到 Codex 压缩摘要，等待下一轮历史核对')
    }else if(title){
@@ -285,22 +301,32 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
     reserveCalls(seen,output);
     const usage=response.usage;
     const size=usage?.total_tokens??(usage?.input_tokens+usage?.output_tokens);
-    if(Number.isSafeInteger(size)&&size>0)(r.context??={}).tokens=size;
+    if(!agent&&Number.isSafeInteger(size)&&size>0)(r.context??={}).tokens=size;
     await hooks.committed?.(v.input,output,result.permits??[],result.denials);
-    // Only a committed full CLI history can retire old compacted cells.
-    if(history&&!v.previous_response_id&&!v.conversation)
+    // A fork may retain the parent's earlier cells after the parent has
+    // compacted them. Never discard another live thread's history here.
+    if(history&&!live?.agents&&!v.previous_response_id&&!v.conversation)
      for(const id of history.keys())if(!retained.has(id))history.delete(id);
     for(const item of calls){
      const program=dynamicProgram(item);
-     if(!program)continue;
+     const field=item.type==='custom_tool_call'?'input':'arguments';
+     let source=program?.source??item[field];
+     if(!program&&live?.agents){
+      // Strip only this call's host-generated nonces. Other content,
+      // including the command itself, still passes the outbound scanner.
+      for(const p of result.permits??[])if(p.callId===item.call_id&&p.permitId){
+       source=source.replace(new RegExp(',?"_relay_permit":"'+p.permitId+'"'),'').replace(' '+p.permitId,'');
+      }
+     }
+     if(source===item[field])continue;
      const cache=programs.get(record)??new Map();
-     cache.set(item.call_id,{digest:programDigest(program.input),source:program.source});
+     cache.set(item.call_id,{field,digest:programDigest(item[field]),source});
      programs.set(record,cache);
     }
     active.throwIfAborted();current();
     m.tools+=calls.length-result.denials.length+output.filter(it=>it.type==='web_search_call').length;
-    r.summary=summary;r.partial_text=undefined;
-    note(r,'已校验第 '+m.turns+' 轮响应 · 工具请求 '+calls.length)
+    if(!agent){r.summary=summary;r.partial_text=undefined}
+    note(r,(agent?agent.name+' · ':'')+'已校验第 '+(agent?.turns??m.turns)+' 轮响应 · 工具请求 '+calls.length)
    }
    active.throwIfAborted();
    current();
@@ -326,7 +352,7 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
    throw e
   }finally{
    clearInterval(ping);
-   if(r.retry){r.retry=undefined;note(r,'已停止等待')}
+   if(!agent&&r.retry){r.retry=undefined;note(r,'已停止等待')}
   }
  }
 }

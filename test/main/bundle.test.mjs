@@ -46,7 +46,7 @@ test('独立产物 · MCP 和工作台跨进程共用版本、助手、事件和
   assert.ok(!result.isError,result.content[0].text.slice(0,180));
   return JSON.parse(result.content[0].text)
  };
- assert.equal((await client.listTools()).tools.length,38);
+ assert.equal((await client.listTools()).tools.length,40);
  assert.equal((await call('assistant_capabilities')).count,106);
  const assistant_id='离线助手';
  await call('assistant_create',{assistant_id,operation_id:randomUUID(),expected_version:0,values:{model_reasoning_effort:'persistent',model_verbosity:'high',model_context_window:100000,model_reasoning_summary:'concise',tool_output_token_limit:4096,hide_agent_reasoning:true,approval_policy:'never'}});

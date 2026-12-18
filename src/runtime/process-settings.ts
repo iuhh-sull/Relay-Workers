@@ -1,3 +1,5 @@
+import type {Compute} from '../../shared/compute.js';
+import {taskCompute} from '../application/sandbox.js';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import type {RecordJob} from '../state.js';
@@ -15,6 +17,7 @@ import {bindingFingerprint} from './idle.js';
 import {rebindProgress} from './progress.js';
 
 export type Values={
+ compute?:Compute,
  model:string,effort:string|null,timeout:number,max_turns:number,token_budget:number,
  idle:boolean,idle_minutes:number,profile:NonNullable<ReturnType<typeof profileFor>>|null
 };
@@ -31,7 +34,7 @@ export function setRequest(s:Store,id:string,request?:Request){
 export function activeSettings(r:RecordJob):Values{
  const {timeout,max_turns,token_budget,effort}=r.job;
  const idle=settings(r);
- return {model:r.model,effort:effort??null,timeout,max_turns,token_budget,
+ return {compute:r.compute??taskCompute(),model:r.model,effort:effort??null,timeout,max_turns,token_budget,
   idle:idle.idle!==false,idle_minutes:idle.idle_minutes??10,profile:r.context?.instructionProfile??null};
 }
 export function differences(before:Values,desired:Values):Changes{
@@ -44,7 +47,7 @@ export function settingsToken(r:RecordJob,pending?:Request){
   r.staged,activeSettings(r),pending?.operation])).digest('hex');
 }
 export function needsRestart(changes:Changes){
- return ['model','effort','timeout','profile'].some(k=>Object.hasOwn(changes,k));
+ return ['model','effort','timeout','profile','compute'].some(k=>Object.hasOwn(changes,k));
 }
 // Settings never change the provider, workspace, assistant or allowed tools.
 // Carry the exact current grant across the revision inside the same commit,
@@ -76,6 +79,11 @@ export function revised(r:RecordJob,changes:Changes,operation:string,live=false)
   next.job.timeout=timeout;
   // A changed duration starts when the new terminal is opened.
   delete c.deadline;
+ }
+ if(changes.compute){
+  next.job.compute=next.compute=changes.compute;
+  delete c.appliedCompute;
+  delete c.oom;
  }
  next.job.max_turns=max_turns;
  next.job.token_budget=token_budget;

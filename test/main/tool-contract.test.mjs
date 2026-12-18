@@ -133,7 +133,9 @@ test('独立桥接进程忽略杂音、旧回执和单项超时，按原编号�
  assert.equal((await box.ask({op:'list'})).ok,true)
  await assert.rejects(box.ask({op:'put'}),{code:'missing_write_permission'})
  await assert.rejects(box.ask({op:'get'}),{code:'rpc_timeout'})
- assert.equal((await box.ask({op:'poll',keys:'YQ==',decisions:[{execution_id:'a',allow:false}]})).identical,true)
+ const signals=[]
+ assert.equal((await box.ask({op:'poll',keys:'YQ==',decisions:[{execution_id:'a',allow:false}]},phase=>signals.push(phase))).identical,true)
+ assert.deepEqual(signals,['timeout'])
  assert.equal((await box.ask({op:'list'})).ok,true)
 })
 test('PowerShell 搜索路径、回退以及 WSL 发行版选项',()=>{

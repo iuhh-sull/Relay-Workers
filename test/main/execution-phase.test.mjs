@@ -1,0 +1,103 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {build} from 'esbuild'
+import {fixture} from '../qa/fixture.mjs'
+
+const f=await fixture(`
+ export {ExecutionSignals,executionPhase} from './src/runtime/execution-phase.js'
+ export {attemptUsage,recordTiming} from './src/transport/timing.js'
+ export {readEvents} from './src/transport/sse.js'
+ export {usageDetails} from './src/interfaces/usage.js'
+ export {liveDetail,liveKey} from './src/application/live-detail.js'
+`)
+test.after(()=>f.close())
+const {ExecutionSignals,executionPhase,attemptUsage,recordTiming,readEvents,usageDetails,status,liveDetail,liveKey}=f.api
+const out=await build({stdin:{contents:`
+ export {executionPhase} from './frontend/components/execution-phase.ts'
+ export {setLocale} from './frontend/components/i18n.ts'
+`,resolveDir:process.cwd()},bundle:true,write:false,platform:'browser',format:'esm'})
+const ui=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].contents).toString('base64'))
+
+test('运行阶段来自实际事件，等待模型不会触发本机无响应。不同线程独立结束，确认和工具优先',async t=>{
+ const r=f.make()
+ assert.equal(status(r).execution_phase.kind,'approval')
+ r.pid=process.pid
+ r.status='running'
+ r.context.terminal={}
+ const current=()=>executionPhase(r)
+ let now=1700000000000
+ const trace=new ExecutionSignals(r,()=>now)
+ t.after(()=>trace.close())
+ assert.equal(current().kind,'starting')
+ trace.queued=true
+ assert.equal(current().kind,'queued')
+ trace.queued=false
+ const primary=trace.request()
+ primary.signal('network')
+ now+=300000
+ trace.poll('data')
+ assert.equal(current().signal_at,now-300000)
+ assert.equal(current().unresponsive,undefined)
+ const child=trace.request(),phases=[]
+ const events=[{type:'response.created'},{type:'response.reasoning_summary_text.delta',delta:'omit-me'},
+  {type:'response.output_text.delta',delta:'ok'},
+  {type:'response.completed',response:{status:'completed',output:[
+   {type:'message',role:'assistant',content:[{type:'output_text',text:'ok'}]}
+  ]}}]
+ await readEvents(new Response(events.map(e=>'data: '+JSON.stringify(e)+'\n\n').join('')),{
+  signal:AbortSignal.timeout(2000),now:()=>now,signalPhase:kind=>{
+   child.signal(kind);phases.push(current().kind)
+   assert.doesNotMatch(JSON.stringify(current()),/omit-me/)
+  }})
+ assert.deepEqual(phases,['stream','thinking','responding','stream'])
+ child.finish()
+ assert.equal(current().kind,'network')
+ assert.equal(liveDetail(r,true,liveKey(r,true),r.event).fields.execution_phase.kind,'network')
+ r.context.terminal.executing=1
+ assert.equal(current().kind,'tools')
+ r.context.approval={decision:'prompt'}
+ assert.equal(current().kind,'approval')
+ delete r.context.approval
+ delete r.context.terminal.executing
+ trace.poll('timeout')
+ assert.equal(current().unresponsive,true)
+ assert.equal(current().signal_at,now)
+ trace.poll('data')
+ assert.equal(current().unresponsive,undefined)
+ primary.finish()
+ trace.close()
+ assert.equal(current().kind,'waiting')
+})
+
+test('币种各自累计，缺失、仅估算和真实零分开，任务页中英文显示相同回执',()=>{
+ const r=f.make()
+ r.status='running'
+ r.context.tokens=100
+ r.context.capacity=200
+ assert.equal(executionPhase(r).total_tokens,undefined)
+ for(const item of [{cost_usd:0.003},{cost:0,currency:'CNY'},{cost:0.005,currency:'USD'},
+   {cost:1},{cost_usd:-1},{cost:'4',currency:'USD'},{cost:4,currency:'<x>'},{total_tokens:0}]){
+  recordTiming(r,{kind:'responses',outcome:'complete',wait_ms:0,...attemptUsage(item,2)})
+ }
+ const v=executionPhase(r)
+ assert.equal(v.total_tokens,0)
+ assert.deepEqual(v.charges,[{amount:0.008,currency:'USD',receipts:2},{amount:0,currency:'CNY',receipts:1}])
+ assert.deepEqual(usageDetails(r).billing.reported_charges,v.charges)
+ const task={status:'running',model:'<model>',usage:r.meter,execution_phase:{...v,kind:'thinking',unresponsive:true}}
+ const html=ui.executionPhase(task)
+ assert.match(html,/模型推理中/)
+ assert.match(html,/100 \/ 200/)
+ assert.match(html,/USD 0.008 \(2 笔\)/)
+ assert.match(html,/CNY 0 \(1 笔\)/)
+ assert.doesNotMatch(html,/<model>/)
+ assert.doesNotMatch(ui.executionPhase({...task,paused:true}),/模型推理中|可能停滞/)
+ globalThis.document={documentElement:{}}
+ try{
+  ui.setLocale('en')
+  const english=ui.executionPhase(task)
+  assert.match(english,/Model reasoning/)
+  assert.match(english,/poll timed out/)
+  assert.match(english,/USD 0.008 \(2 receipts\)/)
+  assert.doesNotMatch(english,/[\u4e00-\u9fff]/)
+ }finally{ui.setLocale('zh');delete globalThis.document}
+})

@@ -9,6 +9,7 @@ import {isNativeCommand,nativeCommand} from './native-tools.js';
 import {codeName,codeTarget,declared} from './declarations.js';
 import {describeCall} from './tool-preview.js';
 import {nativeProgram} from '../permissions/native-program.js';
+import {agentCall} from './collaboration.js';
 export {codeMode,declared} from './declarations.js';
 
 export type Permit={name:BoxName,digest:string,version:number,callId?:string,internal?:boolean,permitId?:string};
@@ -146,6 +147,7 @@ export function failureCall(item:any,tools:any[],denial:ToolDenial){
 }
 export function adaptCall(item:any,tools:any[],live:LiveTools):Adapted{
  const kind=item.type;
+ if(item.namespace==='collaboration')return agentCall(item,tools,live);
  const reject=(reason:Reason):never=>{throw new CapabilityDenied('unavailable',reason,
     reason==='undeclared'?'declaration':'mapping',item.namespace?item.namespace+'.'+item.name:item.name,kind)};
  const wrapper=codeName(item);
@@ -204,8 +206,9 @@ export function adaptCall(item:any,tools:any[],live:LiveTools):Adapted{
     const key=name==='apply_patch'||name==='view_image'?name:prefixed(name);
     if(!isBox(key))throw new CapabilityDenied('unavailable','identity','mapping',name,kind);
     const a=canonical(key,args,live,kind);
-    permits.push(permit(key,a,live.version));
-    return generated('mcp__box__'+key,a,index);
+    const token=live.agents?randomBytes(16).toString('hex'):undefined;
+    permits.push(permit(key,a,live.version,token));
+    return generated('mcp__box__'+key,token?{...a,_relay_permit:token}:a,index);
    }).join(';\n');
    return {item:describeCall(localCall(execOptions(item.input)+input),calls),permits};
   }catch(e){
@@ -238,9 +241,11 @@ export function adaptCall(item:any,tools:any[],live:LiveTools):Adapted{
  if(!target&&!exec)reject('undeclared');
  const raw=patch&&kind==='custom_tool_call'?{patch:item.input}:parseArgs(item);
  const args=canonical(name,patch&&raw&&Object.keys(raw).length===1&&own(raw,'input')?{patch:raw.input}:raw,live,kind);
- const mapped=target?{id:item.id,status:item.status,call_id:item.call_id,...target,arguments:JSON.stringify(args)}:
-  localCall(generated('mcp__box__'+name,args));
- return {item:describeCall(mapped,[{name:item.name,args}]),permits:[permit(name,args,live.version)]};
+ const token=live.agents?randomBytes(16).toString('hex'):undefined;
+ const request=token?{...args,_relay_permit:token}:args;
+ const mapped=target?{id:item.id,status:item.status,call_id:item.call_id,...target,arguments:JSON.stringify(request)}:
+  localCall(generated('mcp__box__'+name,request));
+ return {item:describeCall(mapped,[{name:item.name,args}]),permits:[permit(name,args,live.version,token)]};
 }
 
 // Work from the fully validated stream. Never forward original code, argument

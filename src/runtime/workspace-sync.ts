@@ -14,6 +14,7 @@ import {projectIssue,requireActive} from '../permissions/active.js';
 import {lookupWorkspace,projectSourceOptions,workspace} from '../permissions/workspaces.js';
 import {writeSnapshot} from '../permissions/input-snapshot.js';
 import {readProjectSource} from '../permissions/project-source.js';
+import {projectOutput} from '../permissions/project-output.js';
 import {blocks,contentHash,smallContent,blockBytes} from '../permissions/file-content.js';
 import {rebindProgress,savedFiles} from './progress.js';
 import {sealedArtifacts} from '../artifacts/review.js';
@@ -29,7 +30,7 @@ const key=(id:string)=>'workspace:sync:'+id;
 const saved=(id:string,s=store())=>getLocal<Sync>(s,key(id));
 const active=(sync?:Sync)=>sync?.state==='queued'||sync?.state==='applying';
 const eligible=(r:RecordJob)=>!rehearsal&&r.backend==='codex'&&r.job.bundle&&r.context?.workspaceVersion&&
- !r.job.selected_files&&!r.context?.included&&!r.handoff&&!r.from&&!r.limit&&!cancelled(r.id)&&
+ !r.job.selected_files&&!r.context?.included&&!r.context?.inheritance?.scope&&!r.handoff&&!r.from&&!r.limit&&!cancelled(r.id)&&
  (!r.pid?['interrupted','sleeping','answered','awaiting_confirmation'].includes(r.status)||canReopen(r):
  ['running','answered','interrupted'].includes(r.status)&&!r.context?.terminal?.halted&&r.context?.toolRuntime?.workspaceSync===1);
 const sameOwner=(r:RecordJob,item:Sync)=>r.pid===item.owner&&item.revision===r.revision;
@@ -47,6 +48,7 @@ function authorize(r:RecordJob,revision:number){
  requireActive(r,'workspace');
  const w=workspace(r.job.bundle);
  if(!w||!config.providers[r.provider])fail('项目授权已变化');
+ if(w.file_scope||w.lock_manifest||w.pins)fail('已锁定文件清单的工作区不导入新增文件');
  return w;
 }
 const alias=(name:string)=>name.normalize('NFC').toLowerCase();
@@ -148,7 +150,17 @@ export function syncWorkspace(input:unknown,agent?:{operation:string,expected:nu
 }
 
 export async function sendWorkspaceLayer(id:string,layer:WorkspaceLayer,checkpoint:string,send:Pipe){
+ // Pending additions can wait behind a command. Check the exact queued
+ // snapshot, live grant and directory rules in the file worker before
+ // sending the first byte. This also keeps tree scans off the PTY loop.
+ const job=read(id),item=saved(id);
+ if(!item?.layer||item.state!=='applying'||!sameOwner(job,item)||item.layer.hash!==layer.hash||
+    item.operation!==layer.operation||layer.omit)fail('本次同步状态已变化');
+ const w=authorize(job,item.revision);
+ if(w.version!==item.version)fail('项目设置已变化，请重新同步');
  const files=workspaceLayer(id,layer,{lazy:true}),conflicts:string[]=[];
+ const guard=projectOutput(w,job.job);
+ for(const file of files.keys())guard.allowInheritance(file);
  for(const [name,b] of files){
   const final={sha256:contentHash(b),checkpoint_id:checkpoint};
   let reply;

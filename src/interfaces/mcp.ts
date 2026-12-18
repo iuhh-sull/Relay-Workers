@@ -178,8 +178,9 @@ function intents(defs:Map<string,Definition>){
   remove:{...job,...write,message_id:q.message_id.unwrap()},clear:{...job,...write},reorder:{...job,...write,ids:q.ids.unwrap()}}))
   msg(op,'worker_queue',fields,v=>v);
 
- const control=group('worker_control','按 op 查 status，sync 仅将已授权整份目录的自动工作区新增文件加入当前副本，不覆盖已有文件。也可 pause、resume、retry、cancel、close、compact、checkpoint、recover 或 handoff。恢复不重放未知结果。','op','status');
+ const control=group('worker_control','按 op 查 status，sync 仅将已授权整份目录的自动工作区新增文件加入当前副本，不覆盖已有文件。render 传 params={op,job_id,...}，支持 list、probe、start、status、cancel。也可 pause、resume、retry、cancel、close、compact、checkpoint、recover 或 handoff。恢复不重放未知结果。','op','status');
  control('status','worker_control',job);
+ control('render','worker_render',{params:schema('worker_render')},v=>v.params);
  control('sync','worker_control',{...job,...write},v=>v);
  for(const op of ['pause','resume','retry','cancel','close','compact','checkpoint','recover','handoff']){
   const target='worker_'+op;
@@ -187,9 +188,9 @@ function intents(defs:Map<string,Definition>){
  }
 
  group('worker_panel','获取本机工作台地址。仅本人可确认、接管或批准权限。')('panel','worker_panel');
- const admin=group('worker_admin','按 area 管理 create 新助手、config 配置、permissions 权限申请、extensions 扩展预览、components 系统组件。参数放在 params。','area');
+ const admin=group('worker_admin','按 area 管理 create 新助手、config 配置、permissions 权限申请、extensions 扩展预览、components 系统组件、images 工具镜像。参数放在 params。images 用 op=list/check/ensure/update/rollback/status，ensure 按 name 补齐缺少的软件。running 用原 operation_id 查 status，completed 后把 compute 传给 worker_run。','area');
  for(const [area,target] of Object.entries({create:'assistant_create',config:'assistant_config',permissions:'worker_permissions',
-  extensions:'worker_extensions',components:'worker_components'})){
+  extensions:'worker_extensions',components:'worker_components',images:'worker_images'})){
   const params=area==='components'?z.discriminatedUnion('action',[
    z.strictObject({action:z.enum(['list','check'])}),
    z.strictObject({action:z.literal('register'),name:componentArgs.name.unwrap(),packages:componentArgs.packages.unwrap(),commands:componentArgs.commands.unwrap(),...write,expected_version:z.literal(0)}),

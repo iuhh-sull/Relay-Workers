@@ -93,17 +93,22 @@ export function paused(id:string){return fs.existsSync(path.join(dir(id),'pause'
 const queued=()=>store().db.prepare("SELECT id FROM tasks WHERE phase='queued' ORDER BY rowid").all();
 // Compare the occupied slots again under the SQLite writer lock. Separate desk
 // and MCP processes must not both admit a task based on the same last slot.
-export function providerOccupancy(active=activeJobs(store())){
+export function providerOccupancy(active=activeJobs(store()),probes=activeProbes(store())){
  const occupancy=new Map<string,string[]>();
  for(const {id,provider} of active){
   const ids=occupancy.get(provider);
   if(ids)ids.push(id);
   else occupancy.set(provider,[id]);
  }
+ for(const {provider,job} of probes)if(job){
+  const ids=occupancy.get(provider);
+  if(ids)ids.push(job);
+  else occupancy.set(provider,[job]);
+ }
  return occupancy;
 }
 export function providerOccupiedJobs(provider:string){
- return providerOccupancy().get(provider)??[];
+ return [...new Set(providerOccupancy().get(provider))];
 }
 const occupancyKey=(jobs:RecordJob[])=>jobs.map(r=>r.id+':'+r.provider).join();
 const historyKey='scheduler:recent';
@@ -134,7 +139,7 @@ function capacitySnapshot(resources:Resources){
  const count=active.length+holds.tasks.length+probes.length;
  const guard=resourceLimits(count,resources.sample,resources.budget);
  const {budget}=guard;
- const occupiedByProvider=providerOccupancy(active);
+ const occupiedByProvider=providerOccupancy(active,probes);
  const limits:Limits={recent:recentGroups(),sharedProviders:new Set(Object.keys(config.providers).filter(id=>sharedPool(id,budget))),sharedSlots:Math.min(2,resources.sharedSlots??2),
   slots:Math.min(guard.free,(resources.slots??budget.slots)-count),byProvider:{},byGroup:new Map(),
   perGroup:Math.min(budget.perGroup??budget.slots,resources.perGroup??budget.slots),

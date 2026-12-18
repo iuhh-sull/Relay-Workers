@@ -10,7 +10,7 @@ type State=NonNullable<Detail['tool_status']>&{
   search_block?:string;requested:Choice;effective:Choice;previous?:Choice;max:Choice;editable:boolean;can_reload:boolean;review:boolean
   review_seconds:number;previous_seconds?:number;event:number;revision:number;files:string[];job_id:string;execution_id?:string
   components:string[];packages:string[];defaults:{version:number;choice:Choice|null};structured:boolean
-  loopback?:boolean;memory_gib?:number
+  loopback?:boolean;memory_gib?:number;package_downloads?:boolean
   registry:Record<string,{commands:string[];packages:string[]}>;assistant_id:string;execution:boolean
 }
 const columns=Object.keys(names) as Key[]
@@ -60,7 +60,7 @@ function detail(s:State,bundle?:string){
    <label class="ack" id="toolConsent" hidden><input type="checkbox" name="consent">我已核对本次新增权限及影响</label>`:''}
   <details><summary>执行环境、MCP 与组件</summary>
    ${pairs([['box MCP',join(s.declared)||'尚无声明'],['客户端入口',s.code_entries?.length?join(s.code_entries.map(x=>x.name+' ('+x.call_type+')')):s.adapter??'待检查'],['命令隔离',s.execution?'可用':'未就绪'],
-     ['沙箱内存',s.memory_gib?s.memory_gib+' GiB':'待检查'],['命令网络',s.loopback?'仅本沙箱 TCP 回环 · 无外网':'断网 · 不提供网络连接'],['模型 API','限已确认站点 · 不提供给命令'],['基础组件',join(s.components)||'待终端连接']])}
+     ['沙箱内存',s.memory_gib?s.memory_gib+' GiB':'待检查'],['命令网络',!s.connected?'待终端连接':s.package_downloads?'私有回环和白名单下载':s.loopback?'仅本沙箱 TCP 回环 · 无外网':'断网 · 不提供网络连接'],['模型 API','限已确认站点 · 不提供给命令'],['基础组件',join(s.components)||'待终端连接']])}
    <p>组件安装与执行授权分开管理。命令开启时可以使用镜像中的所有程序。更换镜像后请重载本任务。</p>
    ${Object.entries(s.registry??{}).map(([name,spec])=>{
      const missing=spec.commands.filter(n=>!s.components.includes(n))

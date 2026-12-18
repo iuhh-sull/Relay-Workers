@@ -1,3 +1,4 @@
+import {computeInput} from './config/compute.js';
 import {equalContent} from './permissions/file-content.js';
 import {safeName,checkText} from './permissions/material.js';
 import {projectFiles,workspace} from './permissions/workspaces.js';
@@ -63,7 +64,7 @@ function loadProfiles():Profiles{
 export const config:{providers:Record<string,Provider>,roles:Profiles['roles']}=loadProfiles();
 export const toolNames=['filesystem','shell','python','gcc','testing','data','media','graphics','docs','dev','research','optimization'] as const;
 export const jobInput=z.object({
- assistant_id:assistantId.optional(),task:z.string().min(1).max(16000),role:z.string().default('general'),provider:z.string().default('auto'),
+ compute:computeInput.optional(),assistant_id:assistantId.optional(),task:z.string().min(1).max(16000),role:z.string().default('general'),provider:z.string().default('auto'),
  model:modelSchema.optional(),effort:effortSchema.optional(),
  config_version:z.int().nonnegative().optional(),project_id:projectId.optional(),project_version:z.int().nonnegative().optional(),cli:cliOptions.optional(),
  classification:z.enum(['public','sanitized','approved-copy']),approved_providers:z.array(z.string()).min(1).max(8),

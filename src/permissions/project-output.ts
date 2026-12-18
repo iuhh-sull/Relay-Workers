@@ -1,3 +1,4 @@
+import {allowFiles} from './copy-filter.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
@@ -5,36 +6,49 @@ import {CopyIgnore,readRule,ruleFiles} from '../../shared/copy-ignore.js';
 import {MiB,standardCapacity} from '../../shared/project-capacity.js';
 import {fail} from '../core/errors.js';
 import {safeName} from './material.js';
-import {isProjectInstruction,ordinary,projectDirectory,readBytes,readChunks} from './project-source.js';
-import type {Workspace} from './workspaces.js';
+import {isProjectInstruction,ordinary,projectDirectory,readBytes,readChunks,readProjectSource} from './project-source.js';
+import {projectSourceOptions,type Workspace} from './workspaces.js';
 import type {Job} from '../task-policy.js';
 
 export function projectOutput(w:Workspace,j:Job,included?:string[]){
- const allowed=[w.file_scope,j.selected_files?.map(f=>f.file),included].map(names=>names&&new Set(names));
+ const includedPath=allowFiles(w.include);
+ const allowed=[w.file_scope,w.pins?.map(p=>p.file),j.selected_files?.map(f=>f.file),included].map(names=>names&&new Set(names));
+ if(w.lock_manifest&&!w.pins?.length)fail('工作区缺少锁定的文件清单，请重新预览');
  const limit=(w.capacity??standardCapacity).file_mib*MiB;
  const check=()=>{
   if(projectDirectory(w.folder).id!==w.identity)fail('原工作区已更换');
  };
  check();
- // Check the current ignore files along this path only. A file absent
- // from the initial copy is never permission to replace an existing one.
+ // A removed ignore rule cannot grant a new output path. Restrict explicit
+ // file grants to their own ancestors, without enumerating sibling folders.
+ const directoryRules=w.rules_sha256&&!allowed.some(Boolean)?
+  readProjectSource(w.folder,{...projectSourceOptions(w),rulesOnly:true}).directoryRules:undefined;
+ const inheritedRules=new CopyIgnore(w.ignore),parents=new Map<string,fs.BigIntStats>();
  function locate(name:string,create=false,readOnly=false){
   const parts=safeName(name).split('/');
-  if(allowed.some(scope=>scope&&!scope.has(name)))fail('文件超出授权清单');
+  if(!includedPath(name)||allowed.some(scope=>scope&&!scope.has(name)))fail('文件超出授权清单');
   const permittedSkill=readOnly&&w.include_skills&&parts.includes('.agents');
   if(!w.trust_instructions&&!permittedSkill&&(parts.includes('.agents')||isProjectInstruction(name)&&!w.notes.includes(name)))
    fail('项目说明或技能未授权写回');
-  const rules=new CopyIgnore(w.ignore);
-  check();
+  if(directoryRules?.excludes(name))fail('项目忽略规则已排除该文件');
+  // A sealed copy can contain a new path below a host link. Check every
+  // ancestor and cache it for this read-only batch. Writes and conflict
+  // checks always reopen the current directory and rules.
+  const rules=readOnly?inheritedRules:new CopyIgnore(w.ignore);
+  if(!readOnly)check();
   let sub='',parent=w.folder;
   for(const part of parts){
-   const dir=ordinary(parent,true);
-   for(const rule of ruleFiles){
-    const file=path.join(parent,rule);
-    if(!fs.lstatSync(file,{throwIfNoEntry:false}))continue;
-    const st=ordinary(file);
-    if(st.size>MiB)fail('项目忽略文件过大');
-    rules.add(sub,rule,readRule(readBytes(file,st)));
+   let dir=readOnly?parents.get(sub):undefined;
+   if(!dir){
+    dir=ordinary(parent,true);
+    for(const rule of ruleFiles){
+     const file=path.join(parent,rule);
+     if(!fs.lstatSync(file,{throwIfNoEntry:false}))continue;
+     const st=ordinary(file);
+     if(st.size>MiB)fail('项目忽略文件过大');
+     rules.add(sub,rule,readRule(readBytes(file,st)));
+    }
+    if(readOnly)parents.set(sub,dir);
    }
    if(rules.excludes(sub+part,sub+part!==name))fail('项目忽略规则已排除该文件');
    if(sub+part===name)break;

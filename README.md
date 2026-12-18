@@ -4,13 +4,13 @@
 
 说“继续”时，主端调用 `worker_continue({job_id})`。整目录自动项目会在下轮带入新增文件，保留同名文件的副本版本。工作台默认展示进度和对话，需要亲自操作时点「接管到本地 CLI」。离线任务从可用检查点重建。送达不明的旧消息会保留回执，明确继续后单独归档，避免重复投递。
 
-2.3.1 可用 `worker_run` 启动、`worker_continue` 接续、`worker_collect` 核对成果。默认高自主恢复。按工作区开启自动合并后，授权内无冲突的新增和修改可写回本机。
+2.4.0 可用 `worker_run` 启动、`worker_continue` 接续、`worker_collect` 核对成果。默认高自主恢复。按工作区开启自动合并后，授权内无冲突的新增和修改可写回本机。
 
 **中文** | [English](README.en.md)
 
 给 Windows + WSL2 用的外部 AI 助手隔离工作台和 MCP 调度层。
 
-平时混用开源模型、本地网关、第三方 API 或中转站写代码时，光靠提示词很难拦住 Agent 乱翻整个仓库、误读 `.env` 或改到范围外的文件。Relay Workers 的做法很直接：**原项目始终留在 Windows 本机，只把你筛过的独立副本放进断网的 WSL2 容器里给助手干活**，完事后拿回 `changes.patch` 和执行记录，由你自己决定要不要合。
+平时混用开源模型、本地网关、第三方 API 或中转站写代码时，光靠提示词很难拦住 Agent 乱翻整个仓库、误读 `.env` 或改到范围外的文件。Relay Workers 的做法很直接：**原项目始终留在 Windows 本机，只把你筛过的独立副本放进隔离的 WSL2 容器里给助手干活**，完事后拿回 `changes.patch` 和执行记录，由你自己决定要不要合。
 
 ![工作台主界面](docs/images/workbench-main.png)
 
@@ -21,6 +21,10 @@
 - **按项目省心复用**：首次导入工作区时定好助手、站点、权限档位，后面同项目直接选了就能跑，支持自动开始、仅命令前确认，或每单核对。
 - **主端和子助手分工**：可以挂到 Codex CLI / Antigravity 等主端做 MCP 派单，主力旗舰模型看架构和审查，把单测、重构、文档或第二意见交给更便宜的模型并行跑。
 
+## 2.4.0 直接运行项目里的工具
+
+新建自动执行项目默认启用工作区 CLI。适配 Linux 的工具放入授权副本即可直接运行。已有项目沿用原权限。需要子代理、公开检索、白名单下载、GPU 和持久开发时，选择「All Allow · 副本内全开」，或由可信主端在首次调用时传 `preset:"all_allow"`。安装依赖和启用硬件的条件见[算力与权限](release/COMPUTE.md)、[工具镜像](release/IMAGES.md)和[GPU 与渲染](release/RENDER.md)。
+
 ## 功能概览
 
 - **边做边聊**　直接在终端下方补充要求，也可等本轮答复后再发。点「接管到本地 CLI」在系统窗口继续用同一会话。
@@ -28,11 +32,11 @@
 
 - **本地工作台（支持中英文切换）**：包含工作台、任务看板、调度队列、独立助手四个视图，内置离线 Markdown/代码渲染、会话归档与回收站管理。
 - **副本筛选与脱敏**：自动读取各级 `.gitignore`、`.relayignore`、`.relayprivacy`，启动前显示精确文件数、体积和 SHA-256。项目副本支持标准、大工程（最多 10,000 文件 / 单文件 8 GiB / 合计 16 GiB）和自定义三档。
-- **WSL2 内核级隔离**：在 WSL2 Ubuntu `amd64` 中通过 `systemd-run --user` + `bwrap` + Landlock + `seccomp` 运行固定版 Linux CLI，容器内看不到 `/mnt/c`、`/run/WSL`、`/run/docker.sock` 和宿主凭据。开启逐条命令确认后，`run` 不经 `/bin/bash`，按 `argv` 校验 `.rules` 并交由你点选放行。
+- **WSL2 内核级隔离**：在 WSL2 Ubuntu `amd64` 中通过 `systemd-run --user` + `bwrap` + Landlock + `seccomp` 运行所选镜像锁定的 Linux CLI，容器内看不到 `/mnt/c`、`/run/WSL`、`/run/docker.sock` 和宿主凭据。开启逐条命令确认后，`run` 不经 `/bin/bash`，按 `argv` 校验 `.rules` 并交由你点选放行。
 - **Codex 原生命令** 在允许直接执行的交互任务里自动启用 `exec_command` 和 `write_stdin`。读写副本可使用官方 `apply_patch` 引擎。工作台「本次工具」会显示当前可用项。
-- **原生 WebSocket 终端与并发回收**：实时终端和历史快照始终使用纯黑背景。终端支持 `/`、`/skills`、`$`、`/model` 以及运行中调整预算和空闲休眠。已答复会话立即释放模型并发槽位，空闲终端默认 10 分钟休眠。
+- **原生 WebSocket 终端与并发回收**：实时终端和历史快照跟随工作台主题。终端支持 `/`、`/skills`、`$`、`/model` 以及运行中调整预算和空闲休眠。已答复会话立即释放模型并发槽位，空闲终端默认 10 分钟休眠。
 - **直连站点与本机网关**：支持 OpenAI Responses 接口的直连站点（密钥存 Windows DPAPI，支持多站备用切换）和本机回环网关（Ollama、LiteLLM、Bifrost、Magpie）。已登记的本机 Magpie 可随 Relay 自动拉起。
-- **MCP 与受限客户端**：主端 `relay-workers-v2` 默认提供 12 个精简工具（设 `RELAY_MCP_PROFILE=full` 可展开 38 个）；另有 `relay-restricted` 给第三方客户端按单任务或固定副本受限接入。
+- **MCP 与受限客户端**：主端 `relay-workers-v2` 默认提供 12 个精简工具（设 `RELAY_MCP_PROFILE=full` 可展开 40 个）；另有 `relay-restricted` 给第三方客户端按单任务或固定副本受限接入。
 - **技能与记忆**：支持在「独立助手 → 技能与 AGENTS.md」里单独编辑并导出明文 JSON 迁移包（不含密钥）；本地记忆用 AES-256-GCM 加密存入 SQLite。
 
 <details>
@@ -56,7 +60,7 @@
 
 ### 1. 下载并启动工作台
 
-从 [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.3.1) 下载 `Relay-Workers-2.3.1.zip`，完整解压到空目录（保留 `.agents` 等隐藏目录），直接双击根目录的 `打开子代理工作台.cmd` 即可启动。
+将可信来源的 `Relay-Workers-2.4.0.zip` 解压到新目录，保留 `.agents` 等隐藏目录。仅看工作台时双击「启动本目录新版.cmd」。已准备好 Codex CLI 与 Ubuntu WSL2 时，首次使用双击「一键安装.cmd」。已安装 2.3.1 时，保存任务并正常退出后台和相关 Codex 窗口，双击「一键升级.cmd」。需要切回时用同一目录的「一键回退.cmd」。
 
 <details>
 <summary>可选：解压后校验 SHA256SUMS / 解除下载标记 / 本地目录启动</summary>
@@ -84,7 +88,7 @@ Get-ChildItem -Recurse -File | Unblock-File
 
 ### 3. 初始化 WSL2 沙箱与主端 MCP（按需）
 
-如果只需纯文本对话可以跳过这一步；要跑文件读写和命令执行，在解压目录的 PowerShell 7 中运行：
+一键安装成功后直接跳到第 4 步。如需单独准备沙箱，在解压目录的 PowerShell 7 中运行以下命令。
 
 ```powershell
 # 若目标 Ubuntu 不是默认 WSL 发行版，先取消注释指定名称
@@ -112,8 +116,8 @@ Get-ChildItem -Recurse -File | Unblock-File
 
 ## 使用前要知道的边界
 
-- **断网沙箱不等于数据不出本机**：只要你点了启动，被你放行的那份副本和对话内容依然会发往你选的模型接口，对方服务商可能会记录日志。不要把私钥、登录态或未脱敏的敏感文件放进任务副本。
-- **不自动合代码、不替你管账单**：改动只停留在审查区；工具查不到上游真实余额，也没法保证 503 或断流请求不被站方计费。
+- **数据去向**：只要你点了启动，被你放行的那份副本和对话内容依然会发往你选的模型接口，对方服务商可能会记录日志。不要把私钥、登录态或未脱敏的敏感文件放进任务副本。
+- **成果和费用**　改动默认保存在任务库，启用自动合并后可写回无冲突文件。费用依据站点回执显示，重试、取消和断流也可能计费。
 - **仅支持 Windows + WSL2**：暂不包含原生 macOS 或 Linux 宿主后端。
 
 ## 本机数据位置

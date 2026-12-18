@@ -9,6 +9,7 @@ import {activeIssue} from '../permissions/active.js';
 import {workspace,boundWorkspace,workspaceIssue,type Workspace} from '../permissions/workspaces.js';
 import {smallContent,contentHash} from '../permissions/file-content.js';
 import {projectOutput} from '../permissions/project-output.js';
+import {verifyPins} from '../permissions/copy-filter.js';
 import {store,transaction,once,operationResult,type Store} from '../storage/database.js';
 import {collectionChanges,exported,omittedCount,type Bases,type CollectionItem,type Inheritance} from '../artifacts/collection.js';
 import {standardCapacity,MiB} from '../../shared/project-capacity.js';
@@ -81,15 +82,20 @@ function inheritedScope(r:RecordJob):string[]|undefined{
 function canCarry(r:RecordJob,w:Workspace,files:Files){
  const capacity=w.capacity??standardCapacity,scope=inheritedScope(r),selected=scope&&new Set(scope);
  if(!files.size||files.size>capacity.files||selected&&[...files.keys()].some(f=>!selected.has(f)))return false;
- if(w.file_scope&&(w.file_scope.length!==files.size||w.file_scope.some(f=>!files.has(f))))return false;
+ if(w.file_scope){
+  const granted=new Set(w.file_scope),expected=scope??w.file_scope;
+  if(expected.length!==files.size||expected.some(f=>!granted.has(f)||!files.has(f)))return false;
+ }
+ if(w.lock_manifest&&!w.pins?.length)return false;
+ try{verifyPins(w.pins,files,!!scope)}catch{return false}
  let total=0;
  for(const b of files.values())if(b.length>capacity.file_mib*MiB||(total+=b.length)>capacity.total_mib*MiB)return false;
  return true;
 }
-function outputAllowed(output:ReturnType<typeof projectOutput>|undefined,items:CollectionItem[]){
+function outputAllowed(output:ReturnType<typeof projectOutput>|undefined,files:Files){
  if(!output)return false;
  try{
-  for(const item of items)if(item.sha256)output.allowInheritance(item.file);
+  for(const file of files.keys())output.allowInheritance(file);
   return true;
  }catch{return false}
 }
@@ -155,7 +161,7 @@ function scan(r:RecordJob,base:Files,apply:boolean,finishing=false){
  const summary:Summary={mode,changed:items.length,collected,merged,pending,conflicts,omitted,complete,
   available:!!w,writable:!!w&&['write','exec'].includes(access(r.job)),
   last_full_sync:complete&&(!matches(r,last)||!last?.summary.complete)?Date.now():last?.summary.last_full_sync,
-  can_inherit:full&&!!w&&canCarry(r,w,files)&&outputAllowed(output,items),issue};
+  can_inherit:full&&!!w&&canCarry(r,w,files)&&outputAllowed(output,files),issue};
  transaction(db=>{
   validateTurn(r,db,finishing);
   const next:Receipt={reply:r.reply??0,manifest:r.result.manifest_sha256,confirmed:[...checked],summary};
@@ -270,7 +276,7 @@ export function inheritedFiles(sourceId:string,job:Job):Files{
   if(files.size!==selected.size||[...files].some(([file,bytes])=>!selected.has(file)||
       selected.get(file)&&contentHash(bytes)!==selected.get(file)))fail('完整副本与指定文件清单不一致');
  }
- if(!canCarry(r,w,files)||!outputAllowed(projectOutput(w,r.job,inheritedScope(r)),items))
+ if(!canCarry(r,w,files)||!outputAllowed(projectOutput(w,r.job,inheritedScope(r)),files))
   fail('继承副本超出原任务的文件清单、工作区规则或容量');
  const bases:Bases=items.filter(c=>c.base!==c.sha256).map(c=>[c.file,c.base]);
  inherited.set(files,{source_id:r.id,source_reply:r.reply??0,source_manifest:r.result.manifest_sha256,

@@ -1,17 +1,22 @@
-# Relay Workers 2.0 架构与接口
+# Relay Workers 2.4.0 架构与接口
 
 ## 一次任务怎样流转
 
-主端审查待发送材料，选择角色、渠道、模型、档位和工具。MCP 的 `worker_spawn` 或工作台新建生成任务及输入快照。排队任务先等待资源和依赖。交互任务在本人核对或匹配本机预先授权后申请运行名额，启动隔离终端，网关负责请求和回执。收到完整答复后释放站点名额，保留任务与副本供追问。回传的文件、差异和测试证据仍需独立验收，合并由主端决定。
+可信主端可用 `worker_run` 按指定目录直接导入，或用 `worker_spawn(op="project")` 提交新目录草稿。工作台协议 42 负责任务配置、确认、投递和回执。创建任务时保存独立输入快照。排队任务先等待资源和依赖。交互任务在本人核对或匹配本机预先授权后申请运行名额，启动隔离终端，网关负责请求和回执。收到完整答复后释放站点名额，保留任务与副本供追问。成果默认留在任务库。启用项目自动合并时，回收过程按授权写回无冲突新增和修改。测试证据及最终验收分别记录。
 
 | 入口或目录 | 职责 | 交接点 |
 |---|---|---|
-| `server.mjs` | 无参数时提供 MCP stdio 服务，另有 desk、panel、attend、legacy 入口 | 同一份 2.0 构建，独立进程 |
+| `server.mjs` | 无参数时提供 MCP stdio 服务，另有 desk、panel、attend、legacy 入口 | 同一份 2.4.0 构建，独立进程 |
 | `src/main.ts`、`src/interfaces` | 注册工具、版本校验、事件等待、用量统计 | 新增写接口使用 operation_id 和 expected_version，旧写接口保留兼容 |
 | `src/panel.ts`、`src/application`、`frontend` | 本地工作台、事件推送、消息投递与接管 | 工作台静态资源随包提供，浏览器关闭后 desk 可继续运行 |
 | `src/config`、`src/task-policy.ts` | 校验任务、解析继承和配置来源、保存版本快照 | CLI 只接收已装配的设置，逐项见 [兼容清单](../src/config/COMPATIBILITY.md) |
 | `src/orchestration` | 依赖、优先级、准入、运行租约、停止和重试 | 跨进程共享 SQLite 写锁，预算见 [调度说明](SCHEDULING.md) |
 | `src/attend.ts`、`src/runtime`、`src/terminal` | 交互 CLI、终端帧、手动改档、同站切换 | 仅一个控制者可输入，命令回执独立核实 |
+| `src/runtime/native-agents.ts`、`sandbox/client.py` | 原生子代理请求并发、回执关联和取消 | 父子请求共用任务权限与总预算，站点并发另行核对 |
+| `src/orchestration/compute.ts`、`src/box.ts`、`sandbox/launch.sh` | 预留 CPU、内存、工作盘和显存，启动独立进程 | [资源说明](COMPUTE.md)区分已预留、已生效和采样值 |
+| `sandbox/images.py`、`sandbox/install-cli.py` | 工具镜像构建、验证、修订版锁定与回退 | [工具镜像](IMAGES.md)按名称维护，任务绑定实际修订号 |
+| `src/transport/package-download.ts`、`sandbox/registry.py` | 为获准任务转发白名单软件源下载 | 只允许公开 HTTPS 下载，独立于站点搜索 |
+| `src/application/render.ts`、`sandbox/render.py` | Blender 单帧渲染、取消及 PNG 回收 | [渲染服务](RENDER.md)与命令行 GPU 独立授权 |
 | `src/automatic.ts` | 已批准的 SDK 后端 | SDK 的协议能力与交互式 CLI 分开判断 |
 | `src/gateway.ts`、`src/relay.ts`、`src/transport` | 目录、SSE、退避、共享冷却、输出检查 | 工作台接收临时预览，CLI 只接收已完整校验和提交的响应 |
 | `src/context`、`src/providers` | 交互计数、用量、模型兼容、压缩及接续 | [Magpie 适配](MAGPIE.md) 独立于实际客户端能力 |
@@ -21,11 +26,11 @@
 
 ## 主端 MCP 工具
 
-默认主端 MCP 提供 12 个工具。旧客户端可在启动服务的环境中设置 `RELAY_MCP_PROFILE=full`，重启后使用 38 个独立入口。下文涉及独立工具名称时，默认模式按下表选取相应操作。受限客户端按自己的授权清单工作。
+默认主端 MCP 提供 12 个工具。如需独立入口，可在启动服务的环境中设置 `RELAY_MCP_PROFILE=full`，重启后使用完整模式的 40 个独立入口。下文涉及独立工具名称时，默认模式按下表选取相应操作。受限客户端按自己的授权清单工作。
 
 | 默认工具 | 选择方式 |
 |---|---|
-| `worker_run` | 传 bundle 和 task。可选 persistent 或 inherit_from |
+| `worker_run` | 首次传 folder 和 task，多站点时指定 provider。复用传 bundle。可选 preset、compute、persistent 或 inherit_from |
 | `worker_continue` | 传 job_id，可附 message，按原任务状态追问或接续 |
 | `worker_collect` | 传 job_id，按项目预设处理。只读检查加 op="inspect" |
 | `worker_discover` | `view` 取 list、health、assistants 或 capabilities |
@@ -33,12 +38,12 @@
 | `worker_wait` | 传 job_id 或 job_ids，可传 after_event，等待超时保留任务 |
 | `worker_inspect` | `view` 取 status、events、result、usage、diagnostics、review 或 verify |
 | `worker_message` | `op` 取 send、receipt、list、jobs、edit、remove、reorder 或 clear |
-| `worker_control` | `op` 取 status、sync、pause、resume、retry、cancel、close、compact、checkpoint、recover 或 handoff |
+| `worker_control` | `op` 取 status、sync、pause、resume、retry、cancel、close、compact、checkpoint、recover、handoff 或 render。渲染参数放在 `params` |
 | `worker_panel` | 获取本机工作台链接，按需传 job_id |
-| `worker_admin` | `area` 取 create、config、permissions、extensions 或 components，子操作放在 params |
+| `worker_admin` | `area` 取 create、config、permissions、extensions、components 或 images，子操作放在 `params` |
 | `worker_memory` | 按 op 和准确作用域查询、添加或维护记忆 |
 
-上述三个入口和自动消息由服务维护操作编号和版本。其他要求版本的新建操作使用唯一 `operation_id` 和 `expected_version=0`，更新时填写对应任务或配置版本。收到冲突回执先核对当前事件，避免重复提交。支持进度通知的客户端可传 `_meta.progressToken`。
+`worker_run`、`worker_continue`、`worker_collect` 和自动消息可由服务维护操作编号和版本。其他要求版本的新建操作使用唯一 `operation_id` 和 `expected_version=0`，更新时填写对应任务或配置版本。收到冲突回执先核对当前事件，避免重复提交。支持进度通知的客户端可传 `_meta.progressToken`。
 
 ## 让主端在原任务继续
 
@@ -48,15 +53,26 @@
 
 ## 用主端 Agent 派发项目任务
 
-缺少工作区名称时调用 `worker_discover(view="list")`。`workspaces` 提供已授权工作区的摘要，`bundles` 也包括固定副本。主端可复用名称，新增目录时可代填本机路径，读取和保存新目录授权由本机工作台完成。
+缺少工作区名称时调用 `worker_discover(view="list")`。`workspaces` 提供已授权工作区的摘要，`bundles` 也包括固定副本。首次直接导入时只传用户指定的项目路径和目标。主端安装了完整插件且具备本机目录权限时，`worker_run` 会立即扫描并保存新工作区，不经过草稿核对。以下示例用 `standard` 允许在副本里修改与测试。把路径和站点编号换成本机的值。
 
-`workspaces[].trust_instructions` 表示该工作区是否自动带入项目说明、记忆、规则和技能。仅工作台可修改此项。主端按原方式引用工作区即可。显式传入 `selected_files` 时只处理清单内的文件，自动导入不会追加清单外的说明。
+```json
+{
+  "folder": "D:/Projects/demo",
+  "provider": "my-provider",
+  "preset": "standard",
+  "task": "检查导出脚本，补测试并说明改动"
+}
+```
+
+`preset` 可选 `review`、`standard`、`autonomous` 或 `all_allow`。`compute` 可覆盖资源、子代理并发和修订版。未选预设时，新建允许自动执行命令的工作区默认启用 `compute.workspace_cli`，可直接执行副本里的 Linux 工具。依赖下载、搜索、GPU 和子代理默认关闭。已有工作区沿用授权上限。新目录可传 `include`、`ignore`、`selected_files` 和 `lock_manifest` 收窄范围或锁定输入。已有目录的筛选规则在工作台修改。命名镜像由 `worker_admin(area="images",params={...})` 管理，完整模式为 `worker_images`。状态为 `running` 时以原 `operation_id` 查询 `status`，完成后复用返回的 `compute`。单帧渲染使用 `worker_control(op="render",params={...})`，完整模式为 `worker_render`。
+
+`workspaces[].trust_instructions` 表示该工作区是否自动带入项目说明、记忆、规则和技能。可信主端直接导入新目录时默认开启。已保存项目可在工作台修改。主端按原方式引用工作区即可。显式传入 `selected_files` 时只处理清单内的文件，自动导入不会追加清单外的说明。
 
 工作区授权变更后，已保存隔离副本的单站点任务可返回 `workspace_notice`。同一次导入、原助手、原站点仍允许自动追问时，主端可以继续给原副本发消息。目录同步单独检查连续授权。重建同名项目不会恢复旧授权。成果核对回退到原副本时会注明未核对本机文件。
 
 旧终端交接由 `src/application/desk-upgrade.ts` 协调。新版在本地加密保存追问，回执显示 `upgrade_pending=true`。旧终端利用已有的进程设置机制，在空闲时验证副本并保存检查点。兼容旧协议时请求携带原超时值，截止时间保持不变。新版等待旧租约释放并检查可用并发，核对原消息、工作区授权和版本，再将同一消息放回队首并按原投递编号唤醒。工作台重启时仅恢复草稿。
 
-首次派单可传下面的 `worker_spawn` 参数。把路径、站点编号和操作编号换成自己的值。
+希望用户先核对目录时，首次派单可传下面的 `worker_spawn` 参数。把路径、站点编号和操作编号换成自己的值。
 
 ```json
 {
@@ -74,7 +90,7 @@
 
 在回执的工作台链接里确认导入。`access` 可用 `read`、`write` 或 `exec`，分别对应只看文件、修改副本、修改并测试。`mode` 可用 `auto`、`commands` 或 `confirm`，分别对应自动开始、运行命令前问我、每次开始前问我。首次省略时通常建议 `exec` 和 `auto`，审查员仅能只读。首次导入可传 `selected_files`，例如 `[{"file":"scripts/mesh.py"}]`。新工作区会记住这些相对路径，指定的 `sha256` 只核对本次输入。工作区摘要中的 `files_only=true` 表示重用时自动沿用清单。只有工作台能扩大授权。
 
-已授权工作区沿用站点与助手。主端可自行派单和继续原对话。每单可调整 `access`，用 `selected_files` 限定交付文件。新工作区默认关闭搜索。已获项目授权时用 `network="public-search"` 查询公开资料，用 `network="disabled"` 仅本次关闭。省略则沿用项目选择。也兼容 `public_search` 布尔值。已明确授权的 `auto` 和 `commands` 项目可用 `worker_message` 的 `delivery="auto"` 续聊，后者保留命令审批。
+已授权工作区沿用站点与助手。主端可自行派单和继续原对话。每单可调整 `access`，用 `selected_files` 限定交付文件。未选择开启检索的预设时，新工作区默认关闭搜索。已获项目授权时用 `network="public-search"` 查询公开资料，用 `network="disabled"` 仅本次关闭搜索。软件源下载由 `compute.packages` 单独设置。省略则沿用项目选择。也兼容 `public_search` 布尔值。已明确授权的 `auto` 和 `commands` 项目可用 `worker_message` 的 `delivery="auto"` 续聊，后者保留命令审批。
 
 ```json
 {

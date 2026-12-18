@@ -1,5 +1,6 @@
 import type {Attempt} from './accounting.js';
 import type {Category} from './categories.js';
+import type {Charge} from '../../shared/execution-phase.js';
 
 export type RetryDecision='eligible'|'exhausted'|'forbidden'|'permanent'|'unsafe'|'aborted'|'rejected';
 export type Sample={
@@ -8,10 +9,12 @@ export type Sample={
  category?:Category,retry_after_ms?:number,forbidden?:boolean,resumed?:true,
  provider?:string,switched?:true,
  retryable?:boolean,retry_decision?:RetryDecision,
- token_source?:'reported'|'estimated'|'unknown',tokens?:number|null,cached_tokens?:number|null
+ token_source?:'reported'|'estimated'|'unknown',tokens?:number|null,cached_tokens?:number|null,
+ charge?:Omit<Charge,'receipts'>
 };
 export type Timing={
- attempts:number,wait_ms:number,tools:number,tool_ms:number,latest?:Sample,recent:Sample[],reported?:true
+ attempts:number,wait_ms:number,tools:number,tool_ms:number,latest?:Sample,recent:Sample[],reported?:true,
+ charges?:Charge[]
 };
 type Target={timing?:Timing};
 
@@ -25,6 +28,13 @@ export function recordTiming(target:Target,item:Sample){
  summary.attempts++;
  summary.wait_ms+=item.wait_ms;
  if(item.token_source==='reported')summary.reported=true;
+ if(item.charge){
+  const {amount,currency}=item.charge;
+  const totals=summary.charges??=[];
+  const entry=totals.find(v=>v.currency===currency);
+  if(entry){entry.amount+=amount;entry.receipts++}
+  else totals.push({amount,currency,receipts:1});
+ }
  summary.recent=[...summary.recent.slice(-11),item];
  if(item.outcome==='complete'&&(item.kind==='responses'||item.kind==='sdk'))summary.latest=item;
 }
@@ -54,8 +64,20 @@ export function reportedUsage(usage:unknown){
   cached:tokens!==null&&valid(cached)&&cached<=tokens&&(!valid(input)||cached<=input)?cached:null};
 }
 
+const currencies=new Set(Intl.supportedValuesOf('currency'));
+function reportedCharge(usage:unknown){
+ const data=fields(usage);
+ const currency=data.cost_usd!==undefined?'USD':data.currency;
+ const amount=data.cost_usd!==undefined?data.cost_usd:data.cost;
+ // A bare cost can be points, local credits or a gateway-specific unit.
+ // Never convert it to dollars or mix two currencies in a subtotal.
+ if(typeof currency==='string'&&currencies.has(currency)&&typeof amount==='number'&&
+    Number.isFinite(amount)&&amount>=0&&amount<=Number.MAX_SAFE_INTEGER)return {amount,currency};
+}
+
 export function attemptUsage(usage:unknown,estimate:number|null){
  const {tokens,cached}=reportedUsage(usage);
+ const charge=reportedCharge(usage);
  const token_source:Sample['token_source']=tokens!==null?'reported':valid(estimate)?'estimated':'unknown';
- return {token_source,tokens:tokens??(valid(estimate)?estimate:null),cached_tokens:cached};
+ return {token_source,tokens:tokens??(valid(estimate)?estimate:null),cached_tokens:cached,...(charge?{charge}:{})};
 }

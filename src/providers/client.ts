@@ -20,4 +20,5 @@ export function recordUsage(m:{used:number,input?:number,output?:number,cached?:
  if(output!==null)m.output=(m.output??0)+output;
  if(cached!==null)m.cached=(m.cached??0)+cached;
  if(tokens!==null)m.used+=tokens;
+ return tokens;
 }

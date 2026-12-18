@@ -56,7 +56,7 @@ def require(result):
     return result
 
 
-def restrict_files(work, scratch, loopback=False):
+def restrict_files(work, scratch, loopback=False, gpu=False, workspace_cli=False, packages=False):
     if os.uname().machine != 'x86_64':
         raise RuntimeError('unsupported image')
     abi = require(libc.syscall(CREATE_RULESET, 0, 0, VERSION))
@@ -78,18 +78,30 @@ def restrict_files(work, scratch, loopback=False):
         for path in ('/usr', '/bin', '/lib', '/lib64', '/sbin', '/etc'):
             if os.path.isdir(path):
                 allow(path, READ | EXEC | LIST)
+        if workspace_cli and os.path.isdir('/opt'):
+            allow('/opt', READ | EXEC | LIST)
         for path in ('/dev/null', '/dev/zero', '/dev/random', '/dev/urandom'):
             allow(path, READ | WRITE)
+        if gpu:
+            # /dev is private and populated by bwrap. Only the launcher's
+            # explicitly selected WSL device can be added to the rule set.
+            if not Path('/dev/dxg').is_char_device():
+                raise RuntimeError('GPU device unavailable')
+            allow('/dev/dxg', READ | WRITE)
         allow(work, WORK)
         allow(scratch, WORK)
         if loopback:
-            # The CLI transport owns 1024-1039 in this private network.
+            # The CLI owns 1024-1038. Port 1039 is the read-only package channel.
             # Test servers can bind an ephemeral port (0) or use any other
             # unprivileged port. No rule grants access to the transport.
             rule = PortRule(BIND_TCP, 0)
             ref = c.byref(rule)
             require(libc.syscall(ADD_RULE, fd, NET_PORT, ref, 0))
-            rule.allowed_access |= CONNECT_TCP
+            if packages:
+                rule.allowed_access = CONNECT_TCP
+                rule.port = 1039
+                require(libc.syscall(ADD_RULE, fd, NET_PORT, ref, 0))
+            rule.allowed_access = BIND_TCP | CONNECT_TCP
             for port in range(1040, 65536):
                 rule.port = port
                 require(libc.syscall(ADD_RULE, fd, NET_PORT, ref, 0))
@@ -155,16 +167,73 @@ def restrict_processes(lib, abi, loopback=False):
         lib.seccomp_release(context)
 
 
+def workspace_environment(work, workspace_cli, packages):
+    """Set command-only defaults after Landlock and seccomp are active.
+
+    The trusted CLI home and the bridge use the image PATH. Tools installed by
+    the job cannot be selected by the supervisor or the render service.
+    """
+    if workspace_cli or packages:
+        root = Path(work)
+        home = root / '.relay-home'
+        home.mkdir(mode=0o700, exist_ok=True)
+        if home.is_symlink() or not home.is_dir():
+            raise ValueError('invalid private command home')
+        os.environ['HOME'] = str(home)
+        os.environ['SHELL'] = '/bin/bash'
+        os.environ['XDG_CACHE_HOME'] = str(home / '.cache')
+        os.environ['npm_config_prefix'] = str(home / '.local')
+        paths = [root / 'node_modules/.bin', home / '.local/bin',
+                 home / 'python/bin', home / '.cargo/bin', home / 'go/bin']
+        if workspace_cli:
+            # Native runtimes can size themselves or honor user-supplied
+            # thread counts. systemd still enforces the selected CPU quota.
+            os.environ.pop('OPENBLAS_NUM_THREADS', None)
+            os.environ.pop('OMP_NUM_THREADS', None)
+            paths.extend([root / 'bin', root / 'tools/bin'])
+        # Interrupted setup can leave a partial .venv. Its stale launchers
+        # must not shadow working tools or disable the fallback pip target.
+        # A valid venv normally links its interpreter to the read-only image.
+        venv = root / '.venv'
+        python = venv / 'bin/python'
+        if (not venv.is_symlink() and not (venv / 'bin').is_symlink()
+                and (venv / 'pyvenv.cfg').is_file() and python.is_file() and os.access(python, os.X_OK)):
+            paths.insert(0, venv / 'bin')
+            os.environ['VIRTUAL_ENV'] = str(venv)
+        elif packages:
+            # Avoid writes to the read-only distro Python (including PEP 668).
+            os.environ['PIP_TARGET'] = str(home / 'python')
+            os.environ['PYTHONPATH'] = str(home / 'python')
+        os.environ['PATH'] = ':'.join(str(p) for p in paths) + ':' + os.environ['PATH'] + ':/usr/local/sbin:/usr/sbin:/sbin'
+    if packages:
+        registry = 'http://127.0.0.1:1039'
+        os.environ.update(RELAY_REGISTRY_URL=registry, PIP_INDEX_URL=registry+'/pypi.org/simple/',
+                          PIP_TRUSTED_HOST='127.0.0.1', PIP_DISABLE_PIP_VERSION_CHECK='1',
+                          npm_config_registry=registry+'/registry.npmjs.org/', npm_config_audit='false',
+                          npm_config_fund='false', npm_config_update_notifier='false',
+                          GOPROXY=registry+'/proxy.golang.org',
+                          CARGO_REGISTRIES_CRATES_IO_INDEX='sparse+'+registry+'/index.crates.io/')
+
+
 def isolate(work):
     global stage
     stage = 'seccomp_unavailable'
     lib = c.CDLL('libseccomp.so.2')
     stage = 'landlock_unavailable'
     loopback = os.environ.pop('RELAY_PRIVATE_LOOPBACK', '') == '1'
-    abi = restrict_files(work, os.environ['TMPDIR'], loopback)
+    gpu = os.environ.pop('RELAY_GPU_ACTIVE', '') == '1'
+    workspace_cli = os.environ.pop('RELAY_WORKSPACE_CLI', '') == '1'
+    packages = os.environ.pop('RELAY_PACKAGES', '') == '1'
+    if packages and not loopback:
+        raise RuntimeError('missing private network')
+    abi = restrict_files(work, os.environ['TMPDIR'], loopback, gpu, workspace_cli, packages)
+    if gpu:
+        os.environ['LD_LIBRARY_PATH'] = '/usr/lib/wsl/lib'
+        os.environ['PATH'] += ':/usr/lib/wsl/lib'
     stage = 'seccomp_unavailable'
     restrict_processes(lib, abi, loopback)
     stage = 'command_setup_failed'
+    workspace_environment(work, workspace_cli, packages)
 
 
 def native_child(root, parent, command):
@@ -237,7 +306,10 @@ def native(event_id, channel, root, loopback, mode, command, permit_id=None):
                        PATH='/usr/local/bin:/usr/bin:/bin', LC_ALL='C', TERM='xterm-256color',
                        COLORTERM='truecolor', OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='2',
                        PYTHONDONTWRITEBYTECODE='1', PYTHONUTF8='1', GIT_CONFIG_NOSYSTEM='1',
-                       RELAY_PRIVATE_LOOPBACK=loopback)
+                       SYCL_CONFIG_FILE_NAME='/dev/null', RELAY_PRIVATE_LOOPBACK=loopback)
+            for flag in ('RELAY_GPU_ACTIVE', 'RELAY_WORKSPACE_CLI', 'RELAY_PACKAGES'):
+                if os.environ.get(flag) == '1':
+                    env[flag] = '1'
             child = subprocess.Popen(['/usr/bin/python3', '-I', '-B', __file__, '--native-child',
                                       root, str(os.getpid()), command], env=env, process_group=0)
             try:

@@ -15,7 +15,8 @@ export const selection=z.strictObject({
 export type Selection=z.infer<typeof selection>;
 export type LiveTools={
  version:number,choice:Selection,available:Selection,declared:BoxName[],ready:boolean,
- installed:boolean,structured:boolean,connected:boolean,nativeExec?:boolean,dynamicSteps?:boolean,cancellable?:string[]
+ installed:boolean,structured:boolean,connected:boolean,nativeExec?:boolean,dynamicSteps?:boolean,cancellable?:string[],
+ agents?:{depth:number,max_depth:number}
 };
 export const none=():Selection=>({list_files:false,read_file:false,write_file:false,run:'off',web_search:false});
 export function initialTools(j:Job):Selection{

@@ -1,0 +1,99 @@
+"""Exercise the 2.3.1 upgrade without touching the user's installation or tasks."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import unittest
+import zipfile
+import test_windows as common
+
+OLD = '2.3.1'
+OLD_PACKAGE = common.ROOT/'dist'/f'Relay-Workers-{OLD}.zip'
+OLD_DIGEST = 'd799f055ceaf26b8a66f75933bd4e2115e16c7e09ce6748bddcfbc0e7ef4b43b'
+CLI = common.ROOT/'development/tools/cli-rehearsal/usr/local/bin/codex'
+
+
+@unittest.skipUnless(common.PWSH and common.NODE and os.name=='posix' and OLD_PACKAGE.exists(),
+                     '需要 Linux PowerShell 7、Node.js 24 和已核对的旧版 ZIP')
+class VersionSwitch(unittest.TestCase):
+    def setUp(self):
+        fix = common.WindowsDeployment()
+        self.addCleanup(fix.doCleanups)
+        fix.setUp()
+        self.fix = fix
+        self.assertEqual(hashlib.sha256(OLD_PACKAGE.read_bytes()).hexdigest(), OLD_DIGEST)
+        with zipfile.ZipFile(OLD_PACKAGE) as old:
+            old.extractall(fix.root)
+        self.old = fix.root/OLD_PACKAGE.stem
+        self.old_cache = fix.dest.parent/OLD
+        shutil.rmtree(fix.plugin)
+        shutil.copytree(Path(os.getenv('RELAY_TEST_PLUGIN',common.ROOT/'dist/relay-workers')),fix.plugin)
+        for title,action in [('一键升级','Upgrade'),('一键回退','Rollback')]:
+            self.assertIn(f'"%~dp0manage.ps1" -Action {action}',(fix.package/(title+'.cmd')).read_text())
+
+    def install(self):
+        f=self.fix
+        f.invoke('-Action','Install',script=str(self.old/'manage.ps1'))
+        (f.store/'jobs/fixture').write_text('unchanged')
+        (f.store/'profiles.json').write_text('{"fixture":true}')
+        self.assert_version(OLD)
+
+    def assert_version(self,version):
+        f=self.fix
+        src=self.old/'plugins/relay-workers' if version==OLD else f.plugin
+        self.assertEqual([p.name for p in f.dest.parent.iterdir()],[version])
+        for root in [f.source, f.dest.parent/version]:
+            self.assertEqual((root/'SHA256SUMS').read_bytes(),(src/'SHA256SUMS').read_bytes())
+        self.assertEqual((f.store/'jobs/fixture').read_text(),'unchanged')
+        self.assertEqual((f.store/'profiles.json').read_text(),'{"fixture":true}')
+
+    @unittest.skipUnless(CLI.is_file(), '需要本地官方 CLI 演练副本')
+    def test_real_cli_install_upgrade_and_rollback(self):
+        f=self.fix
+        (f.bin/'codex.exe').unlink()
+        (f.bin/'codex.exe').symlink_to(CLI)
+        self.install()
+        f.invoke('-Action','Upgrade')
+        self.assert_version(common.VERSION)
+        f.invoke('-Action','Check')
+        backups=list(f.store.glob('version-backup-2.3.1-*'))
+        self.assertEqual(len(backups),1)
+        for tag in ('cache','source'):
+            self.assertEqual((backups[0]/tag/'SHA256SUMS').read_bytes(),
+                             (self.old/'plugins/relay-workers/SHA256SUMS').read_bytes())
+        f.invoke('-Action','Rollback')
+        self.assert_version(OLD)
+        f.invoke('-Action','Check',script=str(self.old/'manage.ps1'))
+        self.assertEqual(len(list(f.store.glob('version-backup-2.4.0-*'))),1)
+
+    def test_failed_activation_restores_market_and_cli_cache(self):
+        f=self.fix
+        self.install()
+        failure=f.invoke('-Action','Upgrade',FAIL_ADD_AFTER_COPY=common.VERSION,fail=True)
+        self.assertIn('已恢复并校验',failure)
+        self.assert_version(OLD)
+        self.assertFalse(list(f.store.glob('version-backup-*/complete.json')))
+        self.assertFalse(any(call[1]=='remove' for call in f.calls()))
+
+    def test_rejects_conflicting_mcp_active_desk_and_damaged_backup(self):
+        f=self.fix
+        self.install()
+        f.invoke('-Action','Upgrade',MCP_OVERRIDE=json.dumps({'cwd':str(f.source)}),fail=True)
+        desk=f.store/'desk.json'
+        desk.write_text(json.dumps(dict(pid=os.getpid(),entry=str(self.old_cache/'server.mjs'))))
+        self.assertIn('工作台仍在运行', f.invoke('-Action','Upgrade',fail=True))
+        desk.unlink()
+        self.assert_version(OLD)
+        self.assertFalse(list(f.store.glob('version-backup-*')))
+        f.invoke('-Action','Upgrade')
+        self.assert_version(common.VERSION)
+        backup=next(f.store.glob('version-backup-2.3.1-*'))
+        (backup/'cache/client.mjs').write_text('damaged')
+        f.invoke('-Action','Rollback',fail=True)
+        self.assert_version(common.VERSION)
+        self.assertEqual(len(list(f.store.glob('version-backup-*'))),1)
+
+
+if __name__=='__main__':
+    unittest.main()

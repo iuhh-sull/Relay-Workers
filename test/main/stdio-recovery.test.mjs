@@ -36,7 +36,7 @@ test('正式主端 stdio 对单行错误、超限、参数脱敏和版本冲突�
  }
  await send('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'standalone-test',version:'1.0'}})
  child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\nnot-json\n'+'x'.repeat(8388615)+'\n')
- assert.equal((await send('tools/list',{})).tools.length,38)
+ assert.equal((await send('tools/list',{})).tools.length,40)
  assert.ok(wire.some(x=>x.error?.message==='message_too_large'))
  const invalid=await call('worker_wait',{seconds:86,misspelled:'sensitive-value'},true)
  assert.deepEqual(new Set(invalid.issues.map(x=>x.path)),new Set(['seconds','job_id','$']))

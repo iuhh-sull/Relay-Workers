@@ -1,6 +1,9 @@
 import type {CopyProgress} from './permissions/copy-progress.js';
 import {messageSyncGate,messageSyncResult} from './runtime/workspace-sync.js';
 import {takePersistent} from './application/persistent.js';
+import {renderBusy,cancelRenders} from './application/render.js';
+import {computeUsage} from './orchestration/compute.js';
+import {resources} from './runtime/task-resources.js';
 import {migrationActive,storageAction} from './application/storage.js';
 import {refreshLocation} from './config/paths.js';
 import {requirePrerequisites} from './orchestration/dependencies.js';
@@ -26,6 +29,7 @@ import {root,state,fail,reason} from './policy.js';
 import {read,persist,UUID,messages,cancelled,recoverOrphans,flushOutbox,previewChanges} from './state.js';
 import {safeEnv} from './gateway.js';
 import {liveDetail,previewDelta} from './application/live-detail.js';
+import {executionPhase} from './runtime/execution-phase.js';
 import {listJobs,describe,deskAction,changedJobs} from './application/workbench.js';
 import {historyVersion} from './storage/history.js';
 import {store} from './storage/database.js';
@@ -40,7 +44,7 @@ import {serverFile,rehearsal} from './core/variant.js';
 const address=path.join(state,'desk.json');
 const sessions=new Map<string,DeskSession>();
 const delay=(ms:number)=>new Promise(r=>setTimeout(r,ms));
-const protocol=41;
+const protocol=42;
 const archive=(pid:number)=>path.join(state,'desk-'+pid+'.json');
 function discover(file=address){
  try{
@@ -171,13 +175,15 @@ export async function serveDesk(){
    if(upload)q=upload.input;
    else{
     const chunks:Buffer[]=[];let length=0;
-    for await(const b of req){if((length+=b.length)>(endpoint==='new'?12*1024*1024:262144))fail('输入过长');chunks.push(b)}
+    for await(const b of req){if((length+=b.length)>(endpoint==='new'||endpoint==='action'?16*1024*1024:262144))fail('输入过长');chunks.push(b)}
     q=JSON.parse(Buffer.concat(chunks).toString());
+    if(endpoint==='action'&&length>262144&&q.action!=='local_workspace')fail('输入过长');
    }
    last=Date.now();
    if(migrationActive())fail('正在迁移，请等待完成');
    if(endpoint==='storage'){
     if(q.op==='apply'){
+     if(renderBusy()||computeUsage().items.length)fail('请等待渲染和沙箱任务结束后再迁移');
      if(diskBusy())fail('文件正在处理，请稍后再切换保存位置');
      closeIdleWorkers();
     }
@@ -199,7 +205,7 @@ export async function serveDesk(){
    if(endpoint==='action'&&hasDeskIO()&&diskAction(q))return reply(await deskIO({op:'action',q}));
    if(endpoint==='action')return reply(await deskAction(q));
    if(endpoint==='shutdown'){
-    if(diskBusy())fail('文件正在处理，请稍后再关闭工作台');
+    if(renderBusy()||diskBusy())fail('渲染或文件处理尚未结束，请稍后再关闭工作台');
     if(sessions.size)fail('仍有工作台托管的终端，请先正常结束并回收成果');
     res.once('finish',()=>{server.close();server.closeAllConnections()});return reply({ok:true})
    }
@@ -228,12 +234,12 @@ export async function serveDesk(){
    if(endpoint==='detail'){
     const job=read(id),can_native_attach=process.platform==='win32'&&!rehearsal&&job.status==='interrupted'&&
      recoveryInfo(job).can_owner_resume;
-    const terminal={staging:stagingFor(id)??null,native_terminal:process.platform==='win32'&&!rehearsal,
+    const terminal={resources:resources(job)??null,staging:stagingFor(id)??null,native_terminal:process.platform==='win32'&&!rehearsal,
      can_native_attach,native_attached:!!s&&closeView.attached(s),
      can_after_reply:!!s?.keys&&!rehearsal&&!s.controlled(),can_steer_live:s?.canSteer?.()===true};
     const fast=q.view==='live';
     const preview=fast&&s&&previewDelta(id,true,q,lastDetails.get(s));
-    if(preview)return reply({...preview,fields:{...preview.fields,...terminal}});
+    if(preview)return reply({...preview,fields:{...preview.fields,...terminal,execution_phase:rehearsal?undefined:executionPhase(job)}});
     const can_upgrade=!s&&!!job.pid&&job.pid!==process.pid&&current()?.instance===instance&&!!earlierDesk(job);
     const delta=fast&&liveDetail(job,!!s,q.live_key,q.event);
     const data=delta||describe(id,!!s,job,q.view==='inputs');
@@ -242,7 +248,7 @@ export async function serveDesk(){
     const after_reply_id=s?.afterReplyId(Array.isArray(entries)?entries:undefined)??null;
     return reply(delta?{...delta,fields:{...delta.fields,...terminal,can_upgrade,after_reply_id}}:{...data,...terminal,can_upgrade,after_reply_id});
    }
-   if(['artifact','changes-patch','recovery-file','changes-zip','recovery-zip'].includes(endpoint)){
+   if(['renderFile','artifact','changes-patch','recovery-file','changes-zip','recovery-zip'].includes(endpoint)){
     const file=hasDeskIO()?await deskIO<ReturnType<typeof download>>({op:'download',route:endpoint,q}):download(endpoint,q);
     const {name,data}=file;
     if('hash' in file){
@@ -334,7 +340,7 @@ export async function serveDesk(){
   }catch(e){reply({error:reason(e)},400)}
  });
  const closeView=terminalSocket(server,base,cookie,()=>origin,sessions,()=>!migrationActive(),()=>{last=Date.now()});
- server.on('close',()=>{closeIdleWorkers();if(discover()?.instance===instance)fs.unlinkSync(address)});
+ server.on('close',()=>{cancelRenders();closeIdleWorkers();if(discover()?.instance===instance)fs.unlinkSync(address)});
  server.listen(0,'127.0.0.1',()=>{
   const a=server.address();if(!a||typeof a==='string')fail('本机工作台启动失败');
   origin='http://127.0.0.1:'+a.port;
@@ -418,5 +424,5 @@ export async function serveDesk(){
  },750);
  automatic.unref();
  server.once('close',()=>clearInterval(automatic));
- const idle=setInterval(()=>{if(!sessions.size&&!diskBusy()&&Date.now()-last>3600000)server.close()},60000);idle.unref();
+ const idle=setInterval(()=>{if(!sessions.size&&!renderBusy()&&!diskBusy()&&Date.now()-last>3600000)server.close()},60000);idle.unref();
 }

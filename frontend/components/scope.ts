@@ -12,7 +12,7 @@ export {chosenCopies} from './copy-queue.js'
 const levels=['text','read','write','exec']
 const modes=[
  ['text','仅文字','不提供文件副本和命令权限。'],
- ['exec','副本内执行 · 测试或建模','可读写本次全部副本，在断网环境执行命令。命令有独立临时目录，不能连接本地终端服务。原项目不挂载。'],
+ ['exec','副本内执行 · 测试或建模','在副本中读写文件和执行命令。原项目不挂载。可在资源设置中单独开启软件源下载。'],
  ['read','只读副本 · 审阅','只列出和读取选定副本。不能写文件或执行命令。'],
  ['write','读写副本 · 写代码','可以从空目录开始写代码或修改所选副本。不能执行命令。']
 ]
@@ -38,7 +38,7 @@ export function scopeFields(demo=false,sample=false){
       </div></section>`}
 
     ${demo?'':`<label class="ack"><input type="checkbox" name="public_search" value="yes"> 允许公开搜索</label>
-    <small>由所选站点检索公开网页。不连接本机浏览器、登录账号或私有网盘，工具环境保持断网。站点自身的检索范围由其控制。</small>` }
+    <small>由所选站点检索公开网页。公开检索和命令下载依赖分开设置。</small>` }
     ${copyPicker(demo)}
    </section>`
 }
@@ -98,7 +98,7 @@ export function bindDraftDialog(d:Detail,dialog:Dialog,form:HTMLFormElement,chec
  fields.oninput=fields.onchange=()=>{changes++}
  copyQueue(form,()=>{})
 }
-export function wireScope(form:HTMLFormElement,demo=false){
+export function wireScope(form:HTMLFormElement,demo=false,compute?:{execution:(allow:boolean)=>void;allEnabled:()=>boolean}){
  const get=(name:string)=>form.elements.namedItem(name) as HTMLSelectElement
  const picker=form.querySelector<HTMLInputElement>('#inputCopies')!
  const folder=form.querySelector<HTMLInputElement>('#inputFolder')!
@@ -117,9 +117,12 @@ export function wireScope(form:HTMLFormElement,demo=false){
  const full=form.querySelector<HTMLButtonElement>('#taskFull')
  const search=form.querySelector<HTMLInputElement>('[name=public_search]')
  const preset=()=>{
-  if(full&&search)showCopyPreset(full,access.value==='exec'&&!confirm?.checked&&search.checked,
+  compute?.execution(access.value==='exec'&&!confirm?.checked)
+  if(full&&search)showCopyPreset(full,access.value==='exec'&&!confirm?.checked&&search.checked&&!!compute?.allEnabled(),
     !search.disabled&&[...access.options].some(o=>o.value==='exec'&&!o.disabled))
  }
+ form.querySelector('#run-profile')?.addEventListener('change',preset)
+ for(const id of ['team','studio','defaults'])form.querySelector('#run-'+id)?.addEventListener('click',preset)
  if(full)full.onclick=()=>{selectFullCopy(form)}
  if(search)search.onchange=preset
  const scheduled=form.querySelector<HTMLInputElement>('[name=scheduled]')

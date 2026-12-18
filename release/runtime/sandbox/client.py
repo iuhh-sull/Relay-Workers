@@ -1,4 +1,4 @@
-"""One foreground official client and one private HTTP exchange queue per PTY."""
+"""One foreground official client. Route each concurrent HTTP exchange by its private ID."""
 import base64
 import errno
 import fcntl
@@ -20,6 +20,126 @@ import termios
 import threading
 import time
 import uuid
+
+
+def agent_limits(q):
+    settings = q.get('agents')
+    if settings is None:
+        return None
+    limits = {'max_threads': 8, 'max_depth': 4, 'concurrency': 8}
+    if (type(settings) is not dict or set(settings) != set(limits) | {'enabled'} or
+            type(settings['enabled']) is not bool or any(
+                type(settings[k]) is not int or not 1 <= settings[k] <= upper
+                for k, upper in limits.items())):
+        raise ValueError('invalid agent budget')
+    return settings if settings['enabled'] else None
+
+
+class Exchanges(http.server.ThreadingHTTPServer):
+    # The PTY remains single-owner. Each HTTP worker only sees its own reply
+    # queue; it cannot take frames, keystrokes, or journal events from a peer.
+    daemon_threads = True
+    request_queue_size = 16
+
+    def __init__(self, address, handler, capacity):
+        self.admission = threading.BoundedSemaphore(capacity)
+        self.lock = threading.Lock()
+        self.live = {}
+        self.peers = {}
+        self.cancelled = set()
+        self.requests = queue.Queue(maxsize=capacity)
+        super().__init__(address, handler)
+
+    def process_request(self, request, address):
+        if not self.admission.acquire(False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, address)
+        except BaseException:
+            self.admission.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self.admission.release()
+
+    def submit(self, request, replies, connection):
+        peer = select.poll()
+        peer.register(connection, select.POLLERR | select.POLLHUP | select.POLLRDHUP)
+        with self.lock:
+            if self.stopping.is_set():
+                raise queue.Full()
+            rid = uuid.uuid4().hex
+            request['exchange_id'] = rid
+            self.requests.put_nowait(request)
+            self.live[rid] = replies
+            self.peers[rid] = peer
+            return rid
+
+    def retire(self, rid, complete):
+        with self.lock:
+            self.peers.pop(rid, None)
+            if self.live.pop(rid, None) is not None and not complete:
+                self.cancelled.add(rid)
+
+    def peer_closed(self, rid):
+        with self.lock:
+            return rid not in self.live or rid in self.peers and self.peers[rid].poll(0)
+
+    def deliver(self, frames):
+        with self.lock:
+            seen = set()
+            for frame in frames:
+                rid = frame.get('exchange_id')
+                if (rid not in self.live and rid not in self.cancelled) or rid in seen:
+                    raise ValueError('unknown exchange or duplicate frame')
+                seen.add(rid)
+            for frame in frames:
+                replies = self.live.get(frame['exchange_id'])
+                if replies is not None:
+                    replies.put_nowait(frame)
+                    # EOF after the CLI receives a complete response is normal.
+                    # The writer still reports an actual failed final write.
+                    if frame.get('end', True):
+                        self.peers.pop(frame['exchange_id'], None)
+
+    def next_request(self):
+        with self.lock:
+            while not self.requests.empty():
+                request = self.requests.get_nowait()
+                if request['exchange_id'] in self.live:
+                    return request
+        return None
+
+    def status(self):
+        with self.lock:
+            # An interrupted thread may already have posted its follow-up
+            # before the old HTTP worker wakes. Report EOF in this same poll,
+            # so the host retires the old exchange before routing the new one.
+            for rid, peer in tuple(self.peers.items()):
+                if peer.poll(0):
+                    del self.peers[rid]
+                    self.cancelled.add(rid)
+                    replies = self.live.pop(rid)
+                    try:
+                        replies.put_nowait(None)
+                    except queue.Full:
+                        pass
+            cancelled = list(self.cancelled)
+            self.cancelled.clear()
+            return dict(exchange_capacity={rid: q.maxsize-q.qsize() for rid, q in self.live.items()},
+                        cancelled_exchanges=cancelled)
+
+    def wake_all(self):
+        with self.lock:
+            for replies in self.live.values():
+                try:
+                    replies.put_nowait(None)
+                except queue.Full:
+                    pass
 
 
 class Local(http.server.BaseHTTPRequestHandler):
@@ -48,15 +168,24 @@ class Local(http.server.BaseHTTPRequestHandler):
                   'x-codex-turn-state', 'x-responsesapi-include-timing-metrics']
         req = dict(relay=True, headers={k: self.headers[k] for k in fields if k in self.headers},
                    body=base64.b64encode(body).decode())
-        self.server.awaiting = replies
+        parallel = isinstance(self.server, Exchanges)
+        rid = None
         first = True
+        complete = False
         try:
-            self.server.requests.put_nowait((req, replies))
+            if parallel:
+                rid = self.server.submit(req, replies, self.connection)
+            else:
+                self.server.awaiting = replies
+                self.server.requests.put_nowait((req, replies))
+            heartbeat = time.monotonic() + 10
             while not self.server.stopping.is_set():
                 try:
-                    reply = replies.get(timeout=10)
+                    reply = replies.get(timeout=.15 if parallel else 10)
                 except queue.Empty:
-                    if first:
+                    if parallel and self.server.peer_closed(rid):
+                        return
+                    if first or time.monotonic() < heartbeat:
                         continue
                     reply = dict(code=200, data='OiBrZWVwLWFsaXZlCgo=', end=False)
                 if reply is None or self.server.stopping.is_set():
@@ -69,12 +198,20 @@ class Local(http.server.BaseHTTPRequestHandler):
                     first = False
                 self.wfile.write(base64.b64decode(reply['data'], validate=True))
                 self.wfile.flush()
+                heartbeat = time.monotonic() + 10
                 if reply.get('end', True):
+                    complete = True
                     return
+        except queue.Full:
+            self.send_error(503, 'Relay queue full')
         except OSError:
-            self.server.disconnected.set()
+            if not parallel:
+                self.server.disconnected.set()
         finally:
-            self.server.awaiting = None
+            if parallel:
+                self.server.retire(rid, complete)
+            else:
+                self.server.awaiting = None
 
 
 def structured_commands(q):
@@ -124,18 +261,26 @@ def arguments(q, port, event_id, command_socket=None, tool_socket=None):
     dynamic = q.get('dynamic_steps', False)
     if type(dynamic) is not bool or dynamic and not native:
         raise ValueError('dynamic steps require gated native execution')
+    agents = agent_limits(q)
     settings={
         'model_provider':'relay','model_providers.relay.name':'Relay',
         'model_providers.relay.base_url':'http://127.0.0.1:%s/v1'%port,
         'model_providers.relay.wire_api':'responses','model_providers.relay.requires_openai_auth':False,
         'model_providers.relay.request_max_retries':0,'model_providers.relay.stream_max_retries':0,
         'model_providers.relay.supports_websockets':False,'web_search':'live' if q.get('search') else 'disabled',
-        'features.apps':False,'features.plugins':False,'features.hooks':False,'features.multi_agent':False,
+        'features.apps':False,'features.plugins':False,'features.hooks':False,'features.multi_agent':bool(agents),
+        'features.multi_agent_v2':False,
         'features.shell_tool':native,'features.unified_exec':native,'features.skip_host_skill_discovery':True,
         'features.goals':False,'features.image_generation':False,'features.view_image':False,'features.memories':False,
         'history.persistence':'none','analytics.enabled':False,'feedback.enabled':False,'project_doc_max_bytes':0,
         'check_for_update_on_startup':False,
     }
+    if agents:
+        # In CLI 0.177.4 the V1 count excludes the parent. V2 does not
+        # implement max_depth; keep the explicitly selected depth effective.
+        settings.update({'agents.enabled':True,
+                         'agents.max_concurrent_threads_per_session':agents['max_threads'],
+                         'agents.max_depth':agents['max_depth']})
     if native:
         # unified_exec owns PTYs, session ids, timeout and stdin. The image
         # already runs in bwrap --disable-userns. Never try to nest bwrap.
@@ -166,8 +311,13 @@ def arguments(q, port, event_id, command_socket=None, tool_socket=None):
             settings['mcp_servers.box.args'].append(tool_socket)
         if dynamic:
             settings['mcp_servers.box.args'].append('--dynamic-steps')
+        if agents and tool_socket:
+            settings['mcp_servers.box.args'].append('--agent-permits')
         if os.environ.get('RELAY_PRIVATE_LOOPBACK') == '1':
             settings['mcp_servers.box.args'].append('--private-loopback')
+        for flag in ('RELAY_GPU_ACTIVE', 'RELAY_WORKSPACE_CLI', 'RELAY_PACKAGES'):
+            if native and os.environ.get(flag) == '1':
+                settings['mcp_servers.box.env.' + flag] = '1'
         settings['mcp_servers.box.tool_timeout_sec']=86400
         settings['mcp_servers.box.required']=True
         # Only methods granted by the explicit, per-task confirmation.
@@ -439,12 +589,14 @@ class PermitGate(RequestChannels):
         super().close()
 
 
-def local_server():
+def local_server(capacity=0):
     # Two CLI instances may coexist while preparing a replacement. Use a
     # reserved range excluded from command-side TCP access by Landlock.
     private = os.environ.get('RELAY_PRIVATE_LOOPBACK') == '1'
-    for port in range(1024, 1040) if private else (0,):
+    for port in range(1024, 1039) if private else (0,):
         try:
+            if capacity:
+                return Exchanges(('127.0.0.1', port), Local, capacity)
             return http.server.HTTPServer(('127.0.0.1', port), Local, bind_and_activate=True)
         except OSError as exc:
             if exc.errno != errno.EADDRINUSE:
@@ -468,8 +620,10 @@ class Terminal:
         structured = structured_commands(q)
         event_id = uuid.uuid4().hex
         self.report = pathlib.Path('/tmp/relay-events-' + event_id + '.jsonl')
-        self.server = local_server()
-        self.server.requests = queue.Queue(maxsize=1)
+        agents = agent_limits(q)
+        self.server = local_server(agents['max_threads'] + 2) if agents else local_server()
+        if not agents:
+            self.server.requests = queue.Queue(maxsize=1)
         self.server.awaiting = None
         self.server.stopping = threading.Event()
         self.server.disconnected = threading.Event()
@@ -496,7 +650,10 @@ class Terminal:
                          event_id, self.permits.path, '/work',
                          '1' if os.environ.get('RELAY_PRIVATE_LOOPBACK') == '1' else '0']
                 with shell.open('x') as out:
-                    out.write('#!/bin/sh\nexec ' + shlex.join(fixed) + ' "$@"\n')
+                    out.write('#!/bin/sh\n')
+                    for flag in ('RELAY_GPU_ACTIVE', 'RELAY_WORKSPACE_CLI', 'RELAY_PACKAGES'):
+                        out.write('export ' + flag + '=' + ('1' if os.environ.get(flag) == '1' else '0') + '\n')
+                    out.write('exec ' + shlex.join(fixed) + ' "$@"\n')
                 shell.chmod(0o700)
             pid, fd = foreground_pty(args, env)
         except BaseException:
@@ -533,6 +690,8 @@ class Terminal:
             self.permits.close()
         # A switched-out process may have posted the next request before
         # ownership changed. Wake its HTTP handler without sending a reply.
+        if isinstance(self.server, Exchanges):
+            self.server.wake_all()
         waiting = self.server.awaiting
         if waiting is not None:
             try:
@@ -634,7 +793,11 @@ class Terminal:
                 raise ValueError('no command channel')
             allow = gate.validate(decisions[0])
         request = None
-        for frame in q.get('frames', []):
+        parallel = isinstance(self.server, Exchanges)
+        frames = q.get('frames', [])
+        if parallel:
+            self.server.deliver(frames)
+        for frame in (() if parallel else frames):
             if self.reply is None:
                 raise ValueError('unexpected frame')
             self.reply.put_nowait(frame)
@@ -662,8 +825,11 @@ class Terminal:
         waiting = self.reply is None and not self.server.requests.empty()
         results, more = self.events()
         if waiting and not more and not pid:
-            request, self.reply = self.server.requests.get_nowait()
-            self.ready = True
+            if parallel:
+                request = self.server.next_request()
+            else:
+                request, self.reply = self.server.requests.get_nowait()
+            self.ready = self.ready or request is not None
         if pid:
             self.close(exited=True)
         elif gate:
@@ -715,4 +881,5 @@ class Terminal:
                     terminal=base64.b64encode(out).decode(),
                     finished=bool(pid), code=os.waitstatus_to_exitcode(rc) if pid else None,
                     keyCapacity=65536-len(self.pending), disconnected=self.server.disconnected.is_set(),
-                    frameCapacity=32-self.reply.qsize() if self.reply else 32)
+                    frameCapacity=32-self.reply.qsize() if self.reply else 32,
+                    **(self.server.status() if parallel else {}))

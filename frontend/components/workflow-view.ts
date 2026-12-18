@@ -4,9 +4,11 @@ import type {Detail} from './protocol.js'
 type Launch={persistent?:boolean|{stages:string[],max_advances:number},model?:string,effort?:string,token_budget?:number}
 
 export function persistentOptions(){
+  let selected:boolean|undefined
   let enabled=false,model='',effort='',stages='',limit='20',budget='',opened=false
   const field=<T extends HTMLElement>(root:HTMLElement,id:string)=>root.querySelector<T>('#'+id)!
-  function mount(root:HTMLElement){
+  function mount(root:HTMLElement,defaultEnabled=false){
+    enabled=selected??defaultEnabled
     const toggle=field<HTMLInputElement>(root,'persistentTask')
     if(!toggle)return
     const advanced=field<HTMLDetailsElement>(root,'persistentOptions')
@@ -15,7 +17,7 @@ export function persistentOptions(){
       advanced.open=enabled&&opened
     }
     toggle.checked=enabled
-    toggle.onchange=()=>{enabled=toggle.checked;show()}
+    toggle.onchange=()=>{selected=enabled=toggle.checked;show()}
     advanced.ontoggle=()=>{if(enabled)opened=advanced.open}
     function bind(id:string,value:string,set:(v:string)=>void){
       const el=field<HTMLInputElement>(root,id)
@@ -30,7 +32,7 @@ export function persistentOptions(){
     show()
   }
   function values():Launch{
-    if(!enabled)return {}
+    if(!enabled)return selected===false?{persistent:false}:{}
     const steps=stages.split(/\r?\n/).map(v=>v.trim()).filter(Boolean)
     const count=Number(limit||20),tokens=Number(budget||0)
     if(steps.length>50||steps.some(x=>x.length>6000)||!Number.isInteger(count)||count<1||count>500||count<steps.length)
@@ -39,7 +41,7 @@ export function persistentOptions(){
     return {persistent:{stages:steps,max_advances:count},model:model.trim()||undefined,
       effort:effort.trim()||undefined,token_budget:tokens||undefined}
   }
-  return {mount,values,clear:()=>{stages='';enabled=false;opened=false;model='';effort='';budget='';limit='20'}}
+  return {mount,values,clear:()=>{stages='';enabled=false;selected=undefined;opened=false;model='';effort='';budget='';limit='20'}}
 }
 export const persistentMarkup=()=>`
   <div class="persistentOptions">

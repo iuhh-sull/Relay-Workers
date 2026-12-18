@@ -1,14 +1,17 @@
+import {mountImportTree} from './import-tree.js'
+import {computeFields,mountCompute,tr} from './compute-fields.js'
 import {persistentOptions} from './workflow-view.js'
 import {capacityFields,mountCapacity} from './workspace-capacity.js'
 import {fileProgress} from './file-progress.js'
 import {copyPresetMarkup,showCopyPreset} from './copy-permissions.js'
 import {sameCapacity} from '../../shared/project-capacity.js'
+import {newWorkspaceCompute} from '../../shared/compute.js'
 import {action,post,acknowledge,validId,type Data,type Detail,type Page,type WorkspaceAccess,type WorkspaceMode,type WorkspaceSummary} from './protocol.js'
 import {btn,e} from './view.js'
 import {locale,localize,t} from './i18n.js'
 import {accessLabels,amount,modeLabels,option,previewMarkup,skippedNotice,startLabel,summary,type ProjectPreview,type ProjectSkip} from './workspace-view.js'
 
-type Workspace=WorkspaceSummary&{folder:string,destination:string,identity:string,notes:string[],ignore:string,file_scope?:string[]}
+type Workspace=WorkspaceSummary&{folder:string,destination:string,identity:string,notes:string[],include?:string,ignore:string,file_scope?:string[]}
 type List={items:Workspace[],bundles:string[],can_pick:boolean,sites:{provider:string,host:string,destination:string}[]}
 type Assistant={assistant_id:string,ceiling?:{policy?:{max_access:string,providers?:string[],public_search?:boolean}}}
 type Receipt={bundle:string,version:number,count:number,bytes:number,skipped:ProjectSkip,warning_count?:number,job_id?:string,revision?:number,event?:number}
@@ -76,7 +79,6 @@ export function workspaceFlow(host:Host){
   function mount(root:HTMLElement,caret?:[number,number]){
     const task=root.querySelector<HTMLTextAreaElement>('#workTask')
     if(!task)return
-    plan.mount(root)
     const project=root.querySelector<HTMLSelectElement>('#workProject')
     const start=root.querySelector<HTMLButtonElement>('[data-do=workspace][data-arg=start]')!
     const settings=root.querySelector<HTMLButtonElement>('[data-do=workspace][data-arg=current]')!
@@ -87,6 +89,7 @@ export function workspaceFlow(host:Host){
     if(project)project.value=selection??''
     function update(){
       const current=choose()
+      plan.mount(root,current?.persistent_default)
       settings.hidden=!current
       start.textContent=t(current?startLabel(current.mode):'导入工作区')
       subtitle.textContent=current?summary(current):t('只使用隔离副本，原文件保持不变。')
@@ -209,7 +212,9 @@ export function workspaceFlow(host:Host){
     const search=existing?.public_search===true
     const suggested=!existing&&(proposal?.public_search||draft?.network==='public-search')
     if(draft&&!list.sites.some(s=>s.provider===where))throw Error(t('当前站点不可用，请核对站点与限额。'))
-    let preview:ProjectPreview|undefined
+    let preview:ProjectPreview|undefined,tree:ReturnType<typeof mountImportTree>
+    const include=()=>field<HTMLTextAreaElement>('workInclude').value
+    const manifest=()=>input('workLock').checked
     const notes=new Set(existing?.notes??[])
     let busy=false
     const selected=()=>available.find(w=>w.bundle===select('workUse')?.value)
@@ -243,7 +248,12 @@ export function workspaceFlow(host:Host){
           <label>助手<select id="workAssistant" ${draft?'disabled':''}>${assistants.map(a=>option(a.assistant_id,a.assistant_id==='default'?t('默认助手'):a.assistant_id,a.assistant_id===who)).join('')}</select></label>
           <label>站点<select id="workSite" ${draft?'disabled':''}>${list.sites.map(s=>option(s.provider,s.provider+' · '+s.host,s.provider===where)).join('')}</select></label>
         </div>
-        ${copyPresetMarkup('workFull')}
+        <div class="workspacePresets">
+          <button type="button" id="workReview">${tr('只读审查','Review')}</button>
+          <button type="button" id="workStandard">${tr('标准开发','Standard')}</button>
+          <button type="button" id="workAuto">${tr('高自主开发','Autonomous')}</button>
+          ${copyPresetMarkup('workFull')}
+        </div>
         <div class="workFormRow">
           <label>助手可以做什么${picker('workLevel',accessLabels,Object.hasOwn(accessLabels,level)?level:'read')}</label>
           <label>什么时候问我${picker('workMode',modeLabels,mode)}</label>
@@ -251,6 +261,7 @@ export function workspaceFlow(host:Host){
         <label class="ack"><input type="checkbox" id="workSearch" aria-describedby="workSearchHint" ${search?'checked':''}>允许公开搜索</label>
         <small id="workSearchHint" role="status"></small>
         <p id="workHint"></p>
+        <label class="ack" id="workPersistentRow"><input type="checkbox" id="workPersistent" ${existing?.persistent_default?'checked':''}>${tr('默认持久开发，完成或需要决定时停止','Continue by default until done or a decision is needed')}</label>
         <section class="workTrust">
           <div class="wrap">
             <label><input id="workTrust" type="checkbox" aria-describedby="workTrustHint" ${existing?.trust_instructions?'checked':''}>
@@ -259,6 +270,7 @@ export function workspaceFlow(host:Host){
           </div>
           <small id="workTrustHint">自动带入 AGENTS.md、MEMORY.md、规则和技能，今后新增的也会带入。仅限所选文件范围，遵守忽略规则。</small>
         </section>
+        ${computeFields()}
         ${capacityFields}
         <label id="workManualSkills"><input id="workSkills" type="checkbox" ${!existing||existing.include_skills===true?'checked':''}>
           <span>带入项目技能 <code>.agents/skills</code></span></label>
@@ -270,7 +282,11 @@ export function workspaceFlow(host:Host){
               <label>每行填写一个相对路径<textarea id="workScope" rows="3" placeholder="scripts/mesh.py" data-user-content>${e(scope?.join('\n')??'')}</textarea></label>
               <small>工作区只会导入这些文件。取消勾选后将导入整个目录中符合规则的文件。</small>
             </div>`:''}
-          <label>额外忽略的文件<textarea id="workIgnore" maxlength="131072" rows="2" placeholder="每行一条，例如 cache/**">${e(existing?.ignore??'')}</textarea></label>
+          <label>${tr('只带入匹配项（可选）','Include only matching files (optional)')}<textarea id="workInclude" maxlength="131072" rows="2" placeholder="src/**&#10;*.md" data-user-content>${e(existing?.include??proposal?.include??'')}</textarea></label>
+          <label>额外忽略的文件<textarea id="workIgnore" maxlength="131072" rows="2" placeholder="每行一条，例如 cache/**">${e(existing?.ignore??proposal?.ignore??'')}</textarea></label>
+          <small>${tr('每行一个 glob 模式。排除规则优先。留空时包含全部可导入文件。','One glob per line. Exclusions take priority. Leave blank to include all eligible files.')}</small>
+          <label class="ack"><input id="workLock" type="checkbox" ${existing?.lock_manifest||proposal?.lock_manifest?'checked':''}>${tr('锁定 SHA-256 清单','Lock SHA-256 manifest')}</label>
+          <small>${tr('只使用本次选中的文件和版本。文件内容变化后需重新导入。','Pin the selected files and versions. Reimport after their contents change.')}</small>
         </details>
         <div class="wrap"><button type="button" id="workPreview">预览文件和项目说明</button>
           <small>自动跳过受限与超限文件</small></div>
@@ -292,7 +308,9 @@ export function workspaceFlow(host:Host){
         input('workName').focus()
         throw Error(t('可使用英文、数字、短横线和下划线。'))
       }
-      const request={capacity:capacity(),folder:input('workFolder').value.trim(),bundle:name||preview?.bundle,
+      const persistent_default=!input('workPersistent').disabled&&input('workPersistent').checked
+      const request={capacity:capacity(),compute:compute.value(),include:include(),lock_manifest:manifest(),persistent_default,
+        preview_sha256:await tree?.digest(),folder:input('workFolder').value.trim(),bundle:name||preview?.bundle,
         ...instructions(),public_search:input('workSearch').checked,file_scope:fileScope(),
         assistant_id:select('workAssistant').value,provider:target.provider,destination:target.destination,
         access:select('workLevel').value,mode:select('workMode').value as WorkspaceMode,ignore:ignore(),
@@ -323,6 +341,8 @@ export function workspaceFlow(host:Host){
       await finish(result,request.mode,draft,task)
     })
     const root=field('workEditor'),folder=input('workFolder'),name=input('workName')
+    const initial=existing?existing.compute:draft?proposal?.compute??draft.compute:newWorkspaceCompute()
+    const compute=mountCompute(root,initial,host.page()?.compute_defaults)
     const submit=field<HTMLButtonElement>('submit')
     const levelField=select('workLevel'),modeField=select('workMode')
     const full=field<HTMLButtonElement>('workFull'),searchField=input('workSearch')
@@ -337,6 +357,7 @@ export function workspaceFlow(host:Host){
       if(w)field('workReused').innerHTML=localize(`<p data-user-content>${e(summary(w))}</p><code>${e(w.folder)}</code><p>${e(modeHint[w.mode])}</p>`)
       const policy=assistants.find(a=>a.assistant_id===select('workAssistant').value)?.ceiling?.policy
       const ceiling=draft?.role==='reviewer'?'read':policy?.max_access??'exec'
+      for(const id of ['workStandard','workAuto'])field<HTMLButtonElement>(id).disabled=ceiling!=='exec'
       for(const o of levelField.options)o.disabled=levels.indexOf(o.value)>levels.indexOf(ceiling)
       if(levelField.selectedOptions[0]?.disabled)levelField.value=ceiling
       searchField.disabled=policy?.public_search===false
@@ -344,13 +365,20 @@ export function workspaceFlow(host:Host){
       field('workSearchHint').textContent=t(searchField.disabled?'当前助手未开放公开搜索，请在独立助手中调整权限上限。':
         searchField.checked?'仅限已脱敏或非敏感副本。搜索词会发给所选站点，已发出的检索词无法撤回。':
         suggested?'Agent 建议公开搜索。勾选后才会授权这个工作区。':'关闭时仍可在隔离副本中工作。')
-      showCopyPreset(full,levelField.value==='exec'&&modeField.value==='auto'&&searchField.checked,
-        ceiling==='exec'&&!searchField.disabled)
+
       for(const o of select('workSite').options)o.disabled=!!policy?.providers?.length&&!policy.providers.includes(o.value)
       if(!draft&&!existing&&select('workSite').selectedOptions[0]?.disabled)
         select('workSite').value=[...select('workSite').options].find(o=>!o.disabled)?.value??''
       modeField.querySelector<HTMLOptionElement>('option[value=commands]')!.disabled=levelField.value!=='exec'
       if(modeField.value==='commands'&&levelField.value!=='exec')modeField.value='confirm'
+      const auto=levelField.value==='exec'&&modeField.value==='auto'
+      field('workPersistentRow').hidden=input('workPersistent').disabled=!auto
+      compute.execution(levelField.value==='exec'&&modeField.value!=='commands')
+      const selectedFull=auto&&searchField.checked&&compute.allEnabled()
+      showCopyPreset(full,selectedFull,ceiling==='exec'&&!searchField.disabled)
+      const activePreset=!selectedFull&&auto&&compute.workspaceCli()&&compute.teamEnabled()?'workAuto':auto&&!searchField.checked?'workStandard':
+        levelField.value==='read'&&!searchField.checked?'workReview':''
+      for(const id of ['workReview','workStandard','workAuto'])field(id).setAttribute('aria-pressed',String(id===activePreset))
       const maxed=levelField.value===''||select('workSite').selectedOptions[0]?.disabled||!site()
       const selectedMode=w?.mode??modeField.value as WorkspaceMode
       const limited=proposedFiles||(w?w.files_only:input('workLimitFiles')?.checked)
@@ -367,28 +395,38 @@ export function workspaceFlow(host:Host){
     // A recipient change must not silently carry over either opt-in.
     select('workAssistant').onchange=select('workSite').onchange=()=>{
       searchField.checked=false
-      if(trust.checked){trust.checked=false;area.replaceChildren()}
+      if(trust.checked){trust.checked=false;invalidate()}
     }
     // Use the normal validated save path, including any preview identity,
     // draft revision, file restrictions and the chosen launch mode.
     trustImport.onclick=()=>{
       if(busy||host.working()||selected()||submit.disabled||!form.reportValidity())return
       trust.checked=true
-      area.replaceChildren()
+      invalidate()
       update()
       submit.click()
     }
-    trust.onchange=()=>area.replaceChildren()
-    full.onclick=()=>{
-      if(full.disabled)return
-      levelField.value='exec'
+    trust.onchange=()=>invalidate()
+    const choosePreset=(id:'review'|'standard'|'autonomous'|'all_allow')=>{
+      levelField.value=id==='review'?'read':'exec'
       modeField.value='auto'
-      searchField.checked=true
+      searchField.checked=!searchField.disabled&&['all_allow','autonomous'].includes(id)
+      input('workPersistent').checked=id==='all_allow'
+      if(id==='all_allow'&&!existing&&select('workCapacity').value==='standard'){
+        select('workCapacity').value='large'
+        select('workCapacity').dispatchEvent(new Event('change',{bubbles:true}))
+      }
+      compute.preset(id)
+      invalidate()
       update()
     }
+    field('workReview').onclick=()=>choosePreset('review')
+    field('workStandard').onclick=()=>choosePreset('standard')
+    field('workAuto').onclick=()=>choosePreset('autonomous')
+    full.onclick=()=>{if(!full.disabled)choosePreset('all_allow')}
     const invalidate=(clear=false)=>{
       if(clear){notes.clear();trust.checked=false;update()}
-      preview=undefined
+      preview=undefined;tree=undefined
       area.replaceChildren()
     }
     const capacity=mountCapacity(root,existing?.capacity??proposal?.capacity,invalidate)
@@ -420,16 +458,37 @@ export function workspaceFlow(host:Host){
     const listContents=async()=>{
       const value=folder.value.trim()
       if(!value){folder.focus();throw Error(t('请选择或粘贴项目目录。'))}
-      const data={capacity:capacity(),folder:value,bundle:name.value.trim()||undefined,...instructions(),ignore:ignore(),file_scope:fileScope()}
+      const data={capacity:capacity(),mode:modeField.value,workspace_cli:compute.workspaceCli(),include:include(),folder:value,bundle:name.value.trim()||undefined,...instructions(),ignore:ignore(),file_scope:fileScope()}
       const result=await rpc<ProjectPreview>('preview',data)
-      if(!root.isConnected||value!==folder.value.trim()||data.bundle!==(name.value.trim()||undefined)||data.ignore!==ignore()||
+      if(!root.isConnected||value!==folder.value.trim()||data.bundle!==(name.value.trim()||undefined)||data.ignore!==ignore()||data.include!==include()||data.mode!==modeField.value||data.workspace_cli!==compute.workspaceCli()||
          data.trust_instructions!==trust.checked||data.include_skills!==input('workSkills').checked||!sameCapacity(data.capacity,capacity())||
          JSON.stringify(data.file_scope)!==JSON.stringify(fileScope()))return
       preview=result
       area.innerHTML=localize(previewMarkup(result,notes,trust.checked))
+      tree=mountImportTree(area,result,files=>{
+        if(proposedFiles)return
+        input('workLimitFiles').checked=true
+        field('workScopeEditor').hidden=false
+        field<HTMLTextAreaElement>('workScope').value=files.join('\n')
+        update()
+      })
+      if(proposedFiles){
+        for(const control of area.querySelectorAll<HTMLInputElement>('#treeAll,#treeNone,#treeRows input'))control.disabled=true
+        area.querySelector('#treeRows')?.addEventListener('click',ev=>{if(ev.target instanceof HTMLInputElement)ev.preventDefault()})
+      }
       for(const toggle of area.querySelectorAll<HTMLInputElement>('[data-note]')){
         const file=result.notes[Number(toggle.dataset.note)].file
-        toggle.onchange=()=>{if(toggle.checked)notes.add(file);else notes.delete(file)}
+        toggle.onchange=()=>{
+          if(toggle.checked)notes.add(file);else notes.delete(file)
+          const scope=input('workLimitFiles')
+          if(scope?.checked){
+            const files=new Set(field<HTMLTextAreaElement>('workScope').value.split('\n').filter(Boolean))
+            if(toggle.checked)files.add(file);else files.delete(file)
+            field<HTMLTextAreaElement>('workScope').value=[...files].join('\n')
+          }
+          tree=undefined
+          void inspect(listContents)
+        }
       }
       const expand=field<HTMLButtonElement>('workExpand')
       if(expand){
@@ -459,7 +518,10 @@ export function workspaceFlow(host:Host){
     }
     input('workSkills').onchange=()=>invalidate()
     folder.oninput=()=>invalidate(true)
-    name.oninput=field('workIgnore').oninput=()=>invalidate()
+    for(const key of ['run-cli','run-team','run-studio','run-defaults']){
+      field(key).addEventListener(key==='run-cli'?'change':'click',()=>{invalidate();update()})
+    }
+    levelField.onchange=modeField.onchange=name.oninput=field('workIgnore').oninput=field('workInclude').oninput=()=>invalidate()
     if(request)request.oninput=()=>{text=request.value;update()}
     root.onchange=()=>update()
     update()

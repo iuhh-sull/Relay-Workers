@@ -1,3 +1,4 @@
+import {allowFiles} from './copy-filter.js';
 import {copyProgress} from './copy-progress.js';
 import {store} from '../storage/database.js';
 import fs from 'node:fs';
@@ -10,7 +11,7 @@ import {fail,WorkerError} from '../core/errors.js';
 import {textFile,type Files} from './bundle.js';
 import {checkText,safeName} from './material.js';
 import {addRestricted,recordInput,emptyCopyReport,textWarning,type CopyFinding} from './copy-report.js';
-import {BinaryFinding,checkBinary,isBinaryAsset,scanChunks} from './binary-scan.js';
+import {BinaryFinding,checkBinary,isBinaryAsset,scanChunks,nativeInput} from './binary-scan.js';
 
 import {MiB,standardCapacity,validCapacity,type ProjectCapacity} from '../../shared/project-capacity.js';
 import {blockBytes,type Content,type StreamFile} from './file-content.js';
@@ -23,7 +24,8 @@ const changed='项目文件已变化，请重新导入';
 const unavailable='请选择本机普通项目文件夹，避开盘符根目录、链接及 Relay 安装和数据目录';
 type Selection={file:string,sha256?:string};
 export type ProjectSourceOptions={
- selected?:readonly Selection[],notes?:readonly string[],ignore?:string,expectedIdentity?:string,capacity?:ProjectCapacity,
+ rulesOnly?:boolean,workspace_cli?:boolean,
+ include?:string,rules_sha256?:string,selected?:readonly Selection[],notes?:readonly string[],ignore?:string,expectedIdentity?:string,capacity?:ProjectCapacity,
  excludePrivate?:boolean,additionalTo?:ReadonlyMap<string,Content>,include_skills?:boolean,trust_instructions?:boolean,preview?:boolean
 };
 type Preview={file:string,text:string,truncated:boolean};
@@ -87,7 +89,7 @@ export function readBytes(filename:string,st:fs.BigIntStats){
 // Inspect a bounded window on both sides of every block boundary. The
 // descriptor is validated again when encrypted staging consumes the file.
 type Scan={sha256:string,text:boolean,warning?:CopyFinding,identity:string};
-function streamEntry(file:string,filename:string,st:fs.BigIntStats,scoped:boolean,onBytes:(n:number)=>void){
+function streamEntry(file:string,filename:string,st:fs.BigIntStats,scoped:boolean,workspace:boolean,onBytes:(n:number)=>void){
  const chunks=()=>readChunks(filename,st);
  const validate=()=>{
   const now=ordinary(filename);
@@ -98,7 +100,7 @@ function streamEntry(file:string,filename:string,st:fs.BigIntStats,scoped:boolea
  // metadata. On Windows creation time can stand in for ctime, so verify
  // the digest as well before reusing a prior binary scan.
  const s=scoped&&st.ino!==0n&&st.size>=8*MiB?store():undefined;
- const key=s?'asset:scan:1:'+s.vault.digest(filename):'';
+ const key=s?'asset:scan:3:'+Number(workspace)+':'+s.vault.digest(filename):'';
  const identity=digest([st.dev,st.ino,st.birthtimeNs,st.ctimeNs,st.mtimeNs,st.size,file].join('\0'));
  const row=s?.db.prepare('SELECT value FROM meta WHERE key=?').get(key);
  const prior=row?s!.vault.open<Scan>(key,row.value):undefined;
@@ -112,8 +114,13 @@ function streamEntry(file:string,filename:string,st:fs.BigIntStats,scoped:boolea
  if(!scan){
   const hash=createHash('sha256');
   let processed=0;
-  const {text,warning}=scanChunks(file,chunks(),part=>{hash.update(part);onBytes(processed+=part.length)});
-  scan={sha256:hash.digest('hex'),text,warning,identity};
+  let native=false;
+  const {text,warning}=scanChunks(file,chunks(),part=>{
+   if(!processed)native=nativeInput(part);
+   hash.update(part);onBytes(processed+=part.length);
+  },{workspace});
+  if(!text&&native&&!warning)scan={sha256:hash.digest('hex'),text,warning:{file,reason:'native'},identity};
+  else scan={sha256:hash.digest('hex'),text,warning,identity};
   if(s)s.db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').run(key,s.vault.seal(key,scan));
  }
  validate();
@@ -146,6 +153,8 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
  if(enabled.size>maxCount||[...enabled].some(file=>!note.test(safeName(file))))fail('请核对项目说明清单');
  if(ignore.length>131072||ignore.includes('\0'))fail('请核对本次忽略规则');
  const policy=new CopyIgnore(ignore),loaded=new Set<string>();
+ const workspace=options.workspace_cli===true;
+ const includes=allowFiles(options.include),ruleHashes:string[]=[];
  const files:Files=new Map<string,Content>(),notes:Preview[]=[],names=new Set<string>();
  const skipped={ignored:0,oversize:0,limit:0,unsafe:0};
  function restrict(file:string,reason:CopyFinding['reason']){
@@ -184,12 +193,18 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
     if(!fs.lstatSync(file,{throwIfNoEntry:false}))continue;
     const st=ordinary(file);
     if(st.size>MiB)fail('忽略文件过大');
-    policy.add(sub,name,readRule(readBytes(file,st)));
+    const bytes=readBytes(file,st);
+    ruleHashes.push(JSON.stringify([sub,name,digest(bytes)]));
+    policy.add(sub,name,readRule(bytes));
    }catch{fail('请检查项目忽略文件，须为 1 MiB 以内的普通 UTF-8 文件')}
   }
   loaded.add(sub);
  }
  function add(file:string,sha256?:string){
+  if(!includes(file)){
+   if(selected)fail('文件超出工作区白名单');
+   skipped.ignored++;return;
+  }
   const key=file.normalize('NFC').toLowerCase();
   // An explicit refresh only opens newly named files. Do not scan or hash
   // the original binary assets again, even if the host has edited them.
@@ -205,6 +220,9 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
    const {name}=item,file=sub+name;
    const rule=ruleFile(name);
    if(rule&&rule!==name&&!fs.existsSync(path.join(dir,rule)))fail('项目中的忽略文件名请使用小写');
+   // Collection can recheck the directory rules without opening project
+   // content, including large files or previously excluded material.
+   if(options.rulesOnly&&!item.isDirectory())continue;
    if(file.includes('\\')){restrict(file,'path');continue}
    if(name==='.agents'&&!includeSkills){skipped.ignored++;continue}
    if(policy.excludes(file,item.isDirectory())){skipped.ignored++;continue}
@@ -235,6 +253,11 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
   walk('');
   candidates.sort((a,b)=>a.rank-b.rank||(a.file<b.file?-1:a.file>b.file?1:0));
  }
+ // A repository change must not un-ignore host files for an automatic
+ // sync. An explicit file grant already restricts reads to exact names.
+ const rules_sha256=digest(JSON.stringify(ruleHashes.sort()));
+ if(!selected&&options.rules_sha256&&options.rules_sha256!==rules_sha256)
+  fail('目录忽略规则已变化，请重新预览并保存工作区');
  for(const {file,sha256} of candidates){
   copyProgress('scan',files.size,bytes,candidates.length);
   const isNote=note.test(file)&&!skill.test(file),previewOnly=isNote&&!trusted&&!enabled.has(file);
@@ -249,7 +272,7 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
     previewBytes+=size;
    }else if(files.size+occupied.size>=maxCount||priorBytes+bytes+size>maxBytes){skip(file,'limit');continue}
    if(!isNote&&(size>32*MiB||resident+size>64*MiB||options.expectedIdentity&&size>=8*MiB&&isBinaryAsset(file))){
-    const {item,warning}=streamEntry(file,filename,st,!!options.expectedIdentity,n=>copyProgress('scan',files.size,bytes+n,candidates.length));
+    const {item,warning}=streamEntry(file,filename,st,!!options.expectedIdentity,workspace,n=>copyProgress('scan',files.size,bytes+n,candidates.length));
     if(sha256!==undefined&&item.sha256!==sha256)fail(changed);
     if(excluded(file,warning))continue;
     recordInput(files,file,warning);
@@ -264,9 +287,10 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
    const buf=readBytes(filename,st);
    if(sha256!==undefined&&digest(buf)!==sha256)fail(changed);
    const text=textFile(buf);
-   if(text===undefined&&(isNote||!isBinaryAsset(file)))throw new BinaryFinding('unsupported');
+   if(text===undefined&&(isNote||!workspace&&!isBinaryAsset(file)))throw new BinaryFinding('unsupported');
    if(!previewOnly){
-    const finding=text===undefined?checkBinary(buf,file):textWarning(text,file);
+    const finding:CopyFinding|undefined=text===undefined?checkBinary(buf,file,workspace)??
+      (nativeInput(buf)?{file,reason:'native'}:undefined):textWarning(text,file);
     if(excluded(file,finding))continue;
     recordInput(files,file,finding);
    }
@@ -283,8 +307,9 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
     error instanceof WorkerError&&error.message.includes('链接')?'link':'unreadable');
   }
  }
- if(!selected&&[...enabled].some(file=>!files.has(file)&&!existing?.has(file)))fail('项目说明已变化或被忽略，请重新选择');
+ if(!options.rulesOnly&&!selected&&[...enabled].some(file=>!files.has(file)&&!existing?.has(file)))fail('项目说明已变化或被忽略，请重新选择');
  if(identity(folder)!==id)fail(changed);
  copyProgress('scan',files.size,bytes,files.size,bytes);
- return {files,skipped,...(files.copy_report??emptyCopyReport()),notes,note_count,bytes,ignore:suggestions,identity:id};
+ return {files,rules_sha256,skipped,...(files.copy_report??emptyCopyReport()),notes,note_count,bytes,ignore:suggestions,identity:id,
+  ...(options.rulesOnly?{directoryRules:policy}:{})};
 }

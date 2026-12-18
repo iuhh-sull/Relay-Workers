@@ -1,6 +1,6 @@
 ﻿[CmdletBinding()]
 param(
- [ValidateSet('Install','Update','RestoreRuntime','Remove','Check','SetupSandbox','ListKeys','SetKey','RestoreKey','RemoveKey','Resume','Configure')]
+ [ValidateSet('Install','Upgrade','Rollback','Update','RestoreRuntime','Remove','Check','SetupSandbox','ListKeys','SetKey','RestoreKey','RemoveKey','Resume','Configure')]
  [string]$Action='Check',
  [string]$Name,
  [ValidateSet('base','extended','data','media','graphics','dev','docs')][string[]]$Groups=@('extended')
@@ -11,7 +11,7 @@ $homePath=if($env:CODEX_HOME){$env:CODEX_HOME}else{Join-Path ([Environment]::Get
 $cfg=Join-Path $homePath 'config.toml'
 $catalog=Join-Path $store 'relay-local-v2'
 $plugin=Join-Path $PSScriptRoot 'plugins\relay-workers'
-$cache=Join-Path $homePath 'plugins\cache\relay-local-v2\relay-workers\2.3.1'
+$cache=Join-Path $homePath 'plugins\cache\relay-local-v2\relay-workers\2.4.0'
 $slot='relay-workers@relay-local-v2'
 function Find-RelayCodex {
  foreach($candidate in @('codex.exe','codex.cmd')){
@@ -49,7 +49,7 @@ function Test-RelayPath([string]$Actual,[string]$Expected) {
  if($IsWindows){return [String]::Equals($left,$right,[StringComparison]::OrdinalIgnoreCase)}
  return [String]::Equals($left,$right,[StringComparison]::Ordinal)
 }
-function Read-RelayStatus {
+function Read-RelayStatus([string[]]$Versions=@('2.4.0')) {
  $json=(& $codex plugin list --marketplace relay-local-v2 --json 2>$null | Out-String)
  if($LASTEXITCODE -ne 0){throw '未能读取 Codex 插件状态。请确认 CLI 支持 plugin list --marketplace relay-local-v2 --json。'}
  $list=$json | ConvertFrom-Json
@@ -57,7 +57,7 @@ function Read-RelayStatus {
  $matchesFound=@($list.installed | Where-Object {$_.pluginId -eq $slot})
  if(!$matchesFound.Count){return}
  $row=$matchesFound[0]
- if($matchesFound.Count -ne 1 -or $row.version -ne '2.3.1' -or
+ if($matchesFound.Count -ne 1 -or $row.version -cnotin $Versions -or
     $row.source.source -ne 'local' -or $row.marketplaceSource.sourceType -ne 'local' -or
     !(Test-RelayPath $row.marketplaceSource.source $catalog) -or
     !(Test-RelayPath $row.source.path (Join-Path $catalog 'plugins\relay-workers'))){
@@ -70,13 +70,13 @@ function Get-RelayMcp {
  if($LASTEXITCODE -ne 0){return}
  $json | ConvertFrom-Json
 }
-function Test-RelayMcp {
+function Test-RelayMcp([string]$ExpectedCache=$cache) {
  $entry=Get-RelayMcp
  $launch=$entry.transport
  return $entry.name -ceq 'relay-workers-v2' -and $entry.enabled -is [bool] -and $entry.enabled -and
     $launch.type -ceq 'stdio' -and $launch.command -ceq 'node' -and
     $launch.args -is [array] -and $launch.args.Count -eq 1 -and $launch.args[0] -ceq 'server.mjs' -and
-    (Test-RelayPath $launch.cwd $cache)
+    (Test-RelayPath $launch.cwd $ExpectedCache)
 }
 function Get-RelayRegistration([string]$File,[string]$Name){
  # Compare the registration itself. Display text and the MCP timeout can
@@ -264,6 +264,10 @@ $codex=Find-RelayCodex
 $null=New-Item -ItemType Directory -Path $store -Force
 Push-Location -LiteralPath $store
 try{
+ if($Action -in @('Upgrade','Rollback')){
+   & (Join-Path $PSScriptRoot 'Switch-RelayVersion.ps1')
+   return
+ }
  $cur=Read-RelayStatus
  if($Action -eq 'Remove'){
    Test-RelayOwned

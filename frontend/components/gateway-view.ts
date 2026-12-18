@@ -1,4 +1,6 @@
 import {isRecord,ended,type RetryNotice,type Detail,type Data} from './protocol.js'
+import {costLabel} from './execution-phase.js'
+import {locale} from './i18n.js'
 
 // Only project known counters, status codes and categories. The server may
 // be older than this page. Never print an unknown field or error envelope.
@@ -239,8 +241,10 @@ export function gatewayView({btn,e,pairs,tab,label,blank}:Ui) {
     '<section><h3>站方上报 · 本任务</h3>'+pairs([
       ['输入 Token',n(old?u.input:t.input)],['输出 Token',n(old?u.output:t.output)],
       ['缓存 Token',n(old?u.cached:t.cached)],['任务 Token 预算',t.budget===null?'未设限':n(t.budget)],
-      ['余额','—'],['分组余额','—'],['估算费用 / 依据','—']
-    ])+'<small>— 表示未知。缓存包含在输入中。未上报的消耗可能使剩余预算偏高。没有可信的余额或计价依据。</small></section>'+
+      ['余额','—'],['分组余额','—'],[locale()==='en'?'Reported charges':'费用 · 已上报小计',
+        costLabel(fields(extra?.billing).reported_charges??d.execution_phase?.charges)]
+    ])+'<small>'+(locale()==='en'?'A dash means unknown. Input includes cached tokens. Only charges with a reported amount and currency are included. Check the provider invoice for the final cost.':
+      '— 表示未知。缓存包含在输入中。只累计站点明确上报金额和币种的费用，实际费用以站点账单为准。')+'</small></section>'+
     '<section><h3>本任务 · 本地统计</h3>'+statistics+
     '<h3>本地计时</h3>'+pairs([['排队时间',duration(l.queue_wait_ms)],['收到响应头',duration(l.first_response_ms)],
       ['首个流式事件',duration(l.first_event_ms)],['完整响应',duration(l.full_response_ms)],

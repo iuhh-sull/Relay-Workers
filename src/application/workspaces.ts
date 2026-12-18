@@ -1,3 +1,5 @@
+import {commandProfile} from '../../shared/compute.js';
+import {manifestOf,previewHash,verifyPins} from '../permissions/copy-filter.js';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
@@ -22,7 +24,7 @@ import {pickFolder} from './storage.js';
 const source={
  folder:workspaceSchema.shape.folder,bundle:projectId.optional(),
  file_scope:workspaceSchema.shape.file_scope.nullable(),
- notes:projectOptions.notes,ignore:projectOptions.ignore,capacity:projectOptions.capacity,
+ include:projectOptions.include,notes:projectOptions.notes,ignore:projectOptions.ignore,capacity:projectOptions.capacity,
  include_skills:projectOptions.include_skills,trust_instructions:projectOptions.trust_instructions
 };
 const change={expected_version:z.int().nonnegative(),operation_id:z.uuid()};
@@ -33,12 +35,12 @@ const start={persistent:jobInput.shape.persistent,model:jobInput.shape.model,eff
 }).optional()};
 const request=z.discriminatedUnion('op',[
  z.strictObject({op:z.literal('list')}),z.strictObject({op:z.literal('pick')}),
- z.strictObject({op:z.literal('preview'),...source}),
+ z.strictObject({op:z.literal('preview'),...source,workspace_cli:z.boolean().optional(),mode:projectOptions.mode.optional()}),
  z.strictObject({op:z.literal('resolve'),folder:source.folder,bundle:source.bundle}),
  z.strictObject({op:z.literal('revoke'),bundle:projectId,...change}),
  z.strictObject({op:z.literal('use'),bundle:projectId,...change,...start}),
  z.strictObject({op:z.literal('save'),...source,...projectOptions,...change,...start,
-  destination:workspaceSchema.shape.destination,identity:workspaceSchema.shape.identity.optional()})
+  preview_sha256:z.string().regex(/^[0-9a-f]{64}$/).optional(),destination:workspaceSchema.shape.destination,identity:workspaceSchema.shape.identity.optional()})
 ]);
 const alias=(q:{bundle?:string,folder:string})=>safeName(q.bundle??projectAlias(path.resolve(q.folder)));
 function sites(){
@@ -67,8 +69,9 @@ export function localWorkspace(input:unknown,run?:{domain:string,operation_id:st
   const bundle=alias(q),prior=lookupWorkspace(bundle),version=prior?.version??0;
   const scope=q.file_scope===undefined&&prior&&!('revoked' in prior)?prior.file_scope:q.file_scope;
   const {files,bytes,skipped,restricted,warnings,warning_count,identity,notes,note_count,ignore}=readProjectSource(q.folder,
-   {...q,selected:scope?.map(file=>({file})),preview:true});
-  return {bundle,version,identity,count:files.size,bytes,skipped,restricted,warnings,warning_count,notes,note_count,suggestions:ignore,files:[...files.keys()]};
+   {...q,excludePrivate:q.mode!==undefined&&q.mode!=='confirm',selected:scope?.map(file=>({file})),preview:true});
+  const manifest=manifestOf(files);
+  return {bundle,version,identity,manifest,preview_sha256:previewHash(manifest),count:files.size,bytes,skipped,restricted,warnings,warning_count,notes,note_count,suggestions:ignore,files:[...files.keys()]};
  }
  const {operation_id,expected_version}=q;
  const previous=operationResult(store(),domain,operation_id,q);
@@ -98,19 +101,30 @@ export function localWorkspace(input:unknown,run?:{domain:string,operation_id:st
  // hashes pin the first import, while subsequent jobs read the saved names.
  const proposed=run?.selected??(draft&&pendingProposal(draft)?.selected_files);
  const scope=source.file_scope===undefined?retained?.file_scope:source.file_scope??undefined;
- const file_scope=q.op==='save'&&proposed?proposed.map(item=>item.file):scope;
+ let file_scope=q.op==='save'&&proposed?proposed.map(item=>item.file):scope;
  const selected_files=proposed??file_scope?.map(file=>({file}));
  const conflict=fileScopeIssue(scope,selected_files);
  if(conflict)fail(conflict);
- const {files,identity,bytes,skipped}=readProjectSource(folder,
-  {excludePrivate:!!run||mode!=='confirm',expectedIdentity:source.identity,notes,ignore,capacity,include_skills,trust_instructions,selected:selected_files});
+ const include=source.include??retained?.include;
+ const lock_manifest=source.lock_manifest??retained?.lock_manifest;
+ const chosen=source.compute??retained?.compute;
+ const compute=chosen&&commandProfile(chosen,access==='exec'&&mode!=='commands');
+ const workspace_cli=access==='exec'&&mode!=='commands'&&!!compute?.workspace_cli;
+ const {files,identity,bytes,skipped,rules_sha256}=readProjectSource(folder,
+  {include,workspace_cli,rules_sha256:q.op==='use'&&'rules_sha256' in source?source.rules_sha256:undefined,excludePrivate:!!run||mode!=='confirm',expectedIdentity:source.identity,notes,ignore,capacity,include_skills,trust_instructions,selected:selected_files});
  if(!files.size)fail('没有可导入的文件，请检查忽略规则或选择其他目录');
+ const manifest=lock_manifest||q.op==='save'&&q.preview_sha256?manifestOf(files):undefined;
+ if(q.op==='save'&&q.preview_sha256&&previewHash(manifest!)!==q.preview_sha256)
+  fail('文件与预览不一致，请重新预览后导入');
+ if(q.op==='use'&&'pins' in source)verifyPins(source.pins,files,!!proposed);
+ if(lock_manifest)file_scope=[...files.keys()];
  const version=expected_version+Number(q.op==='save');
- const w=workspaceSchema.parse({folder:path.resolve(folder),bundle,assistant_id,provider,destination:target,file_scope,
-  identity,access,mode,public_search:source.public_search??(retained?.assistant_id===assistant_id&&retained?.provider===provider&&
+ const w=workspaceSchema.parse({folder:path.resolve(folder),bundle,assistant_id,provider,destination:target,file_scope,include:include||undefined,
+  rules_sha256:file_scope?undefined:rules_sha256,lock_manifest,pins:lock_manifest?manifest:undefined,
+  identity,access,mode,compute,persistent_default:access==='exec'&&mode==='auto'?(source.persistent_default??retained?.persistent_default):false,public_search:source.public_search??(retained?.assistant_id===assistant_id&&retained?.provider===provider&&
    retained?.destination===target&&retained?.public_search===true),notes,ignore,capacity,include_skills,trust_instructions,
   version,updated:Date.now(),count:files.size,bytes});
- const receipt={ok:true,bundle,version,count:files.size,bytes,skipped,warning_count:files.copy_report?.warning_count??0};
+ const receipt={ok:true,bundle,version,manifest_sha256:manifest?previewHash(manifest):undefined,count:files.size,bytes,skipped,warning_count:files.copy_report?.warning_count??0};
  const approval=(s:Store)=>{
   // A site may have been edited while the scan ran on the disk worker.
   syncRegisteredSites();
@@ -125,7 +139,7 @@ export function localWorkspace(input:unknown,run?:{domain:string,operation_id:st
    fail('工作区仅支持单站点任务');
   const tools=projectTools(access,mode,w.public_search===true);
   const keepReview=!(q.op==='save'&&mode==='auto')&&draft.job.command_review;
-  const job=jobInput.parse({...draft.job,...tools,bundle,classification:'approved-copy',provider,selected_files,
+  const job=jobInput.parse({...draft.job,...tools,persistent:draft.job.persistent??(access==='exec'&&mode==='auto'&&w.persistent_default||undefined),compute:w.compute,bundle,classification:'approved-copy',provider,selected_files,
    command_review:access==='exec'&&(keepReview||tools.command_review)||undefined});
   validate(job);
   const issue=workspaceIssue(w,job,config.providers[provider]);

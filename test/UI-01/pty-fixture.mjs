@@ -67,7 +67,9 @@ function isolatedBridge(root,env,work,sandboxTransform={}){
       const start=source.indexOf('  if(!process.env.SystemRoot'),end=source.indexOf("  this.child.on('error'",start)
       assert.ok(start>0&&end>start)
       const inserted="  this.exe='/usr/bin/python3';this.args=['-I','-B',"+quote(child)+"];\n"+
-        "  this.child=spawn(this.exe,this.args,{cwd:"+quote(work)+",env:"+quote(env)+",stdio:'pipe'});\n"
+        "  const vars:Record<string,string>="+quote(env)+";\n"+
+        "  if(task?.compute?.workspace_cli&&allowedTools(task).run==='allow'){vars.RELAY_WORKSPACE_CLI='1';vars.RELAY_IMAGE_REVISION='image.fixture'}\n"+
+        "  this.child=spawn(this.exe,this.args,{cwd:"+quote(work)+",env:vars,stdio:'pipe'});\n"
       // The local adapter has no WSL stop helper. EOF lets bridge.py run its
       // finally block and reap its own foreground CLI even on test failure.
       const contents=(source.slice(0,start)+inserted+source.slice(end))
@@ -150,6 +152,7 @@ export async function ptyFixture(t,review=false,respond,adapters=[],expectedStar
     "export {selectProfile} from './src/extensions/instruction-profile.ts'",
     "export {localWorkspace} from './src/application/workspaces.ts'",
     "export {projectIntent} from './src/application/project-intent.ts'",
+    "export {prepareRun} from './src/application/run.ts'",
     "export {automaticExecution,dynamicExecution,allowedTools} from './src/permissions/live-tools.ts'",
     "export {deskAction} from './src/application/workbench.ts'",
     "export {pendingAutoStart,requestAutoStart} from './src/permissions/auto-start.ts'",

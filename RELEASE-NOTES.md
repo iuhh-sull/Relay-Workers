@@ -1,6 +1,6 @@
-# Relay Workers v2.3.1 发版说明
+# Relay Workers v2.4.0 发版说明
 
-Relay Workers 2.3.1（工作台协议 `41`、受限客户端协议 `1`）是面向 Windows + WSL2 的外部 AI 助手隔离工作台与 MCP 调度层。原项目留在本地，只把筛选过的文本或独立副本放进 WSL2 隔离容器里执行，结果停在审查区由你自己决定是否合并。
+Relay Workers 2.4.0 是面向 Windows + WSL2 的外部 AI 助手隔离工作台与 MCP 调度层。原项目留在本地，只把筛选过的文本或独立副本放进 WSL2 隔离容器里执行，结果默认留在任务库（开启自动合并后可写回无冲突文件）。
 
 ## 下载与完整性核对
 
@@ -8,12 +8,12 @@ Relay Workers 2.3.1（工作台协议 `41`、受限客户端协议 `1`）是面�
 
 | 文件名 | 大小 | 包内文件数 | SHA-256 |
 |---|---|---|---|
-| `Relay-Workers-2.3.1.zip` | 2,277,465 B | 51 | `cbefe66a4787211c9807f0e9a2e1306819c5803f9f013c071f01324bb4ff06d6` |
+| `Relay-Workers-2.4.0.zip` | 2,386,335 B | 65 | `c9908fb0c099ae07486ba892b85f49901ba26adfc7d5a5c76884cddc03d41504` |
 
 下载后请在 PowerShell 7 中核对压缩包摘要，再完整解压到新的空目录（保留 `.agents` 等隐藏目录），对照包内 `SHA256SUMS` 与脚本语法检查：
 
 ```powershell
-(Get-FileHash -Algorithm SHA256 -LiteralPath .\Relay-Workers-2.3.1.zip).Hash -eq 'cbefe66a4787211c9807f0e9a2e1306819c5803f9f013c071f01324bb4ff06d6'
+(Get-FileHash -Algorithm SHA256 -LiteralPath .\Relay-Workers-2.4.0.zip).Hash -eq 'c9908fb0c099ae07486ba892b85f49901ba26adfc7d5a5c76884cddc03d41504'
 
 # 进入解压后的新目录执行：
 Get-Content -LiteralPath .\SHA256SUMS | ForEach-Object {
@@ -23,6 +23,13 @@ Get-Content -LiteralPath .\SHA256SUMS | ForEach-Object {
 node.exe --check .\plugins\relay-workers\server.mjs
 node.exe --check .\plugins\relay-workers\client.mjs
 ```
+
+## 2.4.0 更新内容
+
+- **Windows 一键安装 / 一键升级 / 一键回退**：新增 `一键安装.cmd`、`一键升级.cmd`、`一键回退.cmd`（`Install-Relay.ps1`、`Switch-RelayVersion.ps1`），自动校验基础镜像、注册插件并支持版本切换与回退。
+- **四档场景化权限预设**：新增「只读审查」「标准开发」「高自主开发」「All Allow · 副本内全开」（支持 `preset:"all_allow"`），按场景一次配置工作区 CLI、软件源依赖、公开搜索、GPU、原生子代理协作与持久开发。
+- **GPU 算力、工具镜像与 Cycles 渲染**：新增 `release/COMPUTE.md`、`release/IMAGES.md`、`release/RENDER.md` 及沙箱 GPU 运行时、镜像管理与 Blender/Cycles 渲染管线。
+- **原生子代理协作树与工作台增强**：新增原生多代理协作树（`agent-tree.ts`）、导入目录树（`import-tree.ts`）、实时变更预览（`change-preview.ts`）、执行阶段与任务资源面板（`execution-phase.ts`、`task-resources.ts`）；完整 MCP 模式扩至 40 工具（默认保持 12 精简工具），终端与历史快照跟随工作台主题。
 
 ## 2.3.1 更新内容
 

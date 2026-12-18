@@ -13,7 +13,7 @@ export async function prepareSession(box:Pick<Box,'ask'>,launch:Launch,size:Size
  const end=now()+20000;
  let display=Buffer.alloc(0) as Buffer;
  let prepared=false,skippedTitle=false;
- let frames:{code:number,data:string,end:boolean}[]=[];
+ let frames:{code:number,data:string,end:boolean,exchange_id?:string}[]=[];
  try{
   if(!allowed())fail('终端已接管或任务已暂停');
   prepared=!!(await box.ask({op:opening?'open':'prepare',...launch})).opened;
@@ -27,7 +27,8 @@ export async function prepareSession(box:Pick<Box,'ask'>,launch:Launch,size:Size
    if(titleRequest(body)&&!skippedTitle){
     // Never send a candidate's auxiliary request upstream before committing ownership.
     skippedTitle=true;
-    frames=[{code:400,end:true,data:Buffer.from('{"error":{"message":"Title unavailable"}}').toString('base64')}];
+    frames=[{code:400,end:true,...(request.exchange_id?{exchange_id:request.exchange_id}:{}),
+     data:Buffer.from('{"error":{"message":"Title unavailable"}}').toString('base64')}];
     continue
    }
    // Native CLI Persistent can emit "disabled" on the wire. This alone is

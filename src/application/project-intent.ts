@@ -1,3 +1,6 @@
+import {commandProfile,newWorkspaceCompute,presetNames,presetProfile} from '../../shared/compute.js';
+import {taskCompute} from './sandbox.js';
+import {checkDelegation,computeProfile} from '../config/compute.js';
 import {z} from 'zod';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -11,7 +14,7 @@ import {accessLevels,projectCapacity,workspace,workspaceIssue,projectAlias,proje
 
 const shape=jobInput.shape;
 export const projectRequest={
- task:shape.task,bundle:projectId.optional(),folder:z.string().trim().min(1).max(2048).optional(),
+ task:shape.task,preset:z.enum(presetNames).optional(),compute:shape.compute,include:z.string().max(131072).optional(),ignore:z.string().max(131072).optional(),lock_manifest:z.boolean().optional(),bundle:projectId.optional(),folder:z.string().trim().min(1).max(2048).optional(),
  assistant_id:shape.assistant_id,provider:z.string().optional(),access:z.enum(accessLevels).optional(),
  approved_providers:shape.approved_providers.optional(),fallback:z.literal(false).optional(),
  persistent:shape.persistent,
@@ -21,10 +24,10 @@ export const projectRequest={
 };
 const request=z.strictObject(projectRequest);
 type Intent=z.infer<typeof request>;
-export type Proposal=Pick<Workspace,'folder'|'bundle'|'access'|'mode'|'capacity'|'public_search'>&Pick<Intent,'selected_files'>;
+export type Proposal=Pick<Workspace,'folder'|'bundle'|'access'|'mode'|'capacity'|'public_search'|'compute'|'include'|'lock_manifest'>&Partial<Pick<Workspace,'ignore'>>&Pick<Intent,'selected_files'>;
 
-// Omission inherits the saved project grant. For a new folder, no
-// capability is granted until the workspace editor records the user's choice.
+// Parsing a proposal does not access a folder. worker_run records the new
+// workspace immediately, while worker_project leaves a draft for the desk.
 function requestedSearch(q:Partial<Intent>,fallback=false){
  if(q.network===undefined)return q.public_search??fallback;
  const search=q.network==='public-search';
@@ -36,11 +39,14 @@ export function projectJob(w:Workspace,values:Partial<Intent>&{task:string}):Job
  const access=values.role==='reviewer'?'read':values.access??w.access;
  if(values.provider&&values.provider!==w.provider||values.assistant_id&&values.assistant_id!==w.assistant_id||
     values.mode&&values.mode!==w.mode)fail('请沿用工作区的站点、助手和确认方式，或在工作台更改项目设置');
+ if(values.compute)checkDelegation(values.compute,w.compute);
+ const chosen=values.compute&&w.compute?computeProfile(values.compute,taskCompute(w.compute)):values.compute??w.compute;
+ const compute=chosen&&commandProfile(chosen,access==='exec'&&w.mode!=='commands');
  const job=jobInput.parse({
-  ...projectTools(access,w.mode,requestedSearch(values,w.public_search===true)),task:values.task,role:values.role,provider:w.provider,approved_providers:[w.provider],
+  compute,...projectTools(access,w.mode,requestedSearch(values,w.public_search===true)),task:values.task,role:values.role,provider:w.provider,approved_providers:[w.provider],
   assistant_id:w.assistant_id,bundle:w.bundle,workspace:'isolated-copy',classification:'approved-copy',
   model:values.model,effort:values.effort,timeout:values.timeout,max_turns:values.max_turns,token_budget:values.token_budget,
-  persistent:values.persistent,selected_files:values.selected_files??w.file_scope?.map(file=>({file}))
+  persistent:values.persistent??(access==='exec'&&w.mode==='auto'&&w.persistent_default||undefined),selected_files:values.selected_files??w.file_scope?.map(file=>({file}))
  });
  validate(job);
  const issue=workspaceIssue(w,job,config.providers[w.provider]);
@@ -56,6 +62,25 @@ export function projectIntent(input:unknown):{job:Job,proposal?:Proposal}{
  if(!bundle)fail('请用 bundle 引用已有项目，或用 folder 提议新目录');
  safeName(bundle);
  const w=workspace(bundle);
+ if(q.preset){
+  const id=q.preset;
+  const profile=presetProfile(id);
+  const standby=w?.compute;
+  if(id==='standard'&&w)profile.workspace_cli=!!standby?.workspace_cli;
+  if(standby){
+   profile.image=standby.image??profile.image;
+   profile.revision=standby.revision;
+   profile.package_hosts=standby.package_hosts;
+  }
+  q.compute=computeProfile(q.compute,profile);
+  q.access??=id==='review'?'read':'exec';
+  if(q.role==='reviewer'||q.access!=='exec'){
+   q.compute={...q.compute,gpu:'off',gpu_access:false,packages:false,workspace_cli:false,vram_mib:0};
+  }
+  if(q.network===undefined&&q.public_search===undefined)
+   q.public_search=(id==='all_allow'||id==='autonomous')&&(!w||!!w.public_search);
+  if(id==='all_allow'&&q.access==='exec'&&q.role!=='reviewer'&&(q.mode??w?.mode??'auto')==='auto')q.persistent??=true;
+ }
  const provider=w?.provider??q.provider;
  if(!provider||!Object.hasOwn(config.providers,provider)||config.providers[provider].backend!=='codex')
   fail('首次导入需要指定一个交互站点 provider');
@@ -63,6 +88,7 @@ export function projectIntent(input:unknown):{job:Job,proposal?:Proposal}{
   fail('approved_providers 必须仅包含项目站点，或省略该字段。项目不自动跨站接续');
  if(q.expected_destination&&destination(config.providers[provider])!==q.expected_destination)fail('站点绑定已变化，请重新授权');
  if(w){
+  if(q.include!==undefined||q.ignore!==undefined||q.lock_manifest!==undefined)fail('已有工作区请在项目设置中调整筛选规则');
   if(q.capacity)fail('已有工作区请在项目设置中调整副本容量');
   if(folder&&path.relative(w.folder,path.resolve(folder)))fail('项目名已用于其他目录，请另选名称');
   return {job:projectJob(w,q)};
@@ -75,6 +101,8 @@ export function projectIntent(input:unknown):{job:Job,proposal?:Proposal}{
   if(names.size!==q.selected_files.length)fail('项目文件名重复或大小写冲突');
  }
  const access=q.role==='reviewer'?'read':q.access??'exec',mode=q.mode??'auto';
+ if(access==='exec'&&mode!=='commands')q.compute=newWorkspaceCompute(q.compute);
+ else if(q.compute)q.compute=commandProfile(q.compute,false);
  // This is a proposal only. Approval persists the actual checkbox value.
  const public_search=requestedSearch(q);
  const job=jobInput.parse({...projectTools(access,mode),provider,assistant_id:q.assistant_id,approved_providers:[provider],
@@ -82,7 +110,7 @@ export function projectIntent(input:unknown):{job:Job,proposal?:Proposal}{
   model:q.model,effort:q.effort,timeout:q.timeout,max_turns:q.max_turns,token_budget:q.token_budget});
  validate(job);
  // No read, stat or realpath of a proposed host folder before local consent.
- return {job,proposal:{bundle,folder,access,mode,capacity:q.capacity,public_search,selected_files:q.selected_files}};
+ return {job,proposal:{bundle,folder,access,mode,include:q.include,ignore:q.ignore,lock_manifest:q.lock_manifest,capacity:q.capacity,compute:q.compute,public_search,selected_files:q.selected_files}};
 }
 export function stageProposal(job:Job,proposal:Proposal){
  const files=new Map();

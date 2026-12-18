@@ -8,6 +8,8 @@ import {component,buildInfo} from '../components.js';
 import {readReview,recordReview} from '../artifacts/receipt.js';
 import {review} from '../artifacts/review.js';
 import {usageDetails,channelStats,routeDetails} from './usage.js';
+import {executionPhase} from '../runtime/execution-phase.js';
+import {resources} from '../runtime/task-resources.js';
 import {scheduleJob,pendingJobs,paused,scheduling} from '../orchestration/scheduler.js';
 import {planFields,planInput} from '../orchestration/plan.js';
 import {capabilities,request} from '../orchestration/control.js';
@@ -170,15 +172,19 @@ export async function action(name:string,input:any,signal?:AbortSignal):Promise<
    }
    return {...base,...review(r,v.commands,v.scope)};
   case 'worker_usage':return {...base,...(rehearsal?{demo:true}:{}),usage:r.meter,interactions:r.interactions,provider:r.provider,model:r.model,backend:r.backend,
+    applied_compute:r.context?.appliedCompute,resources:resources(r),
+    execution_phase:rehearsal?undefined:executionPhase(r),agents:r.context?.agents,
     status:r.status,task_scope:taskScope(r.job),tool_status:toolSummary(r),destination:r.context?.destination,
     awaiting_input:r.status==='interrupted'&&!!r.pid&&r.context?.awaitingInput===true,...usageDetails(r)};
   case 'worker_control':case 'worker_diagnostics':
    if(name==='worker_control'&&v.op==='sync')return syncAuthorizedProject(r,operation,expected);
    return {...base,...(rehearsal?{demo:true}:{}),status:r.status,provider:r.provider,model:r.model,paused:paused(id),retry:r.retry,
+    execution_phase:rehearsal?undefined:executionPhase(r),agents:r.context?.agents,
     workspace_sync:workspaceSyncSummary(r),
     backend:r.backend,task_scope:taskScope(r.job),tool_status:toolSummary(r),destination:r.context?.destination,
     awaiting_input:r.status==='interrupted'&&!!r.pid&&r.context?.awaitingInput===true,
-    ...(name==='worker_diagnostics'?{...routeDetails(r),...scheduling(r),channel:channelStats(r),limit:r.limit,recent_attempts:r.timing?.recent}:{}),
+    ...(name==='worker_diagnostics'?{...routeDetails(r),...scheduling(r),channel:channelStats(r),limit:r.limit,recent_attempts:r.timing?.recent,
+      compute:r.compute,applied_compute:r.context?.appliedCompute,resources:resources(r),oom:r.context?.oom}:{}),
     generation:r.generation,interactions:r.interactions,queue_length:messages(id).length,capabilities:capabilities(r)};
   default:fail('未知操作');
  }

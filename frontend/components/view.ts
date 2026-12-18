@@ -1,9 +1,14 @@
+import {commandNetwork,packageHosts} from '../../shared/compute.js'
+import {executionPhase} from './execution-phase.js'
+import {agentTree} from './agent-tree.js'
+import {taskResources} from './task-resources.js'
 import {stagingBanner} from './workflow-view.js'
 import {collectionPanel} from './collection.js'
 import {recoveryCard} from './recovery-flow.js'
 import {scopeFiles} from './scope-files.js'
 import {locale,t} from './i18n.js'
 import {patchIndex} from './patch-index.js'
+import {changesPanel,liveChanges,previewAction} from './change-preview.js'
 import {destinationNotice} from '../../shared/gateway.js'
 import type {Line} from './timeline.js'
 import {toolGroup} from './tool-activity.js'
@@ -150,7 +155,7 @@ export function workspaceSyncStatus(d:Detail,details=false){
 }
 export function taskSettings(d:Detail,scanning=false){
   return workspaceSyncButton(d,scanning)+(d.workspace_sync?.state?btn('syncReport',syncText('同步详情','Sync details')):'')+
-    processButton(d)+(d.tool_status?btn('taskTools','本次工具 · '+d.tool_status.enabled.length+' 开启'):'')+
+    processButton(d)+(d.compute?.gpu&&d.compute.gpu!=='off'?btn('render',syncText('渲染与设备','Render & devices')):'')+(d.tool_status?btn('taskTools','本次工具 · '+d.tool_status.enabled.length+' 开启'):'')+
     settings.map(k=>btn('tab',({logs:'详细事件日志',config:'配置快照',permissions:'权限与范围',memory:'任务记忆',extensions:'扩展管理'} as Record<string,string>)[k],k)).join('')+
     (!d.legacy&&d.bucket?btn('fileJob',d.bucket==='trash'?'恢复或永久删除':d.bucket==='archive'?'取消归档或删除':'归档或删除'):'')
 }
@@ -239,6 +244,7 @@ export function insights(d:Detail) {
       d.demo&&d.status==='answered'?'输入数字继续统计，或接管终端手动输入。':'')
   return `${status(d.status,d.awaiting_input)}<p>${e(date(d.updated))} 更新</p>
     ${next?`<h3>下一步</h3><p>${next}</p><div class="wrap">${queue(d).length?btn('showQueue','查看队列'):d.error||d.retry?tab('recovery'):tab('chat')}${d.files?.length?tab('changes'):''}</div>`:''}
+    ${executionPhase(d)}${agentTree(d)}${taskResources(d)}
     <h3>交互项 <b>${e(count??'—')}${byCount?' / '+e(threshold):''}</b></h3>
     ${!byCount?'<small>'+(rules.enabled===false?'Relay 自动压缩已关闭':'按交互项压缩已关闭')+'</small>':''}
     ${byCount&&count!==undefined?`<progress max="${e(threshold)}" value="${e(count)}"></progress>`:''}
@@ -280,12 +286,25 @@ export function scopeSummary(d:Detail,editable=false){
   const live=d.tool_status,allowed=live?.connected?live.effective:live?.requested
   const mode=allowed?(allowed.run!=='off'?'exec':allowed.write_file?'write':allowed.list_files||allowed.read_file?'read':'text'):(d.level||'text'),task=d.task_scope
   const limits=[task?.timeout?task.timeout+' 秒':'',task?.max_turns?task.max_turns+' 轮':'',task?.token_budget?task.token_budget+' Token':''].filter(Boolean)
+  const direct=mode==='exec'&&(allowed?allowed.run==='allow':!d.command_review)
+  const network=commandNetwork(d.compute,!!d.sandbox?.loopback,direct)
+  const channel={offline:t('命令断网'),loopback:t('仅沙箱 TCP 回环'),packages:t('私有回环和白名单下载')}
+  const resources:[string,string][]=[]
+  if(d.sandbox){
+    resources.push(['启动资源',d.sandbox.memory_gib+' GiB · '+(d.compute?.image??'default')])
+    if(mode==='exec')resources.push(['命令网络',channel[network]])
+    if(network==='packages')resources.push(['授权软件源',(d.compute?.package_hosts??packageHosts).join(' · ')])
+    if(d.compute?.agents.max_threads)resources.push(['子代理',d.compute.agents.max_threads+' · '+t('并发')+' '+d.compute.agents.concurrency+' · '+t('最大层级')+' '+d.compute.agents.max_depth])
+    if(direct&&d.compute?.workspace_cli)resources.push(['工作区 CLI',t('开启')])
+    if(direct&&d.compute?.gpu_access)resources.push(['命令行 GPU',t('启动时检测')])
+  }
   const controls=editable&&!d.from&&(mode!=='text'||d.network==='public-search'||task?.fallback)
   return `<section class="scopeCard"><div class="row"><strong>本次范围</strong>${live?btn('taskTools','工具 · '+live.enabled.length+' 开启 · '+live.pending.length+' 待生效'):""}${controls?btn('editTaskScope','缩小权限'):''}</div>
     ${notice?'<p'+(notice.strong?' class="alert"':'')+'>'+e(notice.text)+'</p>':''}
     ${pairs([['工作区',local?'本地演练':captions[mode]??mode],['可执行命令',!local&&mode==='exec'?(allowed?.run==='confirm'?'逐条确认':'允许 · 仅限隔离环境'):'不允许'],['公开检索',!local&&(allowed?allowed.web_search:d.network==='public-search')?'允许':'不允许'],
-     ['原项目目录','不挂载'],...(d.sandbox?[['启动资源',d.sandbox.memory_gib+' GiB'+(mode==='exec'?(d.sandbox.loopback?' · 仅沙箱 TCP 回环':' · 命令断网'):'')] as [string,string]]:[]),
+     ['原项目目录','不挂载'],...resources,
      ...(d.project?[['本机项目',d.project] as [string,string]]:[]),...(d.inputs?[['输入副本',files.length+' 个'] as [string,string]]:[]),[d.auto_destinations?.length?'自动切站范围':'接力候选',d.auto_destinations?.length?d.auto_destinations.join('、'):d.backup?label(d.backup)+' · 需另行确认':'无'],...(limits.length?[['任务预算',limits.join(' · ')] as [string,string]]:[])])}
+    ${network==='packages'&&d.sandbox?'<p>软件源会收到依赖名称和下载路径。</p>':''}
     ${d.bundle?`<p>已绑定项目包 <code>${e(d.bundle)}</code></p>`:''}
     ${copyReportMarkup(d.copy_report)}
     ${editable&&d.can_bind?`<div class="workBind">
@@ -333,11 +352,12 @@ function persistentTag(d:Detail){
 }
 function taskFocus(d:Detail){
   if(d.demo||d.legacy||['awaiting_confirmation','queued'].includes(d.status))return ''
-  const changed=d.collection?.changed??d.files?.length??0
+  const changes=liveChanges(d)
+  const changed=changes?.count??d.collection?.changed??d.files?.length??0
   const elapsed=d.created?Math.max(0,Math.floor(((d.status==='running'?Date.now():new Date(d.updated).getTime())-Date.parse(d.created))/60000)):0
   const stats=[elapsed>0?t('已用时')+' '+elapsed+' '+t('分钟'):'',changed?changed+' '+t('个文件有变更'):''].filter(Boolean).join(' · ')
   return '<div class="taskFocus">'+(stats?'<small>'+stats+'</small>':'')+
-   '<div class="wrap">'+(!ended(d.status)?btn('addRequest','追加要求'):'')+btn('tab','查看成果','changes')+
+   '<div class="wrap">'+(!ended(d.status)?btn('addRequest','追加要求'):'')+btn('tab',changes?previewAction():'查看成果','changes')+
    (d.collection?.pending?btn('collection','核对回收','inspect:0'):'')+'</div></div>'
 }
 function chat(d:Detail,lines:Line[]) {
@@ -362,7 +382,7 @@ function chat(d:Detail,lines:Line[]) {
     ${d.status==='queued'&&d.task_scope?`<section class="check"><h3>排队中 · 轮到后仍需本人确认</h3>${!d.dependencies?btn('schedule','查看等待原因'):''}${scopeSummary(d,true)}</section>`:''}
     ${d.status==='awaiting_confirmation'?`<section class="check"><h3>请核对${d.demo?'演练':'发送'}内容 · 版本 ${e(d.revision)}</h3>
       ${d.demo?'<p>仅在本机运行。输入按规则统计，终端只接收文字，不执行命令。</p>':
-        pairs([['站点',d.site??d.provider],['模型',d.model],['推理档位',d.effort],['访问',d.level?label(d.level):'仅文字'],['网络',label(d.network)],['工具',d.tools?.join('、')]])}
+        pairs([['站点',d.site??d.provider],['模型',d.model],['推理档位',d.effort],['访问',d.level?label(d.level):'仅文字'],['公开检索',label(d.network)],['工具',d.tools?.join('、')]])}
       ${scopeSummary(d,true)}
       ${d.demo?'<details><summary>查看完整演练输入</summary>'+pre(d.preview||'未收到演练预览')+'</details>':pre(d.preview||'未收到发送预览')}
       ${d.command_review?`<div class="alert">命令确认已开启 · ${d.command_review.rules?'按本单规则处理，未匹配时询问。':'每条命令都需本人确认。'}
@@ -409,9 +429,12 @@ function patchPane(patch:string,layout:Layout,selected:number){
   '<label><small>补丁 '+(i+1)+' / '+files.length+'</small><select id="patchFile" aria-label="定位补丁文件">'+
   files.map((part,n)=>'<option value="'+n+'"'+(n===i?' selected':'')+'>'+e(part.file)+'　+'+part.added+' −'+part.removed+'</option>').join('')+
   '</select></label>'+btn('diffFile','下一份',String(i+1),'',i===files.length-1?'已是最后一份':'')+'</nav>':''
- return index+'<div class="wrap diffTools">'+btn('diffLayout','单栏','line-by-line',layout==='line-by-line'?'chosen':'')+
-   btn('diffLayout','双栏','side-by-side',layout==='side-by-side'?'chosen':'')+
-   '<small>预览已脱敏，应用时请核对下载的原始补丁。</small></div>'+diffView(files[i]?.text??patch,layout)
+ return index+layoutControls(layout,'<small>预览已脱敏，应用时请核对下载的原始补丁。</small>')+
+   diffView(files[i]?.text??patch,layout)
+}
+function layoutControls(layout:Layout,notice=''){
+ return '<div class="wrap diffTools">'+btn('diffLayout','单栏','line-by-line',layout==='line-by-line'?'chosen':'')+
+   btn('diffLayout','双栏','side-by-side',layout==='side-by-side'?'chosen':'')+notice+'</div>'
 }
 export function pane(d:Detail,name:string,extra?:Data,error?:string,lines:Line[]=[],layout:Layout='line-by-line',selected=0) {
   if (name==='chat'||name==='terminal') return chat(d,lines)
@@ -448,7 +471,12 @@ export function pane(d:Detail,name:string,extra?:Data,error?:string,lines:Line[]
    '<p>在项目根目录核对下载的 changes.patch。先运行检查命令，确认内容后再应用。'+(d.patch_skipped?'补丁未覆盖全部变更。':'')+'</p>':''
   const u=d.usage
   switch (name) {
-    case 'changes':return section+collectionPanel(d)+decisionLine(d)+pre(d.export_error)+excludedNotice(d.excluded)+
+    case 'changes':{
+      const live=changesPanel(d,preview=>layoutControls(layout)+diffView(preview,layout))
+      if(live&&!d.manifest&&!d.partial_manifest&&!d.files?.length&&!d.patch_sha256&&!d.export_error&&!d.excluded)
+        return section+live+collectionPanel(d)
+      return section+live+(live?'<h3>'+syncText('已回收的结果','Collected results')+'</h3>':'')+
+      collectionPanel(d)+decisionLine(d)+pre(d.export_error)+excludedNotice(d.excluded)+
       (d.partial_manifest?'<p class="alert">中断时的工作副本，尚未完成或验收。请先检查再使用。</p>':'')+
       (d.manifest&&d.artifacts_enabled&&d.files?.length&&!d.export_error?
         '<div class="wrap">'+btn('downloadZip',d.partial_manifest?'下载中断变更 ZIP':'下载本轮变更 ZIP')+
@@ -458,6 +486,7 @@ export function pane(d:Detail,name:string,extra?:Data,error?:string,lines:Line[]
         ${f.status==='deleted'||d.artifacts_enabled===false?'':btn('download',d.partial_manifest?'下载中断副本':'下载副本',f.file,'',!f.sha256||!Number.isSafeInteger(d.reply)?'缺少文件校验信息':'')}</section>`).join('')||blank('详情尚无产物清单'))+
       ((d.files?.length??0)>8?'</details>':'')+
       patchActions+(patch?patchPane(patch,layout,selected):blank(d.patch_sha256?'补丁较大，请下载后查看':'无可显示的文本补丁'))+'<h3>副本比对 · 只读</h3>'+result
+    }
     case 'tests':return section+decisionLine(d)+pairs([['存在成功退出记录',d.exit_ok===undefined?'—':d.exit_ok?'是':'否']])+
       (d.recorded_check?`<div class="wrap"><span>最近核验 · ${d.recorded_check.verified?'已通过':'有待核对项'}</span>${btn('lastCheck','查看已记录的核验')}</div>`:'')+
       '<p>退出码仅是执行证据。请核对测试命令、范围和验收结论。</p>'+btn('verify','按命令与范围核验')+(d.tests?structured(d.tests):'')+result
@@ -478,7 +507,7 @@ export function pane(d:Detail,name:string,extra?:Data,error?:string,lines:Line[]
         (extra?'<p>'+(c.changed?'助手配置版本已变化。':'')+'在下方修改默认值会影响新任务，本次任务保留上方配置。</p>':result)
     }
     case 'extensions':return section+(extra?'':result)
-    case 'permissions':return section+scopeSummary(d,['awaiting_confirmation','queued'].includes(d.status))+pairs([['分类',label(d.scope)],['网络',label(d.network)],['工作区',label(d.level)],['工具',d.tools?.join('、')]])+
+    case 'permissions':return section+scopeSummary(d,['awaiting_confirmation','queued'].includes(d.status))+pairs([['分类',label(d.scope)],['公开检索',label(d.network)],['工作区',label(d.level)],['工具',d.tools?.join('、')]])+
       (extra?'':result)
     default:return section
   }

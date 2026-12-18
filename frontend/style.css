@@ -5,7 +5,7 @@
   --ink:#171717; --muted:#555; --accent:#242424; --tint:#e9e9e9;
   --inverse:#fff; --warn:#272727; --warning:#f0f0f0; --bad:#111; --error:#e3e3e3;
   --quiet:#333; --shadow:0 14px 55px #0002;
-  --terminal-bg:#000000;--terminal-fg:#eeeeee;
+  --terminal-bg:#ffffff;--terminal-fg:var(--ink);
   font:14px/1.55 "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
 }
 :root[data-theme=dark] {
@@ -14,6 +14,7 @@
   --ink:#f1f1f1; --muted:#aaa; --accent:#f1f1f1; --tint:#303030;
   --inverse:#080808; --warn:#eee; --warning:#282828; --bad:#fff; --error:#383838;
   --quiet:#ddd; --shadow:0 16px 50px #0009;
+  --terminal-bg:#000000;--terminal-fg:#eeeeee;
 }
 @media (prefers-color-scheme:dark) {
   :root:not([data-theme=light]) {
@@ -22,6 +23,7 @@
     --ink:#f1f1f1; --muted:#aaa; --accent:#f1f1f1; --tint:#303030;
     --inverse:#080808; --warn:#eee; --warning:#282828; --bad:#fff; --error:#383838;
     --quiet:#ddd; --shadow:0 16px 50px #0009;
+    --terminal-bg:#000000;--terminal-fg:#eeeeee;
   }
 }
 * {box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
@@ -171,7 +173,7 @@ progress {display:block;accent-color:var(--accent);width:100%;height:8px;margin:
 #console {flex:1;display:flex;flex-direction:column}
 .terminal-tools {padding:5px 10px;overflow:auto;white-space:nowrap;font-size:12px}
 .terminal-tools button {padding:3px 6px}
-#xterm,#snapshot {flex:1;color-scheme:dark;background:var(--terminal-bg);color:var(--terminal-fg);scrollbar-color:#666 transparent}
+#xterm,#snapshot {flex:1;background:var(--terminal-bg);color:var(--terminal-fg);scrollbar-color:var(--muted) transparent}
 #xterm {padding:7px;overflow:hidden}
 #xterm .xterm {height:100%}
 .full #console {position:fixed;inset:0;background:var(--paper);z-index:5}
@@ -558,7 +560,7 @@ dialog:has(#comparison) {width:min(1000px,94vw)}
 #console #xterm {display:flex;flex-direction:column-reverse;padding:0;overflow:auto;overscroll-behavior:contain}
 #console #xterm>.xterm {box-sizing:border-box;flex:none;padding:6px;height:fit-content;min-width:fit-content;margin-bottom:auto}
 #termMatch{min-width:42px;font-variant-numeric:tabular-nums}
-#snapshot mark{background:#ddd;color:#111}
+#snapshot mark{background:var(--line);color:var(--terminal-fg);outline:1px solid var(--muted)}
 .patchIndex{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0}
 .patchIndex label{display:flex;flex:1;min-width:130px;align-items:center;gap:8px;flex-wrap:wrap}
 .patchIndex select{flex:1;min-width:120px;max-width:100%;text-overflow:ellipsis}
@@ -785,4 +787,55 @@ body>.fileProgress {position:fixed;z-index:90;top:16px;left:50%;transform:transl
  #composer:not(.cli) .commands #length {display:none}
  #composer:not(.cli) .commands button {font-size:12px;padding-inline:7px}
  #identity small {display:block!important;white-space:nowrap}
+}
+
+/* Resource controls and the paged, local-only import browser. */
+.computeGrid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr));gap:6px 12px;align-items:end}
+.computeGrid label {display:flex;flex-direction:column;align-items:stretch;min-width:0;gap:4px}
+.computeGrid input,.computeGrid select,.computeFields select {width:100%;max-width:100%}
+.computeFields {margin:12px 0;background:var(--layer);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.computeFields:not([open]) summary {margin:0}
+.computeFields summary small {display:block;margin:4px 0 0}
+.importTree {margin:10px 0}
+.importTree nav {display:flex;align-items:center;gap:8px;padding:8px 0;flex-wrap:wrap}
+.importTree input[type=search] {flex:1;max-width:100%}
+#treeRows {max-height:320px;overflow:auto;contain:layout paint}
+.importRow {display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;padding:6px 4px;border-top:1px solid var(--line)}
+.importRow button {text-align:start;white-space:normal;overflow-wrap:anywhere}
+.importRow input[type=checkbox] {width:16px;height:16px;margin:0}
+.importRow code {overflow-wrap:anywhere;white-space:normal}
+
+/* Native agent tree, using the same palette as the workbench. */
+.rwPhase {margin:10px 0;padding:10px;min-width:0;border-radius:10px;background:var(--layer);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.rwPhase small,.rwPhase strong {display:block;font-size:12px}
+.rwPhaseState strong {font-size:14px}
+.rwPhase .rwResourceStat {margin:9px 0}
+.rwPhaseState {margin-bottom:4px}
+.agentTree {margin:10px 0;min-width:0;line-height:1.5;font-variant-numeric:tabular-nums}
+.agentTree summary {padding:5px 0;color:var(--ink);font-weight:600;overflow-wrap:anywhere}
+.agentTree summary small {font-weight:400;display:inline-block;margin-inline-start:8px}
+.agentTree .agentCounts {display:block;margin:0 0 8px;overflow-wrap:anywhere}
+.agentTree ul {padding:0 0 0 12px;list-style:none;margin:0 0 0 2px}
+.agentTree li {position:relative;padding-top:8px;min-width:0}
+.agentTree li::before,.agentTree li::after {content:"";position:absolute;left:-10px}
+.agentTree li::before {top:0;bottom:0;border-inline-start:1px solid var(--line)}
+.agentTree li::after {top:18px;width:7px;border-top:1px solid var(--line)}
+.agentTree li:last-child::before {bottom:auto;height:18px}
+.agentTree .agentLine {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:6px;min-width:0;font-size:13px}
+.agentTree code {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:12px/1.5 Consolas,"Cascadia Mono",monospace}
+.agentTree code:hover,.agentTree code:focus {white-space:normal;overflow-wrap:anywhere}
+.agentTree .agentState {margin-inline-start:auto;font-size:12px;color:var(--muted)}
+.agentTree .working,.agentTree .failed {color:var(--ink);font-weight:600}
+.agentTree .working::before {content:"";display:inline-block;width:6px;height:6px;border-radius:50%;margin-inline-end:5px;background:currentColor;vertical-align:2px}
+.agentTree .failed {padding:0 5px;background:var(--error);border-radius:4px}
+
+.workspacePresets {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:14px 0 10px}
+.workspacePresets .wrap {grid-column:1/-1;align-items:center;margin:0}
+.workspacePresets .wrap small {flex:1 1 260px;line-height:1.5}
+.workspacePresets>button {white-space:normal;min-width:0;height:auto;padding:7px 5px;line-height:1.35}
+.workspacePresets>button[aria-pressed=true] {background:var(--ink);color:var(--inverse)}
+#run-hosts {min-height:116px;overflow-wrap:anywhere}
+@media (max-width:440px){
+ .workspacePresets {grid-template-columns:repeat(2,minmax(0,1fr))}
+ .workspacePresets>button:nth-of-type(3){grid-column:1/-1}
 }

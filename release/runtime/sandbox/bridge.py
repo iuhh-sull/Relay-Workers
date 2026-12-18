@@ -6,6 +6,29 @@ from concurrent.futures import ThreadPoolExecutor
 root = pathlib.Path('/work')
 CODEX = '/usr/local/bin/codex'
 PRIVATE_LOOPBACK = os.environ.get('RELAY_PRIVATE_LOOPBACK') == '1'
+WORKSPACE_CLI = os.environ.get('RELAY_WORKSPACE_CLI') == '1'
+PACKAGES = os.environ.get('RELAY_PACKAGES') == '1'
+PACKAGE_REASON = None
+registry_service = None
+GPU_REASON = os.environ.get('RELAY_GPU_REASON', 'disabled')
+GPU_MINIMUM = os.environ.get('RELAY_GPU_MIN_MIB', '0')
+
+def landlock_abi():
+    import ctypes
+    return ctypes.CDLL(None).syscall(444, 0, 0, 1) if os.uname().machine == 'x86_64' else -1
+
+
+def configure_downloads():
+    global PRIVATE_LOOPBACK, PACKAGES, PACKAGE_REASON
+    # Some WSL2 kernels have filesystem rules but no TCP port rules.
+    # Keep offline tools usable. Both native and MCP subprocesses must
+    # inherit the *effective* policy before any command is accepted.
+    registry_only = os.environ.pop('RELAY_REGISTRY_ONLY', '') == '1'
+    if PACKAGES and PRIVATE_LOOPBACK and registry_only and landlock_abi() == 3:
+        PRIVATE_LOOPBACK = PACKAGES = False
+        os.environ['RELAY_PRIVATE_LOOPBACK'] = os.environ['RELAY_PACKAGES'] = '0'
+        PACKAGE_REASON = 'landlock'
+
 
 def error_code(exc):
     if isinstance(exc, BlockingIOError):
@@ -215,6 +238,19 @@ def edit_copy(name, old, new):
     return {'ok':True,'replacements':1}
 
 
+def make_tool_runnable(stream, data=None):
+    # The copy protocol carries bytes, never host permissions. Apply the
+    # owner execute bit to the private inode before publishing a replacement.
+    # This includes MCP edits and patch results as well as initial staging.
+    if not WORKSPACE_CLI:
+        return
+    if data is None:
+        stream.flush()
+        data = os.pread(stream.fileno(), 4, 0)
+    if data.startswith((b'#!', b'\x7fELF')):
+        os.fchmod(stream.fileno(), 0o700)
+
+
 def write_copy(name, data):
     if len(data) > 33554432:
         raise ValueError('file too large')
@@ -228,6 +264,7 @@ def write_copy(name, data):
         try:
             with os.fdopen(target, 'wb') as stream:
                 stream.write(data)
+                make_tool_runnable(stream, data)
             os.replace(temp, leaf, src_dir_fd=fd, dst_dir_fd=fd)
         except BaseException:
             os.unlink(temp, dir_fd=fd)
@@ -363,7 +400,7 @@ def put_block(q):
         return clone_staged(q)
     name, offset, size, data = block_fields(q)
     with parent(name, True) as (fd, leaf):
-        flags = os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+        flags = os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW
         flags |= os.O_APPEND if offset else os.O_CREAT | os.O_EXCL
         target = os.open(leaf, flags, 0o600, dir_fd=fd)
         with os.fdopen(target, 'ab') as stream:
@@ -372,6 +409,8 @@ def put_block(q):
             if st.st_size != offset:
                 raise ValueError('invalid arguments')
             stream.write(data)
+            if offset + len(data) == size:
+                make_tool_runnable(stream, None if offset else data)
     if offset+len(data) == size:
         remember_staged(q)
         if q.get('checkpoint_id'):
@@ -416,7 +455,7 @@ def clone_staged(q):
             identity = staged_identity(st)
             if st.st_size != size or staged_files.get(origin) != (checkpoint, identity):
                 raise ValueError('file changed')
-            flags = os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CREAT | os.O_EXCL
+            flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CREAT | os.O_EXCL
             dest = os.open(leaf, flags, 0o600, dir_fd=folder)
             try:
                 with os.fdopen(dest, 'wb') as target:
@@ -430,6 +469,7 @@ def clone_staged(q):
                         target.truncate(0)
                         shutil.copyfileobj(source, target, 2 * 1024**2)
                         method = 'copy'
+                    make_tool_runnable(target)
                 # A byte-for-byte clone with a matching hash also authenticates
                 # its source. Both files must remain independent regular inodes.
                 digest = copy_digest(name, size)
@@ -460,6 +500,7 @@ def publish_sync(upload, expected):
     if upload['hash'].hexdigest() != expected:
         raise ValueError('invalid arguments')
     stream.flush()
+    make_tool_runnable(stream)
     before = os.fstat(stream.fileno())
     if before.st_nlink or before.st_size != size:
         raise ValueError('file changed')
@@ -551,7 +592,7 @@ def check_argv(argv):
         raise ValueError('invalid argv size')
 
 
-def run(c, seconds, *, structured=False, stop=None, cwd=None, cancelled=None):
+def run(c, seconds, *, structured=False, stop=None, cwd=None, cancelled=None, gpu_probe=False):
     runner = pathlib.Path(__file__).resolve().with_name('command.py')
     if structured:
         check_argv(c)
@@ -562,9 +603,16 @@ def run(c, seconds, *, structured=False, stop=None, cwd=None, cancelled=None):
         environment = dict(HOME=scratch, TMPDIR=scratch, TMP=scratch, TEMP=scratch,
                            PATH='/usr/local/bin:/usr/bin:/bin', LC_ALL='C',
                            OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='2', PYTHONDONTWRITEBYTECODE='1',
+                           SYCL_CONFIG_FILE_NAME='/dev/null',
                            PYTHONUTF8='1', GIT_CONFIG_NOSYSTEM='1')
         if PRIVATE_LOOPBACK:
             environment['RELAY_PRIVATE_LOOPBACK'] = '1'
+        if WORKSPACE_CLI and not gpu_probe:
+            environment['RELAY_WORKSPACE_CLI'] = '1'
+        if PACKAGES and not gpu_probe:
+            environment['RELAY_PACKAGES'] = '1'
+        if (gpu_probe and GPU_REASON == 'candidate') or os.environ.get('RELAY_GPU_ACTIVE') == '1':
+            environment['RELAY_GPU_ACTIVE'] = '1'
         receive, notify = os.pipe()
         with os.fdopen(receive, 'rb') as ack:
             try:
@@ -623,6 +671,53 @@ def run(c, seconds, *, structured=False, stop=None, cwd=None, cancelled=None):
                     truncated=len(out)>24576, isolated=True)
 
 
+CUDA_PROBE = """
+import ctypes as c, json, sys
+driver = c.CDLL('/usr/lib/wsl/lib/libcuda.so.1')
+count, device, name, total = c.c_int(), c.c_int(), c.create_string_buffer(128), c.c_size_t()
+if (driver.cuInit(0) or driver.cuDeviceGetCount(c.byref(count)) or not 1 <= count.value <= 256 or
+        driver.cuDeviceGet(c.byref(device), 0) or driver.cuDeviceGetName(name, len(name), device) or
+        driver.cuDeviceTotalMem_v2(c.byref(total), device)):
+    raise SystemExit(1)
+ctx, free = c.c_void_p(), c.c_size_t()
+error = driver.cuDevicePrimaryCtxRetain(c.byref(ctx), device)
+if error:
+    raise SystemExit(2 if error == 2 else 1)
+if driver.cuCtxSetCurrent(ctx) or driver.cuMemGetInfo_v2(c.byref(free), c.byref(total)):
+    raise SystemExit(1)
+if free.value < int(sys.argv[1]) * 1048576:
+    raise SystemExit(2)
+print(json.dumps([count.value, name.value.decode('ascii'), total.value // 1048576, free.value // 1048576]))
+"""
+
+
+def gpu_info(isolated):
+    """Probe the same Landlock, seccomp and driver path as workspace commands."""
+    os.environ.pop('RELAY_GPU_ACTIVE', None)
+    reason = GPU_REASON if GPU_REASON in ('driver', 'image', 'disabled') else 'probe'
+    unavailable = dict(gpu_access=False, gpu_reason=reason, gpu_count=0)
+    if not isolated or GPU_REASON != 'candidate':
+        return unavailable
+    try:
+        if not re.fullmatch(r'0|[1-9][0-9]{0,6}', GPU_MINIMUM) or int(GPU_MINIMUM) > 1048576:
+            return unavailable
+        result = run(['/usr/bin/python3', '-I', '-B', '-c', CUDA_PROBE, GPU_MINIMUM], 8, structured=True, gpu_probe=True)
+        if result['isolated'] and not result['timeout'] and result['code'] == 2:
+            return dict(unavailable, gpu_reason='vram')
+        if not result['isolated'] or result['code'] or result['timeout'] or result['truncated']:
+            return unavailable
+        count, name, memory, free = json.loads(result['stdout'])
+        if (type(count) is not int or not 1 <= count <= 256 or type(memory) is not int or
+                not 1 <= memory <= 1048576 or type(free) is not int or not int(GPU_MINIMUM) <= free <= memory or
+                not re.fullmatch(r'[ A-Za-z0-9()._+/-]{1,100}', name)):
+            return unavailable
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return unavailable
+    os.environ['RELAY_GPU_ACTIVE'] = '1'
+    return dict(gpu_access=True, gpu_reason='ready', gpu_count=count, gpu_name=name,
+                gpu_memory_mib=memory, gpu_free_mib=free)
+
+
 def check_execpolicy(rules, argv):
     """Evaluate one reviewed .rules snapshot. The command tokens are data only."""
     check_argv(argv)
@@ -677,6 +772,60 @@ def control_check():
 
 
 terminal = candidate = None
+_next_stats = 0.0
+_prior_stats = None
+
+
+def resource_sample(force=False):
+    # Only read this unit's four read-only cgroup counters. If the WSL
+    # distribution lacks cgroup v2, label the namespace RSS approximation.
+    global _next_stats, _prior_stats
+    now = time.monotonic()
+    if not force and now < _next_stats:
+        return None
+    _next_stats = now + 2
+    base = pathlib.Path('/run/relay-stats')
+    def counter(file, name):
+        return int(dict(line.split() for line in (base / file).read_text().splitlines())[name])
+    try:
+        memory = int((base / 'memory.current').read_text())
+        limit = int((base / 'memory.max').read_text())
+        cpu = counter('cpu.stat', 'usage_usec')
+        kills = counter('memory.events', 'oom_kill')
+        source = 'cgroup'
+    except (OSError, KeyError, ValueError):
+        # A local harness has no isolated /proc. Never inspect unrelated
+        # processes there. In bwrap only descendants of PID 1 are visible.
+        if os.getpid() not in (1, 2) or 'RELAY_MEMORY_GIB' not in os.environ:
+            return None
+        memory = cpu = 0
+        limit = int(os.environ['RELAY_MEMORY_GIB']) * 1024**3
+        source = 'namespace_rss'
+        kills = None
+        for pid in os.listdir('/proc'):
+            if not pid.isdigit():
+                continue
+            try:
+                stat_fields = pathlib.Path('/proc', pid, 'stat').read_text().rsplit(')', 1)[1].split()
+                memory += max(0, int(stat_fields[21])) * os.sysconf('SC_PAGE_SIZE')
+                cpu += (int(stat_fields[11]) + int(stat_fields[12])) * 1000000 // os.sysconf('SC_CLK_TCK')
+            except (OSError, ValueError, IndexError):
+                continue
+    percent = None
+    if _prior_stats is not None:
+        prior, ticks = _prior_stats
+        if now > prior and cpu >= ticks:
+            percent = round((cpu - ticks) / ((now - prior)*10000), 1)
+    _prior_stats = (now, cpu)
+    free = total = None
+    try:
+        disk = os.statvfs(root)
+        free, total = disk.f_bavail*disk.f_frsize, disk.f_blocks*disk.f_frsize
+    except OSError:
+        pass
+    return dict(at=int(time.time()*1000), source=source, cpu_usec=cpu, cpu_percent=percent,
+                memory_bytes=memory, memory_limit=limit, oom_kills=kills,
+                disk_free_bytes=free, disk_total_bytes=total)
 
 
 def dispatch(q):
@@ -717,21 +866,37 @@ def dispatch(q):
         terminal, candidate = candidate, None
         return dict(switched=True)
     if op=='poll':
-        return terminal.poll(q)
+        answer = terminal.poll(q)
+        sample = resource_sample()
+        if sample:
+            answer['resources'] = sample
+        return answer
     if op=='info':
-        import ctypes
-        abi = ctypes.CDLL(None).syscall(444,0,0,1) if os.uname().machine == 'x86_64' else -1
-        tools='codex codex-code-mode-host python3 pytest gcc g++ cmake make git rg patch tar zip unzip node rustc java blender ffmpeg convert pdftotext libreoffice tesseract copt_cmd'.split()
+        abi = landlock_abi()
+        tools='codex codex-code-mode-host python3 pip pip3 npm cargo go pytest gcc g++ cmake make git rg patch tar zip unzip node rustc java blender ffmpeg convert pdftotext libreoffice tesseract copt_cmd'.split()
         registry=pathlib.Path('/etc/relay-components.json')
         components=json.loads(registry.read_text()) if registry.is_file() else {}
         for entry in components.values():tools.extend(entry['commands'])
         probe = run('true', 8)
         isolated = probe.get('isolated') and probe['code']==0
-        return dict(components=components,command_isolation=isolated,native_exec=1 if isolated else 0,parallel_steps=1,
+        installed = pathlib.Path('/etc/relay-packages').read_text().split()
+        image_data = pathlib.Path('/etc/relay-image.json')
+        if image_data.is_file():
+            desc = json.loads(image_data.read_text())
+            installed = sorted(set(installed + desc.get('packages', []) + desc.get('wheels', []) + desc.get('pypi', [])))
+        return dict(workspace_cli=bool(isolated and WORKSPACE_CLI),
+                    packages_enabled=bool(isolated and registry_service), packages_reason=PACKAGE_REASON,
+                    components=components,command_isolation=isolated,native_exec=1 if isolated else 0,parallel_steps=1,
                     memory_gib=int(os.environ.get('RELAY_MEMORY_GIB', '2')),
+                    cpu_percent=int(os.environ.get('RELAY_CPU_PERCENT', '200')),
+                    disk_mib=int(os.environ.get('RELAY_DISK_MIB', '0')),
+                    image=os.environ.get('RELAY_IMAGE_NAME', 'default'),
+                    image_revision=os.environ.get('RELAY_IMAGE_REVISION'),
+                    disk_mode=os.environ.get('RELAY_DISK_MODE'),
+                    resources=resource_sample(True), **gpu_info(isolated),
                     loopback_requested=PRIVATE_LOOPBACK,loopback=PRIVATE_LOOPBACK and isolated,
                     structured_commands=1,landlock_abi=abi if abi>0 else None,
-                    control_check=control_check() if q.get('check_pty') else None,available=[x for x in tools if shutil.which(x)], packages=pathlib.Path('/etc/relay-packages').read_text().split(),
+                    control_check=control_check() if q.get('check_pty') else None,available=[x for x in tools if shutil.which(x)], packages=installed,
                     loopback_only=[name for _, name in socket.if_nameindex()]==['lo'],
                     clean=clean_mounts())
     if op=='exec':
@@ -780,7 +945,7 @@ def list_copy(path=None, maximum=2500, checkpoint=None):
         unchanged=[]
         markers={'unchanged':unchanged} if checkpoint else {}
         omitted=0
-        cache={'__pycache__', 'node_modules', '.pytest_cache', '.git', '.cache', '.venv'}
+        cache={'__pycache__', 'node_modules', '.pytest_cache', '.git', '.cache', '.venv', '.relay-home'}
         def record_error(_):
             nonlocal omitted
             omitted+=1
@@ -879,10 +1044,12 @@ def authorize(channel, event_id, event, *, native=False):
         return reply == b'1'
 
 
-def mcp(access, event_id, channel=None, tool_socket=None, *, dynamic_steps=False):
+def mcp(access, event_id, channel=None, tool_socket=None, *, dynamic_steps=False, agent_permits=False):
     structured = bool(channel)
     if structured and (access != 'exec' or not channel):
         raise ValueError('invalid command mode')
+    if agent_permits and not tool_socket:
+        raise ValueError('agent calls require a permit channel')
     if dynamic_steps and (access != 'exec' or structured or not tool_socket):
         raise ValueError('dynamic steps require a gated execution copy')
     fields={'list_files':{'path':'string'}, 'view_image':{'path':'string'},
@@ -950,7 +1117,7 @@ def mcp(access, event_id, channel=None, tool_socket=None, *, dynamic_steps=False
                     required=required.get(name,list(properties)),additionalProperties=False))
                 if name in parallel_tools:
                     tool['annotations']={'readOnlyHint':True}
-                if dynamic_steps and name != 'relay_step':
+                if (dynamic_steps or agent_permits) and name != 'relay_step':
                     tool['inputSchema']['properties']['_relay_permit'] = dict(type='string', pattern='^[0-9a-f]{32}$')
                 tools.append(tool)
             result={'tools':tools}
@@ -962,7 +1129,7 @@ def mcp(access, event_id, channel=None, tool_socket=None, *, dynamic_steps=False
                 f = req['params']['name']
                 a = req['params'].get('arguments', {})
                 binding = {}
-                if dynamic_steps and f != 'relay_step' and isinstance(a, dict) and '_relay_permit' in a:
+                if (dynamic_steps or agent_permits) and f != 'relay_step' and isinstance(a, dict) and '_relay_permit' in a:
                     a = a.copy()
                     token = a.pop('_relay_permit')
                     if not isinstance(token, str) or not re.fullmatch('[0-9a-f]{32}', token):
@@ -1233,27 +1400,42 @@ def mcp(access, event_id, channel=None, tool_socket=None, *, dynamic_steps=False
         pool.shutdown(wait=True, cancel_futures=False)
 
 def main():
-    global PRIVATE_LOOPBACK
+    global PRIVATE_LOOPBACK, registry_service
     if sys.argv[1:2] == ['mcp']:
         if sys.argv[-1:] == ['--private-loopback']:
             PRIVATE_LOOPBACK = True
+            sys.argv.pop()
+        agent_permits = sys.argv[-1:] == ['--agent-permits']
+        if agent_permits:
             sys.argv.pop()
         dynamic_steps = sys.argv[-1:] == ['--dynamic-steps']
         if dynamic_steps:
             sys.argv.pop()
         if len(sys.argv) not in (4,5,6):
             raise ValueError('invalid MCP arguments')
-        mcp(*sys.argv[2:], dynamic_steps=dynamic_steps)
+        mcp(*sys.argv[2:], dynamic_steps=dynamic_steps, agent_permits=agent_permits)
         return
     last_id = last_reply = None
+    source = sys.stdin.buffer
+    def publish(line):
+        print(line, flush=True)
+    configure_downloads()
+    if PACKAGES:
+        import runpy
+        if not PRIVATE_LOOPBACK or [name for _, name in socket.if_nameindex()] != ['lo']:
+            raise RuntimeError('package service requires an isolated network')
+        service = runpy.run_path(str(pathlib.Path(__file__).resolve().with_name('registry.py')))
+        registry_service = service['Registry']()
+        publish = service['emit']
+        source = registry_service.lines(source)
     try:
-        for line in sys.stdin.buffer:
+        for line in source:
             rpc_id=None
             try:
                 q=json.loads(line)
                 rpc_id=q.pop('rpc_id',None)
                 if rpc_id is not None and rpc_id==last_id:
-                    print(last_reply,flush=True)
+                    publish(last_reply)
                     continue
                 res=dispatch(q)
             except Exception as exc:
@@ -1263,8 +1445,10 @@ def main():
             reply=json.dumps(res, separators=(',', ':'))
             if rpc_id is not None and q.get('op')=='poll':
                 last_id,last_reply=rpc_id,reply
-            print(reply,flush=True)
+            publish(reply)
     finally:
+        if registry_service:
+            registry_service.close()
         discard_sync()
         for client in (candidate, terminal):
             if client:

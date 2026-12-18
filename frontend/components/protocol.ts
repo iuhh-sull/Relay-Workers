@@ -1,3 +1,4 @@
+import type {AgentReport,Applied,Compute,ComputeInput,ResourceSample} from '../../shared/compute.js'
 import type {GatewayFlags} from '../../shared/gateway.js'
 export type Data = Record<string, unknown>
 export type Provider = GatewayFlags & {effective_continuity?:Data;id:string; model:string; efforts?:string[]; host?:string; paused?:boolean; models?:string[]}
@@ -11,11 +12,11 @@ export type StorageSummary={folder:string;fallback?:'occupied'|'space'|'unavaila
 export type WorkspaceAccess='read'|'write'|'exec'
 export type WorkspaceMode='auto'|'commands'|'confirm'
 type ProjectCapacity=import("../../shared/project-capacity.js").ProjectCapacity
-export type WorkspaceSummary={capacity?:ProjectCapacity,include_skills?:boolean,trust_instructions?:boolean,public_search?:boolean,files_only?:boolean,bundle:string,assistant_id:string,provider:string,access:WorkspaceAccess,mode:WorkspaceMode,version:number,count:number,bytes:number}
+export type WorkspaceSummary={persistent_default?:boolean,compute?:ComputeInput,lock_manifest?:boolean,capacity?:ProjectCapacity,include_skills?:boolean,trust_instructions?:boolean,public_search?:boolean,files_only?:boolean,bundle:string,assistant_id:string,provider:string,access:WorkspaceAccess,mode:WorkspaceMode,version:number,count:number,bytes:number}
 type CopyFinding={file:string,reason:string,line?:number,column?:number}
 export type CopyReport={warnings:CopyFinding[],restricted:CopyFinding[],warning_count:number,restricted_count:number}
-export type ProjectProposal={capacity?:ProjectCapacity,public_search?:boolean,selected_files?:{file:string}[],folder:string,bundle?:string,access:WorkspaceAccess,mode:WorkspaceMode}
-export type Page = {storage?:StorageSummary;workspaces?:WorkspaceSummary[];profile_issue?:string; jobs:Job[]; roles:string[]; providers:Provider[]; total?:number; hasMore?:boolean; demo?:boolean
+export type ProjectProposal={compute?:ComputeInput,ignore?:string,include?:string,lock_manifest?:boolean,capacity?:ProjectCapacity,public_search?:boolean,selected_files?:{file:string}[],folder:string,bundle?:string,access:WorkspaceAccess,mode:WorkspaceMode}
+export type Page = {compute_defaults?:ComputeInput;storage?:StorageSummary;workspaces?:WorkspaceSummary[];profile_issue?:string; jobs:Job[]; roles:string[]; providers:Provider[]; total?:number; hasMore?:boolean; demo?:boolean
   bucket?:Bucket; history_version?:number; reset_history?:boolean; moves?:{id:string;bucket:Bucket|'purged';version:number}[]
   cleanup?:{id:string;version:number}[]}
 export type Message = {id:string; message:string; delivery_state?:'claimed'|'uncertain'; delivery_id?:string;upgrading?:boolean}
@@ -32,6 +33,10 @@ export type RetryNotice={
   scope?:'request'|'site'|'model';retry_index?:number;retry_limit?:number
 }
 export type Detail = Omit<Job,'id'|'title'> & GatewayFlags & {
+  changes?:import('../../shared/change-preview.js').ChangePreview
+  execution_phase?:import('../../shared/execution-phase.js').ExecutionPhase
+  compute?:Compute;applied_compute?:Applied;resources?:ResourceSample;agents?:AgentReport
+  oom?:{at:number,memory_gib?:number,attempted:boolean,checkpoint?:number}
   collection?:import('./collection.js').CollectionSummary
   recovery?:{mode:'manual'|'safe'|'autonomous',saved:boolean,pending:number,uncertain:boolean,messages:number,can_recover:boolean,can_owner_resume?:boolean,blocked?:string,previous_error?:string,attempts:number,next_at?:number}
   persistent?:{state:string,advances:number,stage:number,stages:number,limit:number,reason?:string,next_at?:number}
@@ -118,13 +123,15 @@ export function draft(d:Detail,text:string,lease?:Lease,messageId?:string) {
 }
 
 // Limit HTTP calls to the current panel instance. Never retry a write on transport failure.
-type Route='storage'|'shutdown'|'list'|'detail'|'confirm'|'new'|'bind'|'screen'|'keys'|'control'|'draft'|'close'|'cancel'|'action'|'effort'|'rebuild'|'recover'|'progress'|'attach'
+type Route='renderFile'|'storage'|'shutdown'|'list'|'detail'|'confirm'|'new'|'bind'|'screen'|'keys'|'control'|'draft'|'close'|'cancel'|'action'|'effort'|'rebuild'|'recover'|'progress'|'attach'
 export async function post<T=Data>(route:Route, body:Data={}, upload?:Blob, cancel?:AbortSignal):Promise<T> {
   if(upload&&route!=='new'&&route!=='bind')throw Error('仅可提交任务副本')
   const raw=upload?'':JSON.stringify(body)
-  if (raw.length>(route==='new'||route==='bind'?12*1024*1024:route==='action'?262144:65536)) throw Error('输入超过面板长度限制')
+  if (raw.length>(route==='new'||route==='bind'?12*1024*1024:route==='action'?(body.action==='local_workspace'?16*1024*1024:262144):65536)) throw Error('输入超过面板长度限制')
   const timeout=AbortSignal.timeout(
     upload?120000:route==='detail'?60000:
+    route==='action'&&body.action==='local_images'?3600000:
+    route==='action'&&body.action==='local_render'?90000:
     route==='storage'?(body.op==='apply'?3600000:body.op==='pick'?190000:60000):
     route==='action'&&(body.action==='local_workspace'||body.action==='local_workspace_sync'||body.action==='local_collection')?(body.op==='pick'?190000:3600000):
     route==='action'&&['local_rebuild_preview','local_reopen'].includes(String(body.action))||route==='rebuild'||route==='recover'?3600000:

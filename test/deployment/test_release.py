@@ -56,10 +56,15 @@ class ReleaseManifest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             package = verify_archive(Path(folder), dist / name, checksums[name])
             self.assertTrue((package / '.agents/plugins/marketplace.json').is_file())
+            for entry in ('一键安装.cmd', 'Install-Relay.ps1', '一键升级.cmd', '一键回退.cmd',
+                          'Switch-RelayVersion.ps1', 'COMPUTE.md', 'IMAGES.md', 'RENDER.md'):
+                self.assertTrue((package / entry).is_file(), entry)
             self.assertEqual((package / 'LICENSE').read_bytes(), (ROOT / 'LICENSE').read_bytes())
             plugin = package / 'plugins/relay-workers'
             self.assertEqual(json.loads((plugin / '.codex-plugin/plugin.json').read_text())['version'], version)
             self.assertEqual(json.loads((plugin / 'profiles.json').read_text())['providers'], {})
+            skill = 'skills/relay-workers/SKILL.md'
+            self.assertEqual((plugin / skill).read_bytes(), (ROOT / 'plugins/relay-workers' / skill).read_bytes())
 
 
 if __name__ == '__main__':

@@ -1,0 +1,6 @@
+interface:
+  display_name: "外部子代理"
+  short_description: "按任务授权分派外部助手，跟踪回执、核对恢复进度并独立审查成果"
+  default_prompt: "使用 $relay-workers 在已授权的项目中自行选择每单的文件、执行和搜索权限，按需派单并跟进，最后核对成果。"
+policy:
+  allow_implicit_invocation: true

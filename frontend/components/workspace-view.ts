@@ -1,4 +1,6 @@
 import {persistentMarkup} from './workflow-view.js'
+import {treeMarkup} from './import-tree.js'
+import type {ManifestRow} from '../../shared/copy-manifest.js'
 import {t} from './i18n.js'
 import {btn,copyReportMarkup,e} from './view.js'
 import type {CopyReport,WorkspaceMode,WorkspaceSummary} from './protocol.js'
@@ -9,7 +11,7 @@ export const startLabel=(mode:WorkspaceMode)=>mode==='confirm'?'导入并核对'
 export const amount=(bytes:number)=>bytes<1024?bytes+' B':bytes<1048576?Math.ceil(bytes/1024)+' KiB':(bytes/1048576).toFixed(1)+' MiB'
 export function summary(w:WorkspaceSummary){
   return [w.assistant_id==='default'?t('默认助手'):w.assistant_id,w.provider,t(accessLabels[w.access]),
-    t(modeLabels[w.mode]),...(w.files_only?[t('仅指定文件')+' ('+w.count+')']:[]),
+    t(modeLabels[w.mode]),...(w.compute?.workspace_cli?[t('工作区 CLI')]:[]),...(w.persistent_default?[t('持久开发')]:[]),...(w.files_only?[t('仅指定文件')+' ('+w.count+')']:[]),
     ...(w.trust_instructions?[t('自动导入说明和技能')]:[]),t(w.public_search?'公开搜索已开启':'公开搜索已关闭')].join(' · ')
 }
 export function option(value:string,label:string,selected=false){
@@ -34,7 +36,7 @@ export function workspaceHome(items:WorkspaceSummary[]){
 }
 export type ProjectNotes={file:string,text:string,truncated:boolean}
 export type ProjectSkip={ignored:number,limit:number,oversize:number,unsafe:number}
-export type ProjectPreview=Partial<CopyReport>&{bundle:string,version:number,identity:string,count:number,bytes:number,notes:ProjectNotes[],note_count?:number,skipped:ProjectSkip,suggestions:string,files:string[],copy_report?:CopyReport}
+export type ProjectPreview=Partial<CopyReport>&{bundle:string,version:number,identity:string,count:number,bytes:number,notes:ProjectNotes[],note_count?:number,skipped:ProjectSkip,suggestions:string,files:string[],copy_report?:CopyReport,manifest?:ManifestRow[],preview_sha256?:string}
 export function skippedNotice(s?:ProjectSkip){
   if(!s)return ''
   const names={ignored:'忽略规则',oversize:'文件过大',limit:'超过容量',unsafe:'受限文件'}
@@ -60,5 +62,5 @@ export function previewMarkup(p:ProjectPreview,selected:Set<string>,trusted=fals
      p.notes.length?`<section class="workNotes"><strong>选择项目说明</strong><p>勾选后会随副本交给助手。</p>
       ${p.notes.map((note,i)=>`<div><label><input type="checkbox" data-note="${i}" ${selected.has(note.file)?'checked':''}><code>${e(note.file)}</code></label>
         <details><summary>查看内容</summary><pre>${e(note.text)}</pre>${note.truncated?'<small>仅显示开头部分</small>':''}</details></div>`).join('')}</section>`:''}
-    <details><summary>查看文件清单</summary><pre>${e(p.files.join('\n'))}</pre></details>`
+    ${p.manifest?treeMarkup():'<details><summary>查看文件清单</summary><pre>'+e(p.files.join('\n'))+'</pre></details>'}`
 }

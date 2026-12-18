@@ -1,3 +1,4 @@
+import {renderFile} from './render.js';
 import {prepareRun} from './run.js';
 import {collectResult} from './collection.js';
 import {trackCopy} from '../permissions/copy-progress.js';
@@ -28,6 +29,7 @@ export function diskAction(q:Record<string,any>){
   'local_compare','local_next_stage','local_peer_review','local_transfer','worker_review','worker_verify'].includes(q.action);
 }
 export function download(route:string,q:any){
+ if(route==='renderFile')return renderFile(q);
  if(route==='recovery-file')return recoveryFile(q);
  if(route==='recovery-zip')return recoveryArchive(q);
  const r=read(q.id);

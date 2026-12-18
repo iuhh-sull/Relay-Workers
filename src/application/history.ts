@@ -1,3 +1,4 @@
+import {computeUsage} from '../orchestration/compute.js';
 import {releaseAssets} from '../permissions/asset-store.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -42,6 +43,7 @@ function folderFor(id:string){
 }
 function ensureStopped(s:Store,id:string,expected:number){
  const {phase}=head(s,id,expected);
+ if(computeUsage(s).items.some(i=>i.job_id===id))fail('任务仍在渲染或释放运行环境，请稍后刷新');
  if(!terminal.includes(phase))fail('会话尚未结束，请先保存并结束或取消任务');
  const r=current(s,id);
  if((r.pid&&running(r.pid))||s.db.prepare('SELECT 1 FROM leases WHERE job=?').get(id))
@@ -80,6 +82,7 @@ function erase(s:Store,id:string){
   .run('preview:'+id,'transfer:link:'+id,'transfer:preview:'+id,'tool-index:'+id,
    'review:'+id+':*','peer-review:'+id+':*','next-stage:'+id+':*');
  db.prepare('DELETE FROM meta WHERE key IN (?,?,?,?,?)').run('auto:recover:'+id,'collection:'+id,'persistent:'+id,'staging:'+id,'persistent:active:'+id);
+ db.prepare('DELETE FROM meta WHERE key IN (?,?)').run('render:'+id,'sample:'+id);
  db.prepare('DELETE FROM tasks WHERE id=?').run(id);
  return fileRecord(s,id,'purged',!!folder);
 }

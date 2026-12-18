@@ -1,3 +1,4 @@
+import {taskCompute} from './sandbox.js';
 import {writeSnapshot} from '../permissions/input-snapshot.js';
 import {randomUUID} from 'node:crypto';
 import fs from 'node:fs';
@@ -109,6 +110,7 @@ export function commitDraft<T>(r:RecordJob,q:Pick<Payload,'expected_version'|'re
    const now=Date.now(),revision=prior.revision+1;
    const next:Scheduled={...prior,job,staged,revision,event:q.expected_version+1,context:{...prior.context,
     projectId:job.bundle,workspaceVersion,bundleBind:{operation_id,revision}}};
+   if(job.compute)next.compute=taskCompute(job.compute);
    if(files.copy_report)next.context!.copyReport=files.copy_report;
    delete next.context!.projectProposal;
    if(!job.command_review)delete next.context!.commandRules;

@@ -49,6 +49,8 @@ else:raise ValueError()
 for k,entry in state(dst).items():
     for c in entry['commands']:
         if not any((dst/d/c).is_file() and os.access(dst/d/c,os.X_OK) for d in ('usr/bin','usr/local/bin')):raise RuntimeError('entry unavailable')
-installer['check_image'](dst)
+manifest=dst/'usr/local/codex-package.json'
+version=(json.loads(manifest.read_text())['version'] if manifest.exists() else installer['VERSION'])
+installer['check_image'](dst, version)
 installer['activate'](base,dst)
 print(json.dumps({'active':True,'components':list(state(dst))}))

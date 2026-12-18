@@ -6,7 +6,7 @@
 
 | 序号 | 名称 | 说明 | 类型 | CLI 默认值 | Relay 默认值 | 风险 | 交互式站点的适配情况 |
 |---:|---|---|---|---|---|---|---|
-| 1 | agents | 设置原生多助手的线程、角色与并发限制 | object | 规范未列出，需由客户端判定 | 未覆盖 | 高 | 当前运行适配器不装配此项 |
+| 1 | agents | 设置原生多助手的线程、角色与并发限制 | object | 规范未列出，需由客户端判定 | 默认关闭，使用 compute.agents 设置数量、深度和并发 | 高 | 在工作区或任务资源中设置，启动时应用 |
 | 2 | allow_login_shell | 允许 Shell 工具使用登录环境 | boolean | true | 原生命令关闭登录 Shell | 高 | 按沙箱启动策略固定 |
 | 3 | allow_symlinked_codex_home | 允许 macOS 沙箱通过符号链接写入配置根目录 | boolean | 规范未列出，需由客户端判定 | 未覆盖 | 高 | 当前运行适配器不装配此项 |
 | 4 | analytics | 控制客户端统计上报，独立于自定义遥测导出 | object | 规范未列出，需由客户端判定 | {"enabled":false} | 高 | 按沙箱启动策略固定 |
@@ -39,7 +39,7 @@
 | 31 | experimental_realtime_ws_startup_context | 替换实时 WebSocket 启动上下文 | string | 规范未列出，需由客户端判定 | 未覆盖 | 常规 | 当前运行适配器不装配此项 |
 | 32 | experimental_thread_store | 选择实验性线程存储方式 | object | 规范未列出，需由客户端判定 | 未覆盖 | 高 | 当前运行适配器不装配此项 |
 | 33 | experimental_use_unified_exec_tool | 切换实验性统一执行工具 | boolean | 规范未列出，需由客户端判定 | 未覆盖 | 常规 | 当前运行适配器不装配此项 |
-| 34 | features | 按名称开启或关闭客户端特性 | object | null | 允许直接执行时开启 Shell 和统一执行，关闭应用、插件、钩子、多助手、目标、图像生成与记忆 | 高 | 按沙箱启动策略固定 |
+| 34 | features | 按名称开启或关闭客户端特性 | object | null | 允许直接执行时开启 Shell 和统一执行，按任务启用多助手，关闭应用、插件、钩子、目标、图像生成与记忆 | 高 | 按沙箱启动策略固定 |
 | 35 | feedback | 允许收集和提交反馈 | object | {"enabled":true} | {"enabled":false} | 常规 | 按沙箱启动策略固定 |
 | 36 | file_opener | 选择终端中可点击文件链接的打开方式 | string | 规范未列出，需由客户端判定 | 未覆盖 | 常规 | 当前运行适配器不装配此项 |
 | 37 | forced_chatgpt_workspace_id | 限制可登录的 ChatGPT 工作区 | string\|array | null | 未覆盖 | 常规 | 当前运行适配器不装配此项 |

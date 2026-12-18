@@ -127,9 +127,9 @@ test('默认十二个意图在同一 MCP 会话执行真实派单、续作、进
  for(const {id,status} of jobs)if(status!=='cancelled')await post('cancel',{id});
 });
 
-test('full 兼容模式暴露 38 项，四个判别工具声明各分支字段与必填约束',async t=>{
+test('full 兼容模式暴露 40 项，四个判别工具声明各分支字段与必填约束',async t=>{
  const {tools,check}=await setup(t,true);
- assert.equal(tools.length,38);
+ assert.equal(tools.length,40);
  const disabled={assistant_config:'projects',worker_permissions:'approve',worker_extensions:'enable',worker_memory:'cleanup'};
  for(const [name,op] of Object.entries(disabled)){
   const schema=tools.find(t=>t.name===name).inputSchema;

@@ -9,7 +9,7 @@ const {outputFiles}=await build({stdin:{resolveDir:process.cwd(),contents:[
 ].join('\n')},write:false,platform:'node',bundle:true,format:'esm'})
 const {consoleLayout,ScreenBuffer,consume,ConsoleView}=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].contents).toString('base64'))
 
-test('正式交互任务默认显示终端，选择按任务和浏览器标签页保留，草稿与非 CLI 保留对话',t=>{
+test('交互任务默认显示对话，终端选择按任务和浏览器标签页保留，草稿与非 CLI 保留对话',t=>{
   const memory=new Map()
   const descriptor=Object.getOwnPropertyDescriptor(globalThis,'sessionStorage')
   Object.defineProperty(globalThis,'sessionStorage',{configurable:true,value:{
@@ -26,20 +26,20 @@ test('正式交互任务默认显示终端，选择按任务和浏览器标签�
     assert.equal(layout.initial({...d,...change},true),'chat')
   }
   assert.equal(layout.initial(d,false),'chat')
-  layout.choose({...d,status:'awaiting_confirmation'},'chat')
-  assert.equal(layout.initial(d,true),'terminal')
+  layout.choose({...d,status:'awaiting_confirmation'},'terminal')
+  assert.equal(layout.initial(d,true),'chat')
   layout.choose(d,'chat')
   layout.choose(d,'changes')
   assert.equal(layout.initial({...d,status:'answered'},true),'chat')
   assert.equal(consoleLayout().initial(d,true),'chat')
-  assert.equal(layout.initial({...d,job_id:'2'},true),'terminal')
   layout.choose(d,'terminal')
   assert.equal(consoleLayout().initial(d,true),'terminal')
+  assert.equal(layout.initial({...d,job_id:'2'},true),'chat')
   Object.defineProperty(globalThis,'sessionStorage',{configurable:true,get(){throw Error('disabled')}})
   const privateMode=consoleLayout()
-  assert.equal(privateMode.initial(d,true),'terminal')
-  privateMode.choose(d,'chat')
   assert.equal(privateMode.initial(d,true),'chat')
+  privateMode.choose(d,'terminal')
+  assert.equal(privateMode.initial(d,true),'terminal')
 })
 
 test('终端帧记录当时行列，摘要只含尺寸，重连保留原始顺序并兼容旧帧',async()=>{
@@ -57,7 +57,7 @@ test('终端帧记录当时行列，摘要只含尺寸，重连保留原始顺�
   assert.deepEqual(writes,[['2',26],['3',undefined]])
 })
 
-test('只读终端按 PTY 尺寸重放，忽略非法尺寸，保持纯黑底并允许查询背景色',async t=>{
+test('只读终端按 PTY 尺寸重放，忽略非法尺寸，保留主题配色并允许 CLI 查询',async t=>{
   const writes=[],frames=new ScreenBuffer()
   let term
   class Terminal{
@@ -88,6 +88,9 @@ test('只读终端按 PTY 尺寸重放，忽略非法尺寸，保持纯黑底并
   assert.equal(term.osc[11]('#ffffff'),true)
   assert.equal(term.osc[10]('?;?'),false)
   assert.equal(term.osc[10]('#eeeeee;#ffffff'),true)
+  assert.equal(term.osc[10]('#ffffff'),true)
+  assert.equal(term.osc[12]('?'),false)
+  assert.equal(term.osc[12]('#ffffff'),true)
   assert.equal(term.options.disableStdin,true)
   view.stop()
 })

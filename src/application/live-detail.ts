@@ -1,4 +1,7 @@
 import {persistentInfo} from './persistent.js';
+import {executionPhase} from '../runtime/execution-phase.js';
+import {currentChanges} from '../runtime/change-preview.js';
+import {resources} from '../runtime/task-resources.js';
 import {workspaceSyncInfo} from '../runtime/workspace-sync.js';
 import {createHash} from 'node:crypto';
 import {messages,access,cancelled,type RecordJob} from '../state.js';
@@ -39,6 +42,8 @@ export function liveDetail(r:RecordJob,live:boolean,key:unknown,after:unknown){
   "SELECT 1 FROM events WHERE job=? AND seq>? AND seq<=? AND kind GLOB 'message.*' LIMIT 1"
  ).get(id,Number(after),r.event!);
  const fields={
+  execution_phase:rehearsal?undefined:executionPhase(r),
+  compute:r.compute,applied_compute:r.context?.appliedCompute,resources:resources(r),agents:r.context?.agents,changes:currentChanges(r),oom:r.context?.oom,
   persistent:persistentInfo(r),...recordState(s,id),event:r.event,updated:r.updated,usage:r.meter,activity:r.activity.slice(-4),history:r.activity,
   interactions:r.interactions??0,preview_text:r.preview_text,retry:r.retry,limit:r.limit,error:r.error,
   partial_text:r.partial_text,permission_notice:r.context?.permissionNotice,scope_conflict:activeIssue(r),workspace_notice:projectAccess(r).notice,

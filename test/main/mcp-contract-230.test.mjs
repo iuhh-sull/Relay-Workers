@@ -36,7 +36,7 @@ const job_id=randomUUID(),ref={job_id},write={expected_version:0,operation_id:ra
 const job={task:'sample',provider:'xingchi',approved_providers:['xingchi'],classification:'public'};
 for(const full of [false,true])test((full?'完整':'默认')+'模式声明具体类型、分支条件和必填字段',async t=>{
  const {tools,valid,call}=await start(t,full);
- assert.equal(tools.length,full?38:12);
+ assert.equal(tools.length,full?40:12);
  for(const {name,inputSchema} of tools){
   assert.equal(inputSchema.type,'object');
   assert.equal(inputSchema.additionalProperties,false);
@@ -76,6 +76,19 @@ for(const full of [false,true])test((full?'完整':'默认')+'模式声明具体
  config({op:'set',...write,values:{model:'tiny'}});
  const get=await call(full?'assistant_config':'worker_admin',full?{}:{area:'config',params:{}},false);
  assert.equal(get.assistant_id,'default');
+ const images=full?'worker_images':'worker_admin';
+ const imageArgs=params=>full?params:{area:'images',params};
+ valid(images,imageArgs({op:'ensure',name:'dev',packages:['jq'],package_managers:true}));
+ valid(images,imageArgs({op:'ensure',name:'dev',packages:['jq'],host_folder:'other'}),false);
+ valid(images,imageArgs({op:'status'}),false);
+ valid(images,imageArgs({op:'rollback',name:'dev'}));
+ if(process.platform!=='win32'){
+  const catalog=await call(images,imageArgs({op:'list'}),false);
+  assert.equal(catalog.available,false);
+  assert.deepEqual(catalog.items,[]);
+ }
+ const render={op:'list',job_id};
+ valid(full?'worker_render':'worker_control',full?render:{op:'render',params:render});
  if(!full){
   valid('worker_control',{op:'recover',...ref,...write});
   valid('worker_control',{op:'pause',...ref},false);

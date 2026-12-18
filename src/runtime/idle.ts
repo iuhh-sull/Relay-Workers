@@ -47,7 +47,7 @@ function wakeInput(r:RecordJob,revision:number,message:string){
  requireActive(r);
  const cp=readCheckpoint(r.id)?.record;
  if(!cp||cp.id!==r.id||cp.reply!==r.reply||cp.revision!==revision||cp.generation!==r.generation||
-    cp.provider!==r.provider||cp.model!==r.model||cp.staged!==r.staged||!isDeepStrictEqual(cp.job,r.job)||
+    cp.provider!==r.provider||cp.model!==r.model||cp.staged!==r.staged||!isDeepStrictEqual(cp.job,r.job)||!isDeepStrictEqual(cp.compute,r.compute)||
     !isDeepStrictEqual(cp.result,r.result)||!isDeepStrictEqual(cp.meter,r.meter)||
     !isDeepStrictEqual(cp.context?.workspaceLayers,c.workspaceLayers)||cp.interactions!==r.interactions||!cp.context?.restorable||cp.context.binding!==c.binding||
     cp.context.deadline!==c.deadline||cp.context.configVersion!==c.configVersion)

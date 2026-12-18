@@ -1,3 +1,5 @@
+import {verifyPins} from './copy-filter.js';
+import {computeInput,checkDelegation} from '../config/compute.js';
 import {maxCapacity,validCapacity,standardCapacity} from '../../shared/project-capacity.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -20,6 +22,7 @@ export const projectCapacity=z.strictObject({
  total_mib:z.int().min(1).max(maxCapacity.total_mib)
 }).refine(validCapacity,'单文件上限不能超过总容量');
 export const projectOptions={
+ persistent_default:z.boolean().optional(),compute:computeInput.optional(),include:z.string().max(131072).optional(),lock_manifest:z.boolean().optional(),
  capacity:projectCapacity.optional(),
  include_skills:z.boolean().optional(),
  trust_instructions:z.boolean().optional(),
@@ -30,7 +33,8 @@ export const projectOptions={
  ignore:z.string().max(131072).default('')
 };
 export const workspaceSchema=z.strictObject({
- ...projectOptions,bundle:projectId,folder:z.string().min(1).max(2048),
+ ...projectOptions,rules_sha256:z.string().regex(/^[0-9a-f]{64}$/).optional(),
+ pins:z.array(z.strictObject({file:z.string().max(200),bytes:z.int().nonnegative(),sha256:z.string().regex(/^[0-9a-f]{64}$/)})).max(maxCapacity.files).optional(),bundle:projectId,folder:z.string().min(1).max(2048),
  file_scope:z.array(z.string().min(1).max(200)).min(1).max(maxCapacity.files).optional(),
  identity:z.string().length(64),destination:z.string().length(64),
  continuous_from:z.int().positive().optional(),import_version:z.int().positive().optional(),
@@ -97,8 +101,8 @@ export function allWorkspaces(s=store()){
   .sort((a,b)=>b.updated-a.updated);
 }
 // The MCP inventory is intentionally smaller than the local workbench view.
-export function publicWorkspace({bundle,provider,assistant_id,access,mode,count,bytes,version,capacity,public_search,file_scope,trust_instructions}:Workspace){
- return {bundle,provider,assistant_id,access,mode,public_search:public_search===true,trust_instructions:trust_instructions===true,
+export function publicWorkspace({bundle,provider,assistant_id,access,mode,count,bytes,version,capacity,compute,public_search,file_scope,lock_manifest,trust_instructions,persistent_default}:Workspace){
+ return {bundle,provider,assistant_id,access,mode,compute,lock_manifest,persistent_default,public_search:public_search===true,trust_instructions:trust_instructions===true,
   files_only:!!file_scope,count,bytes,version,capacity:capacity??standardCapacity};
 }
 export function inboxBundles(){
@@ -139,7 +143,7 @@ export function writeWorkspace(s:Store,item:Item,expected:number){
   // Turning it off invalidates the directory grant, including pending syncs.
   const trusted=item.trust_instructions;
   const grant=(w:Workspace)=>JSON.stringify([w.identity,w.destination,w.provider,w.assistant_id,
-   w.mode,w.access,w.ignore,!!w.public_search,w.file_scope,
+   w.mode,w.access,w.ignore,w.include,w.rules_sha256,w.pins,!!w.compute?.workspace_cli,!!w.public_search,w.file_scope,
    trusted?null:[w.notes,!!w.include_skills,!!w.trust_instructions]]);
   const noReduction=accessLevels.indexOf(prior.access)<=accessLevels.indexOf(item.access)&&
    (prior.mode===item.mode||item.mode==='auto')&&(!prior.public_search||item.public_search);
@@ -147,7 +151,7 @@ export function writeWorkspace(s:Store,item:Item,expected:number){
    item={...item,continuous_from:prior.continuous_from??prior.version};
  }
  const k=key(s,bundle);
- const record:Item|Scoped=!('revoked' in item)&&item.file_scope?
+ const record:Item|Scoped=!('revoked' in item)&&(item.file_scope||item.include||item.compute||item.lock_manifest)?
   {bundle,version:item.version,revoked:true,scoped:item}:item;
  s.db.prepare('INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
   .run(k,s.vault.seal(k,record));
@@ -172,13 +176,15 @@ export function workspaceIssue(w:Workspace,j:Job,provider?:Provider){
 }
 // New jobs and incremental syncs must use the same saved import policy.
 export function projectSourceOptions(w:Workspace){
- return {excludePrivate:true,expectedIdentity:w.identity,notes:w.notes,ignore:w.ignore,capacity:w.capacity,
+ return {excludePrivate:true,workspace_cli:w.access==='exec'&&w.mode!=='commands'&&!!w.compute?.workspace_cli,expectedIdentity:w.identity,include:w.include,rules_sha256:w.rules_sha256,notes:w.notes,ignore:w.ignore,capacity:w.capacity,
   include_skills:w.include_skills??false,trust_instructions:w.trust_instructions};
 }
 export function projectFiles(w:Workspace,j:Job,provider?:Provider){
  const issue=workspaceIssue(w,j,provider);
  if(issue)fail(issue);
+ if(j.compute)checkDelegation(j.compute,w.compute);
  const {files}=readProjectSource(w.folder,{...projectSourceOptions(w),selected:j.selected_files});
+ verifyPins(w.pins,files,!!j.selected_files);
  if(!files.size)fail('未找到可交付的项目文件，请检查忽略规则或在工作台重新导入');
  return files;
 }

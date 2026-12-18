@@ -5,7 +5,7 @@ description: 根据任务自主调度已授权工作区的外部助手，选择�
 
 # 调度外部助手
 
-## 2.3.1 首选流程
+## 2.4.0 首选流程
 
 已有工作区名称或原任务编号时，直接调用对应工具。默认和完整模式均提供这三个入口。只在缺少名称、站点或需要额外证据时调用发现与诊断工具。
 
@@ -22,6 +22,17 @@ description: 根据任务自主调度已授权工作区的外部助手，选择�
 - `worker_collect` 默认按本机预设处理。只看清单传 `op:"inspect"`。按 offset 和 limit 分页。collected 指已保存到任务库，merged 指本机工作区内容已一致。检查 pending、omitted、conflicts 和 complete，有缺失时不可声称代码已同步。需要确认冲突时给用户打开「变更与测试」的入口。
 - `worker_message({job_id,message,delivery:"auto"})` 同样可用。默认等待 6 秒，可设 wait_ms 为 0 到 30000。queued 或 claimed 表示尚未确认，后台按队列处理。accepted 表示客户端已收到。等待期间和送达后 30 秒内自动去重同文，确需重复同文时传新的 operation_id。结果未知时先核对持久回执，不重复发起可能已执行的操作。
 - 遇到参数错误先看 issues 和 correction。示例有占位值，按 replace_fields 填入用户已授权的范围。
+
+## 直接在工作区运行 CLI
+
+默认使用项目或镜像里已有的 Linux 工具。新建自动执行项目默认开启工作区 CLI。授权后可直接运行项目脚本、二进制、测试和构建工具，无需用户接管终端或逐个注册软件。先看 `worker_discover(view="list")` 返回的已有项目及权限。已有项目沿用原授权，复用时省略 preset，避免重置细项。
+
+- 首次登记按需要选 `preset`。只读审查为 `review`，标准开发为 `standard`，自主分工和公开检索为 `autonomous`。用户明确授权全开时可用 `worker_run({folder:"D:/Projects/demo",task:"构建并测试",preset:"all_allow"})`。全开包括直接执行、公开搜索、子代理、白名单下载、GPU 探测、独立渲染和默认持久开发。合并回原目录仍按工作区设置。
+- 自定义例子为 `compute:{agents:{max_threads:3,max_depth:2,concurrency:3},memory_gib:16,cpu_auto:true,workspace_cli:true,packages:true}`。并发包含父请求。子代理继承文件、工具和站点范围，费用计入父任务总预算。项目文件可用 include、ignore、selected_files 和 lock_manifest 限定。锁定后不增补未选文件。
+- 已授权下载时，pip、npm 使用任务内软件源通道。其他程序可从 `$RELAY_REGISTRY_URL/域名/路径` 下载公开依赖。仅使用已授权的公开 HTTPS 域名。不要发送凭据、项目内容或隐私路径。
+- 缺少命令时，主端先查 `worker_admin({area:"images",params:{op:"list"}})`。旧镜像缺包管理器或 GPU 目录，可一次调用 `worker_admin({area:"images",params:{op:"ensure",name:"devtools",package_managers:true,gpu_runtime:true}})`。按实际需要附加 `packages:["ffmpeg"]`、`pypi:["six==1.17.0"]` 或 `blender:true`。新建独立镜像默认从 default 派生。不要为无关任务下载大型软件。
+- 镜像操作返回 running 时等 retry_after_ms，将 poll 作为同一入口的 params。收到 completed 后把返回的 compute 合入本次 worker_run 的 compute。已有任务优先在原编号保存检查点再切换，旧版本继续可用。使用 check 检查更新，update 更新指定镜像，rollback 回退指定镜像。
+- 用 `worker_inspect({job_id,view:"usage"})` 或 diagnostics 核对实际运行的 applied_compute、image_commands、resources 和子代理用量。软件源通道与安装的包管理器分开核对。GPU 以实际程序回执为准。单帧 Cycles 可用 `worker_control({op:"render",params:{op:"probe",job_id}})` 检测，未经用户许可不要恢复暂停的任务。
 
 ## 每次启动进程时自行判断
 
@@ -40,7 +51,7 @@ description: 根据任务自主调度已授权工作区的外部助手，选择�
 | 核对公开 API、版本说明或文档 | 在以上任一档叠加 `network="public-search"`。先确认工作区 `public_search=true` 且助手上限允许 |
 | 无需检索或含非公开内容 | `network="disabled"`，不更改工作区授权 |
 
-新工作区默认关闭公开搜索。主端可为已脱敏且允许检索的新项目在 worker_run 传 `network="public-search"`。已有项目的授权在「管理工作区 → 项目设置」调整。已授权项目可按任务自行决定是否检索。省略网络字段沿用项目设置，兼容 `public_search` 布尔值，这两个字段只传一个即可。仅用可公开的关键词，例如 `Blender bpy.types.Mesh API`。不要把项目文件名、路径、代码或原始日志拼入检索词。公开检索由站点提供，沙箱命令保持断网。
+新工作区默认关闭公开搜索。主端可为已脱敏且允许检索的新项目在 worker_run 传 `network="public-search"`。已有项目的授权在「管理工作区 → 项目设置」调整。已授权项目可按任务自行决定是否检索。省略网络字段沿用项目设置，兼容 `public_search` 布尔值，这两个字段只传一个即可。仅用可公开的关键词，例如 `Blender bpy.types.Mesh API`。不要把项目文件名、路径、代码或原始日志拼入检索词。公开检索由站点提供。命令默认离线。依赖下载由 compute.packages 单独控制。
 
 用 worker_run 核对已授权项目中的 Blender API 用法。
 
@@ -72,7 +83,7 @@ description: 根据任务自主调度已授权工作区的外部助手，选择�
 | worker_message | auto 或 commands 项目追问用 delivery=auto，op=receipt 查回执。list 查队首，edit、remove、clear、reorder 调整队列，jobs 查看调度及等待原因。 |
 | worker_control | 默认 op=status。op=sync 增量导入新文件。可按需 pause、resume、retry、cancel、close、compact、checkpoint、recover 或 handoff。 |
 | worker_panel | 获取本机状态看板。用户希望手动接管时提供原任务链接，点击「接管到本地 CLI」。 |
-| worker_admin | 传 area 和 params。create 创建助手，config 管理配置，permissions 检查或申请权限，extensions 预览扩展，components 管理沙箱组件。子操作放在 params.op，组件使用 params.action。 |
+| worker_admin | 传 area 和 params。create 创建助手，config 管理配置，permissions 检查或申请权限，extensions 预览扩展，components 管理沙箱组件，images 管理独立工具镜像。子操作放在 params.op，组件使用 params.action。 |
 | worker_memory | 用 op 选择私有记忆操作，明确 assistant_id、project_id 或 job_id。禁止把私人记忆交给外部助手。 |
 
 除高层入口和自动消息外，要求版本的写操作使用唯一 operation_id，建议小写 UUID。新任务、助手、组件操作和新增记忆的 expected_version 为 0。修改任务使用最新 event，配置、权限及记忆使用对应记录的 version。遇到 VERSION 先核对 current_event 和回执。结果未知时不要换号重发。同一操作的重试保留原入口、编号和全部参数。遇参数错误按 issues 修正，未知站点先核对 available_providers，禁止自行更换站点。
@@ -116,7 +127,7 @@ description: 根据任务自主调度已授权工作区的外部助手，选择�
 
 ## 核验与回收
 
-检查 result、partial、export_pending 和未回收项目。按约定的 commands 和 scope 核对实际工具事件、文件哈希和退出码。review 或 verify 默认 op=inspect。保存证据用 op=record 和版本参数，取回记录用 op=get 和 event。核验不会执行回传脚本。告知本人可在工作台选择「独立审查」「比较方案」或「本人验收」。分别报告答复、执行、测试、核验和验收状态。禁止自动覆盖原件或执行不受信任的脚本。若预计继续对话，可保留已答复的会话。无需继续时用 close 释放，确需中止时用 cancel。
+检查 result、partial、export_pending 和未回收项目。按约定的 commands 和 scope 核对实际工具事件、文件哈希和退出码。review 或 verify 默认 op=inspect。保存证据用 op=record 和版本参数，取回记录用 op=get 和 event。核验不会执行回传脚本。告知本人可在工作台选择「独立审查」「比较方案」或「本人验收」。分别报告答复、执行、测试、核验和验收状态。禁止自动覆盖原件或执行不受信任的脚本。若预计继续对话，可保留已答复的会话。已答复的会话已释放模型席位。需要结束终端时用 close，休眠任务也可直接 close。确需中止时用 cancel。
 
 ## 完整模式兼容
 
@@ -127,5 +138,5 @@ description: 根据任务自主调度已授权工作区的外部助手，选择�
 - 详情使用 worker_status、worker_events、worker_result、worker_usage、worker_diagnostics、worker_review、worker_verify。
 - 追问和队列使用 worker_message、worker_queue。
 - 状态与操作使用 worker_control、worker_pause、worker_resume、worker_retry、worker_cancel、worker_close、worker_compact、worker_checkpoint、worker_recover、worker_handoff。
-- 管理使用 assistant_create、assistant_config、worker_permissions、worker_extensions、worker_components。
+- 管理使用 assistant_create、assistant_config、worker_permissions、worker_extensions、worker_components、worker_images。独立渲染使用 worker_render，直接传 params 中的字段。
 - worker_panel 和 worker_memory 保留原入口。

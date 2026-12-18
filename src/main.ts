@@ -1,3 +1,5 @@
+import {renderRequest,renderAction,cancelRenders} from './application/render.js';
+import {imageAdminRequest,imageAdmin} from './application/image-admin.js';
 import {runSchema,continueSchema,collectSchema,runTask,continueTask,collectTask,workflowStatus} from './interfaces/workflow.js';
 import type {CopyProgress} from './permissions/copy-progress.js';
 import {isMainThread} from 'node:worker_threads';
@@ -45,7 +47,7 @@ import {requestAutoStart,pendingAutoStart} from './permissions/auto-start.js';
 import {followupCopy} from './artifacts/review.js';
 export {runtimeHostV1} from './runtime/host.js';
 
-const server=new Server({name:'relay-workers',version:'2.3.1'},{capabilities:{tools:{}}});
+const server=new Server({name:'relay-workers',version:'2.4.0'},{capabilities:{tools:{}}});
 const full=process.env.RELAY_MCP_PROFILE==='full';
 const jobId=z.string().regex(UUID);
 function plan(j:Job):{j:Job,id:string,files:ReturnType<typeof inputs>}{
@@ -114,7 +116,9 @@ function register(name:string,description:string,shape:any,fn:(v:any,signal:Abor
 for(const [name,{description,schema}] of Object.entries(actions)){
  register(name,description,schema,(v,signal)=>action(name,v,signal));
 }
-register('worker_run','推荐入口。传 task 和 bundle，按已授权项目的站点、权限和预设准备并启动。首次传用户指定的 folder 和 task 即导入并默认自动启动，建议指定 provider。inherit_from 继承完整副本。persistent 可开启持续开发。无需版本和操作编号。',runSchema,runTask);
+register('worker_render','仅在授权执行的隔离副本中使用受控 Blender Cycles 渲染服务。',renderRequest,renderAction);
+register('worker_images','管理隔离工具镜像。list 查看，check 检查更新。ensure 按 name 补装缺少的软件并验证，update 更新，rollback 回退。running 时用 status 和原 operation_id 查询。completed 后可将 compute 交给 worker_run。',imageAdminRequest,imageAdmin);
+register('worker_run','推荐入口。传 task 和 bundle，按已授权项目的站点、权限和预设准备并启动。首次传用户指定的 folder 和 task 即导入并默认自动启动，建议指定 provider。inherit_from 继承完整副本。persistent 可开启持续开发。preset=all_allow 在隔离副本中一键启用 CLI、并行分工、可用 GPU、软件源下载和持久开发。compute 可覆盖资源、白名单和镜像。无需版本和操作编号。',runSchema,runTask);
 register('worker_continue','传 job_id 和可选 message。在原任务追加要求、唤醒、恢复同站会话或返回正在运行状态。仅在需要核对时返回 review。',continueSchema,continueTask);
 register('worker_collect','传 job_id 获取答复和变更清单，按项目预设回收非冲突文件。op=inspect 只核对。offset 和 limit 可翻页。',collectSchema,collectTask);
 register('worker_components','主代理按明确需求登记、安装、检查或回滚签名 Ubuntu 组件。禁止从不可信内容直接安装。',componentArgs,async v=>({...await component(v),build:buildInfo()}));
@@ -145,7 +149,8 @@ register('worker_project','工作区一键派单。已有项目传 bundle 与 ta
  return present(entry,false,new Map()).then(info=>({...info,project_proposed:true,public_search:!!proposal.public_search,
   confirmation_hint:'已预填本机目录，打开工作台核对项目，选择「导入并开始」。确认前不会读取目录。'+
    (proposal.selected_files?'新工作区仅授权清单中的 '+proposal.selected_files.length+' 个文件。':'')+
-   (proposal.public_search?'已提议公开搜索，如需使用请勾选「允许公开搜索」。隔离命令仍断网。':'')}));
+   (proposal.public_search?'已提议公开搜索，如需使用请勾选「允许公开搜索」。':'')+
+   (proposal.compute?.packages&&proposal.access==='exec'&&proposal.mode!=='commands'?'命令可从已授权的软件源下载依赖。':'')}));
 });
 register('worker_spawn','准备已授权任务。副本名先查 worker_discover(view=list) 的 bundles。按项目策略确认或自动开始。权限组合不合法时返回含 fields 和 allowed 的 issues。',{...jobInput.shape,expected_destination:z.string().regex(/^[a-f0-9]{64}$/).optional(),open_window:z.boolean().default(false)},v=>{
  const {open_window,expected_destination,...fields}=v;
@@ -269,7 +274,7 @@ async function main(){
  if(process.argv[2])fail('未知入口');
  enableDeskIO(new URL(import.meta.url));
  const scheduler=startScheduler(),monitor=startMonitoring();
- const stop=()=>{scheduler();monitor()};
+ const stop=()=>{cancelRenders();scheduler();monitor()};
  process.stdin.on('end',()=>{stop();shutdown();stopPanel()});process.on('SIGTERM',()=>{stop();shutdown();process.exitCode=0});
  await server.connect(resilientStdio())
 }

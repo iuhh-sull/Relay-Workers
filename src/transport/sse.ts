@@ -8,9 +8,10 @@ import {codeMode,codeName,codeTarget} from '../providers/declarations.js';
 import type {LiveTools} from '../permissions/toolset.js';
 import {CapabilityDenied,deniedOperation,type ToolDenial} from '../permissions/denial.js';
 import {isDeepStrictEqual} from 'node:util';
+import type {ResponsePhase} from '../../shared/execution-phase.js';
 
 type Options={diagnostic?:(message:string)=>void,signal:AbortSignal,now:()=>number,job?:Job,tools?:any[],live?:LiveTools,first?:()=>void,preview?:(text:string)=>void,
- feedback?:(body:unknown)=>void,usage?:(usage:any)=>void};
+ feedback?:(body:unknown)=>void,usage?:(usage:any)=>void,signalPhase?:(phase:ResponsePhase)=>void};
 const bytesLimit=12000000;
 export type Completed={frames:string,response:any,permits?:Permit[],denials:ToolDenial[]};
 type Fragment={text:string,done?:string,index?:number,kind:string};
@@ -71,6 +72,11 @@ export async function readEvents(res:Response,opts:Options):Promise<Completed>{
   if(++count>100000)fail('响应事件过多');
   if(count===1)opts.first?.();
   const {type,item,response,output_index:index}=ev;
+  // Only explicit reasoning events justify the "thinking" indicator.
+  // Neither the event payload nor internal reasoning leaves this parser.
+  opts.signalPhase?.(type.startsWith('response.reasoning')||type==='response.output_item.added'&&item?.type==='reasoning'?'thinking':
+    type.startsWith('response.web_search_call.')?'remote_tool':
+    type==='response.output_text.delta'||type==='response.refusal.delta'?'responding':'stream');
   if(index!=null&&(!Number.isSafeInteger(index)||index<0))fail('输出项索引无效');
   if(type==='response.output_text.delta'||type==='response.refusal.delta'){
    if(typeof ev.delta!=='string')incomplete('文字片段格式错误');

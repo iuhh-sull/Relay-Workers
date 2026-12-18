@@ -159,12 +159,10 @@ export class ConsoleView {
     // instead would also discard keys such as Shift+F3 (CSI 1;2 R).
     for (const id of [{final:'n'},{prefix:'?',final:'n'}])
       term.parser?.registerCsiHandler(id,params=>params.length===1&&params[0]===6)
-    // OSC 10 can also set OSC 11's background in its second slot. Keep
-    // the background black while preserving CLI color queries and ANSI cells.
-    for(const id of [10,11])term.parser?.registerOscHandler?.(id,data=>{
-      const background=data.split(';',2)[11-id]
-      return !!background&&background!=='?'
-    })
+    // Keep the workbench palette when replaying OSC color setters. Let the
+    // CLI query the current foreground, background and cursor (also in batches).
+    for(const id of [10,11,12])term.parser?.registerOscHandler?.(id,data=>
+      data.split(';').some(value=>value!=='?'))
     term.open(this.host)
     term.onData(data=>{
       if (this.term!==term || !this.writable) return
@@ -180,9 +178,13 @@ export class ConsoleView {
   }
   private colors(){
     const style=rootStyle()
-    return {background:cssValue(style,'--terminal-bg','#000000'),
-      foreground:cssValue(style,'--terminal-fg','#eeeeee'),
-      cursor:'#ffffff',cursorAccent:'#000000',selectionBackground:'#454545'}
+    const background=cssValue(style,'--terminal-bg','#000000')
+    const foreground=cssValue(style,'--terminal-fg','#eeeeee')
+    return {background,foreground,cursor:foreground,cursorAccent:background,
+      selectionForeground:foreground,selectionBackground:cssValue(style,'--line','#454545')}
+  }
+  applyTheme(){
+    if(this.term)this.term.options.theme=this.colors()
   }
   find(text:string,previous=false,incremental=false) {
     if(!text){this.clearSearch();return false}
@@ -193,8 +195,8 @@ export class ConsoleView {
       this.search=addon
     }
     const options={regex:false,incremental,decorations:{
-      matchBackground:'#353535',matchOverviewRuler:'#aaaaaa',
-      activeMatchBackground:'#555555',activeMatchBorder:'#ffffff',activeMatchColorOverviewRuler:'#ffffff'
+      matchBorder:'var(--muted)',matchOverviewRuler:'#888888',
+      activeMatchBorder:'var(--terminal-fg)',activeMatchColorOverviewRuler:'#777777'
     }}
     return previous?this.search.findPrevious(text,options):this.search.findNext(text,options)
   }

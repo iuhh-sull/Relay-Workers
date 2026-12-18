@@ -51,14 +51,14 @@ export function prepareRun(input:unknown){
   }
   if(!values.provider||!classification||classification==='approved-copy')
    fail('请传 bundle、inherit_from 或 folder 与 provider。纯文本需 provider 和 classification=public 或 sanitized');
-  if(values.access||values.selected_files||values.mode||values.public_search||values.network==='public-search'||values.capacity||values.persistent)
+  if(values.preset||values.access||values.selected_files||values.mode||values.public_search||values.network==='public-search'||values.capacity||values.persistent||values.include||values.ignore||values.lock_manifest)
    fail('文件权限、持久任务及搜索请使用已授权项目');
   const {provider,approved_providers=[provider],expected_destination,...fields}=values;
   const cfg=config.providers[provider];
   if(!cfg||cfg.backend!=='codex'||approved_providers.length!==1||approved_providers[0]!==provider||
     expected_destination&&expected_destination!==destination(cfg))fail('请使用已授权的单个交互站点');
   const {task,assistant_id,model,effort,role,timeout,max_turns,token_budget}=fields;
-  const job=jobInput.parse({provider,approved_providers,task,assistant_id,model,effort,role,timeout,max_turns,token_budget,classification});
+  const job=jobInput.parse({provider,approved_providers,compute:fields.compute,task,assistant_id,model,effort,role,timeout,max_turns,token_budget,classification});
   validate(job);
   return {job,proposal:undefined};
  }
@@ -70,9 +70,9 @@ export function prepareRun(input:unknown){
   const saved:any=saveWorkspace({
    op:'save',folder:values.folder,bundle:proposal.bundle,provider,assistant_id:job.assistant_id??'default',
    access:proposal.access,mode:values.mode??proposal.mode,
-   public_search:proposal.public_search,capacity:proposal.capacity??largeCapacity,file_scope:proposal.selected_files?.map(item=>item.file),
-   include_skills:true,trust_instructions:true,notes:[],ignore:'',destination:destination(cfg),
-   task:values.task,persistent:values.persistent,model:values.model,effort:values.effort,
+   compute:proposal.compute,persistent_default:values.preset==='all_allow'&&job.persistent!==false||undefined,public_search:proposal.public_search,capacity:proposal.capacity??largeCapacity,file_scope:proposal.selected_files?.map(item=>item.file),
+   include_skills:true,trust_instructions:true,notes:[],include:proposal.include,lock_manifest:proposal.lock_manifest,ignore:proposal.ignore??'',destination:destination(cfg),
+   task:values.task,persistent:job.persistent,model:values.model,effort:values.effort,
    role:values.role,timeout:values.timeout,max_turns:values.max_turns,token_budget:values.token_budget,
    expected_version:0,operation_id:randomUUID()
   },{domain,operation_id,payload,selected:proposal.selected_files});

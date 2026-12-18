@@ -49,8 +49,9 @@ def validate_runtime(current):
         'server.mjs', 'client.mjs', 'profiles.json', 'open.ps1', 'vault.ps1',
         'skills/relay-workers/SKILL.md', 'skills/relay-workers/agents/openai.yaml',
         'panel/app.js', 'panel/index.html', 'panel/style.css', 'panel/terminal.css',
-        'panel/terminal.js', 'panel/fit.js', 'sandbox/bridge.py', 'sandbox/client.py',
+        'panel/terminal.js', 'panel/fit.js', 'sandbox/bridge.py', 'sandbox/registry.py', 'sandbox/client.py',
         'sandbox/command.py', 'sandbox/components.py', 'sandbox/install-cli.py',
+        'sandbox/images.py', 'sandbox/images-packages.py', 'sandbox/render.py', 'sandbox/render-cycles.py', 'sandbox/gpu-runtime.sh',
         'sandbox/launch.sh', 'sandbox/setup.sh',
     }
     if set(current) != required or not all(current.values()):
@@ -163,7 +164,7 @@ def main():
     data = {'plugins/relay-workers/' + path: blob for path,blob in current.items()}
     data['LICENSE'] = (root / 'LICENSE').read_bytes()
     data['.agents/plugins/marketplace.json'] = (windows / 'marketplace.json').read_bytes()
-    for name in ('manage.ps1','Open-Workbench.ps1','打开子代理工作台.cmd','Maintain-Module.ps1','module-manager.mjs'):
+    for name in ('manage.ps1','Install-Relay.ps1','一键安装.cmd','Switch-RelayVersion.ps1','一键升级.cmd','一键回退.cmd','Open-Workbench.ps1','打开子代理工作台.cmd','Maintain-Module.ps1','module-manager.mjs'):
         data[name] = (windows / name).read_bytes()
     # Keep the installed-plugin shortcut and the extracted-copy shortcut in sync.
     launcher = data['打开子代理工作台.cmd']
@@ -171,7 +172,7 @@ def main():
     if launcher.count(entry) != 1:
         raise ValueError('请检查工作台启动参数和本目录启动入口')
     data['启动本目录新版.cmd'] = launcher.replace(entry, b'Open-Workbench.ps1" -Local %*')
-    for name in ('README','TROUBLESHOOTING','MIGRATION','MAGPIE','LOCAL-GATEWAY','EXTENSIONS','ARCHITECTURE','SCHEDULING','MEMORY','MAINTENANCE','SANDBOX'):
+    for name in ('README','TROUBLESHOOTING','MIGRATION','MAGPIE','LOCAL-GATEWAY','EXTENSIONS','ARCHITECTURE','SCHEDULING','MEMORY','MAINTENANCE','SANDBOX','IMAGES','RENDER','COMPUTE'):
         data[name+'.md'] = (root / 'release' / (name+'.md')).read_bytes()
     for name in ('README.md','policy.example.json'):
         data['clients/'+name] = (root / 'release/clients' / name).read_bytes()

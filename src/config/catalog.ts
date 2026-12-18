@@ -17,7 +17,8 @@ const relayDefaults:Values={model:'已授权渠道默认模型',model_reasoning_
  analytics:{enabled:false},feedback:{enabled:false},sandbox_mode:'默认 read-only，原生命令在外层隔离容器内用 danger-full-access',approval_policy:'默认 on-request，原生命令由 Relay 检查权限，CLI 用 never',
  allow_login_shell:'原生命令关闭登录 Shell',shell_environment_policy:'原生命令使用本次任务的固定隔离入口',
  history:{persistence:'none'},project_doc_max_bytes:0,check_for_update_on_startup:false,
- features:'允许直接执行时开启 Shell 和统一执行，关闭应用、插件、钩子、多助手、目标、图像生成与记忆',
+ agents:'默认关闭，使用 compute.agents 设置数量、深度和并发',
+ features:'允许直接执行时开启 Shell 和统一执行，按任务启用多助手，关闭应用、插件、钩子、目标、图像生成与记忆',
  memories:'关闭',goals:'关闭',apps:'关闭'};
 import {runtimeKeys,cliOptionKeys,cliSettings} from './runtime.js';
 export {runtimeKeys};
@@ -38,7 +39,7 @@ export function catalog(){
   const field=spec.properties[name],active=runtimeKeys.includes(name);
   const locked=!active&&Object.hasOwn(relayDefaults,name);
   const cliOnly=cliOptionKeys.includes(name);
-  const channel=cliOnly?'隔离 CLI 启动参数，需核对客户端支持':active?'依赖该站模型目录，尚无上游报告':locked?'按沙箱启动策略固定':'当前运行适配器不装配此项';
+  const channel=name==='agents'?'在工作区或任务资源中设置，启动时应用':cliOnly?'隔离 CLI 启动参数，需核对客户端支持':active?'依赖该站模型目录，尚无上游报告':locked?'按沙箱启动策略固定':'当前运行适配器不装配此项';
   return {name,description:descriptions[name],...shape(field),
    cliDefault:cliDefaults[name]??(Object.hasOwn(field,'default')?field.default:'规范未列出，需由客户端判定'),
    relayDefault:relayDefaults[name]??'未覆盖',cliVersion,

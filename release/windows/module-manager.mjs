@@ -10,7 +10,7 @@ import {parseArgs} from 'node:util';
 
 const base = import.meta.dirname;
 const prefix = 'plugins/relay-workers/';
-const core = '2.3.1';
+const core = '2.4.0';
 const names = ['panel','client'];
 const sum = 'SHA256SUMS';
 const meta = 'modules.json';

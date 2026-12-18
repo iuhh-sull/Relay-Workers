@@ -1,0 +1,135 @@
+﻿# Invoked by manage.ps1. Keep the registered local marketplace in place.
+# Codex replaces the versioned cache via "plugin add" for the same plugin ID.
+if($Action -notin @('Upgrade','Rollback') -or !$codex){throw '请从 manage.ps1 运行 Upgrade 或 Rollback。'}
+$source=Join-Path $catalog 'plugins/relay-workers'
+$cacheRoot=Split-Path -Parent $cache
+$targetVersion=if($Action -eq 'Upgrade'){'2.4.0'}else{'2.3.1'}
+$backupPattern='^version-backup-2[.]3[.]1-\d{8}-\d{6}-\d{3}-[a-f0-9]{8}$'
+
+function Test-RelayPlainPath([string]$Path) {
+ if((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){
+   throw '版本目录或清单含链接，已停止。'
+ }
+}
+function Get-RelayVersionDigest([string]$Root,[string]$Version){
+ Test-RelayManifest $Root
+ $info=Get-Content -LiteralPath (Join-Path $Root '.codex-plugin/plugin.json') -Raw -Encoding utf8 | ConvertFrom-Json
+ $layout=Get-Content -LiteralPath (Join-Path $Root 'modules.json') -Raw -Encoding utf8 | ConvertFrom-Json
+ if($info.name -cne 'relay-workers' -or $info.version -cne $Version -or
+    $info.mcpServers -cne './.mcp.json' -or $layout.core -cne $Version -or
+    (Get-FileHash -LiteralPath (Join-Path $Root '.mcp.json')).Hash -ne
+    (Get-FileHash -LiteralPath (Join-Path $plugin '.mcp.json')).Hash){
+   throw "插件版本或 MCP 入口与 $Version 不符。"
+ }
+ (Get-FileHash -LiteralPath (Join-Path $Root 'SHA256SUMS')).Hash
+}
+function Confirm-RelayVersion([string]$Version,[string]$Expected){
+ $status=Read-RelayStatus @($Version)
+ $installed=Join-Path $cacheRoot $Version
+ $items=@(Get-ChildItem -LiteralPath $cacheRoot -Force)
+ if(!$status.installed -or !$status.enabled -or $items.Count -ne 1 -or
+    $items[0].Name -cne $Version -or !(Test-RelayMcp $installed)){
+   throw "请先确认 $Version 已启用、仅有一个缓存版本，且 MCP 从对应缓存启动。"
+ }
+ foreach($dir in @($source,$installed)){
+   if((Get-RelayVersionDigest $dir $Version) -ne $Expected){throw "市场、缓存或备份与 $Version 清单不符。"}
+ }
+}
+function Get-RelayPreviousRelease([string]$InstalledDigest){
+ $previous=Get-ChildItem -LiteralPath $store -Directory -Filter 'version-backup-2.3.1-*' |
+    Where-Object {$_.Name -cmatch $backupPattern -and (!$Name -or $_.Name -ceq $Name)} |
+    Sort-Object Name -Descending
+ foreach($folder in $previous){
+   Test-RelayPlainPath $folder.FullName
+   $receipt=Join-Path $folder.FullName 'complete.json'
+   if(!(Test-Path -LiteralPath $receipt -PathType Leaf)){continue}
+   Test-RelayPlainPath $receipt
+   $info=Get-Content -LiteralPath $receipt -Raw -Encoding utf8 | ConvertFrom-Json
+   if($info.schema -ne 1 -or $info.after -cne $InstalledDigest -or !(Test-RelayPath $info.cacheRoot $cacheRoot)){continue}
+   foreach($tag in @('cache','source')){
+     if((Get-RelayVersionDigest (Join-Path $folder.FullName $tag) '2.3.1') -cne $info.before){
+       throw '旧版备份未通过校验，保留当前安装。'
+     }
+   }
+   return (Join-Path $folder.FullName 'source')
+ }
+ throw '未找到与当前安装匹配的 2.3.1 升级备份。请保留现有文件，核对 MIGRATION.md。'
+}
+function Switch-RelayVersion {
+ Test-RelayOwned
+ $marketplace='.agents/plugins/marketplace.json'
+ foreach($p in @('plugins','.agents','.agents/plugins',$marketplace)){Test-RelayPlainPath (Join-Path $catalog $p)}
+ foreach($p in @('plugins','plugins/cache','plugins/cache/relay-local-v2','plugins/cache/relay-local-v2/relay-workers')){
+   Test-RelayPlainPath (Join-Path $homePath $p)
+ }
+ if((Get-FileHash -LiteralPath (Join-Path $catalog $marketplace)).Hash -ne
+    (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot $marketplace)).Hash){
+   throw '本地市场注册清单与发行包不符，已保留原安装。'
+ }
+ $status=Read-RelayStatus @('2.3.1','2.4.0')
+ if(!$status.installed){throw '请先使用 manage.ps1 -Action Install 安装插件。'}
+ $version=$status.version
+ $before=Get-RelayVersionDigest $source $version
+ Confirm-RelayVersion $version $before
+ if($version -eq $targetVersion){
+   if($version -eq '2.4.0' -and (Get-RelayVersionDigest $plugin $version) -ne $before){
+     throw '已安装同版本的不同运行文件。如需替换请核对后使用 Update。'
+   }
+   Write-Host "当前已是 $version，市场、缓存和 MCP 检查通过。"
+   return
+ }
+ foreach($file in Get-ChildItem -LiteralPath $store -Filter 'desk*.json' -File){
+   if($file.Name -notmatch '^desk(?:-\d+)?[.]json$'){continue}
+   Test-RelayPlainPath $file.FullName
+   $desk=Get-Content -LiteralPath $file.FullName -Raw -Encoding utf8 | ConvertFrom-Json
+   if($desk.pid -and (Get-Process -Id $desk.pid -ErrorAction SilentlyContinue) -and
+      ((Test-RelayPath $desk.entry (Join-Path $cacheRoot "$version/server.mjs")) -or
+       (Test-RelayPath $desk.entry (Join-Path $source 'server.mjs')))){
+     throw '已安装版工作台仍在运行。请先保存任务并正常退出后台，再重新运行。未停止任何进程。'
+   }
+ }
+ $candidate=if($Action -eq 'Rollback'){Get-RelayPreviousRelease $before}else{$plugin}
+ $after=Get-RelayVersionDigest $candidate $targetVersion
+ $id="version-backup-$version-"+(Get-Date -Format 'yyyyMMdd-HHmmss-fff')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8)
+ $backup=Join-Path $store $id
+ $prior=Join-Path $backup 'source'
+ $stage=Join-Path $backup 'candidate'
+ $copy=Join-Path $backup 'cache'
+ $null=New-Item -ItemType Directory -Path $backup
+ Copy-Item -LiteralPath (Join-Path $cacheRoot $version) -Destination $copy -Recurse -Force
+ Copy-Item -LiteralPath $candidate -Destination $stage -Recurse -Force
+ if((Get-RelayVersionDigest $copy $version) -cne $before -or
+    (Get-RelayVersionDigest $stage $targetVersion) -cne $after){throw '备份或候选副本校验失败，原安装未改动。'}
+ Backup-RelayConfig
+ Write-Host "版本备份 $id"
+ [IO.Directory]::Move($source,$prior)
+ $activated=$false
+ try{
+   if((Get-RelayVersionDigest $prior $version) -cne $before){throw '切换过程中原市场发生变化。'}
+   [IO.Directory]::Move($stage,$source)
+   $activated=$true
+   Invoke-RelayPlugin @('add',$slot,'--json')
+   Confirm-RelayVersion $targetVersion $after
+   $record=@{schema=1;before=$before;after=$after;cacheRoot=$cacheRoot}
+   $record | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $backup 'complete.json') -Encoding utf8
+ }catch{
+   $problem=$_.Exception.Message
+   try{
+     if($activated){[IO.Directory]::Move($source,$stage)}
+     [IO.Directory]::Move($prior,$source)
+     try{Confirm-RelayVersion $version $before}
+     catch{
+       Invoke-RelayPlugin @('add',$slot,'--json')
+       Confirm-RelayVersion $version $before
+     }
+   }catch{throw "版本切换失败，未能核实恢复状态。请保留备份 $id 并核对 MIGRATION.md。$problem"}
+   throw "版本切换失败，已恢复并校验 $version。$problem"
+ }
+ Write-Host "Relay Workers $version → $targetVersion 完成。市场、缓存和 MCP 检查通过。请重新打开 Codex。"
+}
+
+$lockFile=Join-Path $store 'version-switch.lock'
+if(Test-Path -LiteralPath $lockFile){Test-RelayPlainPath $lockFile}
+try{$lock=[IO.File]::Open($lockFile,'OpenOrCreate','ReadWrite','None')}
+catch{throw '无法取得版本切换锁。请确认没有其他升级或回退操作。'}
+try{Switch-RelayVersion}finally{$lock.Dispose()}

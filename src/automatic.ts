@@ -1,3 +1,5 @@
+import {recordLaunch} from './runtime/task-resources.js';
+import {diskSize} from './permissions/file-content.js';
 import {Agent,Runner,tool,webSearchTool,OpenAIResponsesModel,setTracingDisabled} from '@openai/agents';
 import {sdkContext} from './context/sdk.js';
 import {deliveryNote} from './runtime/delivery-note.js';
@@ -39,8 +41,8 @@ async function execute(r:RecordJob,files:Files,ctrl:AbortController,notify:(even
   r.pid=process.pid;persist(r);
   const mode=access(j);
   if(j.workspace==='isolated-copy'){
-   box=new Box(j.timeout,ctrl.signal);
-   const info=await box.info(mode==='exec');note(r,'断网容器已启动 '+info.available.join(' '));await box.stage(files)
+   box=new Box(j.timeout,ctrl.signal,diskSize(files),r);
+   const info=await box.info(mode==='exec');recordLaunch(r,info,box.effective);note(r,'断网容器已启动 '+info.available.join(' '));await box.stage(files)
   }
   const limits=()=>{
    requireActive(r);

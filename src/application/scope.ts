@@ -1,7 +1,7 @@
 import {contentHash,smallContent} from '../permissions/file-content.js';
 import {maskCopyIdentity} from '../privacy.js';
 import {recordInput,textWarning} from '../permissions/copy-report.js';
-import {checkBinary,isBinaryAsset} from '../permissions/binary-scan.js';
+import {checkBinary,isBinaryAsset,nativeInput} from '../permissions/binary-scan.js';
 import {CopyIgnore} from '../../shared/copy-ignore.js';
 import {z} from 'zod';
 import {access,cancelled,persist,read,snapshot,type RecordJob} from '../state.js';
@@ -15,7 +15,7 @@ import type {Scheduled} from '../orchestration/scheduler.js';
 const digest=contentHash;
 const levels=['text','read','write','exec'] as const;
 const submitted=z.strictObject({task:z.string(),provider:z.string(),role:z.string().optional(),assistant_id:z.string().optional(),
- operation_id:z.uuid().optional(),schedule:planInput.optional(),
+ compute:jobInput.shape.compute,operation_id:z.uuid().optional(),schedule:planInput.optional(),
  config_version:z.int().nonnegative().optional(),model:z.string().optional(),effort:z.string().optional(),continuity:jobInput.shape.continuity,
  command_review:jobInput.shape.command_review,command_rules:z.string().max(32768).optional(),
  cli:jobInput.shape.cli,access:z.enum([...levels,'research']).default('text'),fallback:z.boolean().default(false),
@@ -65,8 +65,9 @@ export function deskSubmission(input:unknown,content?:readonly Buffer[]){
   if(bytes.length>32*1024*1024||(received+=bytes.length)>64*1024*1024)fail('副本单个最多 32 MiB，合计最多 64 MiB');
   const txt=textFile(bytes);
   if(txt===undefined){
-   if(!isBinaryAsset(name))fail('不支持的二进制文件');
-   recordInput(files,name,checkBinary(bytes,name));
+   const cli=level==='exec'&&!values.command_review&&!!values.compute?.workspace_cli;
+   if(!cli&&!isBinaryAsset(name))fail('不支持的二进制文件，请在副本内执行时开启工作区 CLI');
+   recordInput(files,name,checkBinary(bytes,name,cli)??(nativeInput(bytes)?{file:name,reason:'native'}:undefined));
   }else recordInput(files,name,textWarning(txt,name,!!mask_identity));
   const copy=mask_identity&&txt!==undefined?Buffer.from(maskCopyIdentity(txt,name)):bytes;
   size+=copy.length;

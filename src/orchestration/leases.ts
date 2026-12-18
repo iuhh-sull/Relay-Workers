@@ -13,7 +13,7 @@ export function running(pid:number){
  if(!Number.isSafeInteger(pid)||pid<=0)return false;
  try{process.kill(pid,0);return true}catch(error:any){return error.code!=='ESRCH'}
 }
-type Probe={pid:number,provider:string};
+type Probe={pid:number,provider:string,job?:string};
 type ReleaseDead=(s:Store,id:string,pid:number,ticket:string)=>void;
 const turnKey=(id:string)=>'scheduler:turn:'+id;
 
@@ -98,11 +98,11 @@ export function tryTurn(id:string){
   throw error;
  }
 }
-export function leaseProbe(provider:string){
+export function leaseProbe(provider:string,job?:string){
  const key='scheduler:probe:'+randomUUID();
  transaction(s=>{
   checkLease(s,provider);
-  s.db.prepare('INSERT INTO meta(key,value) VALUES(?,?)').run(key,s.vault.seal(key,{pid:process.pid,provider}));
+  s.db.prepare('INSERT INTO meta(key,value) VALUES(?,?)').run(key,s.vault.seal(key,{pid:process.pid,provider,...(job?{job}:{})}));
  });
  return ()=>{store().db.prepare('DELETE FROM meta WHERE key=?').run(key)};
 }

@@ -4,7 +4,7 @@ import type {Relay} from '../box.js';
 import type {Permit} from '../providers/box-adapter.js';
 import {codeName} from '../providers/declarations.js';
 
-export type Request=Parameters<Relay>[0];
+export type Request=Parameters<Relay>[0]&{exchange_id?:string};
 export function payload(request:Request){
  return JSON.parse(Buffer.from(request.body,'base64').toString('utf8'))
 }
@@ -30,6 +30,10 @@ function yieldedCell(output:unknown){
 export class ExecutionGuard {
  private pending=new Set<string>();
  private seen=new Set<string>();
+ // Forked CLI histories include the parent's old calls. Only the thread
+ // that committed a call can settle it, even if another fork repeats it.
+ private owners=new Map<string,string>();
+ private owns(id:string,owner:string){return (this.owners.get(id)??'')===owner}
  private running=new Map<string,string>();
  private interactive=new Set<string>();
  private calls=new Map<string,{wait?:string}>();
@@ -42,6 +46,7 @@ export class ExecutionGuard {
  private resultHashes=new Map<string,string>();
  unknown(){this.ambiguous=true}
  get conflicted(){return this.ambiguous}
+ get executing(){return this.running.size}
  get runningCommand(){
   let internal:string|undefined;
   for(const [id,tool] of this.running)if(tool==='run'){
@@ -60,12 +65,15 @@ export class ExecutionGuard {
   return true;
  }
  get cancellable(){return [...this.cells.values()]}
+ cancellableFor(owner:string){return [...this.cells].filter(([id])=>this.owns(id,owner)).map(([,cell])=>cell)}
  awaiting(permit:Permit){return !!permit.callId&&this.activeCell(permit.callId)}
+ outstanding(id:string){return this.pending.has(id)||this.activeCell(id)}
+ keep(permit:Permit){return !!permit.callId&&this.outstanding(permit.callId)&&!this.stoppingCall(permit.callId)}
  activeCell(callId:string){return this.cells.has(callId)&&!this.stopping.has(callId)}
  stoppingCall(callId?:string){return !!callId&&this.stopping.has(callId)}
- terminateCell(cell:string){
+ terminateCell(cell:string,thread=''){
   const stops:string[]=[];
-  for(const [owner,id] of this.cells)if(id===cell){
+  for(const [owner,id] of this.cells)if(id===cell&&this.owns(owner,thread)){
    this.stopping.add(owner);
    // The launcher may be between accepting a grant and publishing started.
    for(const [execution,permit] of this.grants)
@@ -80,14 +88,14 @@ export class ExecutionGuard {
  /** Link a one-use permit to its authenticated bridge request. */
  grant(executionId:string,permit:Permit){
   if(permit.callId)this.unissued.delete(permit.callId);
-  if(!permit.callId||!this.calls.has(permit.callId)&&!this.awaiting(permit))return;
+  if(!permit.callId||!this.outstanding(permit.callId))return;
   if(!/^[0-9a-f]{32}$/.test(executionId)||this.executions.has(executionId)||this.grants.has(executionId)){
    this.ambiguous=true;return
   }
   this.grants.set(executionId,permit)
  }
  /** Reserve each complete call before the first CLI-visible byte. */
- commit(output:any[],permits:Permit[]=[]){
+ commit(output:any[],permits:Permit[]=[],owner=''){
   const next=new Set<string>();
   for(const item of output){
    if(!callTypes.includes(item?.type))continue;
@@ -96,7 +104,7 @@ export class ExecutionGuard {
    next.add(id)
   }
   if(this.seen.size+next.size>100000)fail('工具记录达到上限，需人工核对');
-  for(const id of next){this.pending.add(id);this.seen.add(id)}
+  for(const id of next){this.pending.add(id);this.seen.add(id);if(owner)this.owners.set(id,owner)}
   for(const item of output){
    const name=codeName(item);
    // The official client may drop a whole response when the user steers
@@ -121,7 +129,8 @@ export class ExecutionGuard {
   const permit=this.grants.get(id);
   if(permit&&(permit.name!==e.tool||permit.digest!==e.arguments_sha256))this.ambiguous=true;
   if(e.state==='started'&&!this.executions.has(id)&&this.executions.size<100000){
-   this.unissued.clear();
+   if(permit?.callId&&this.owners.size)this.unissued.delete(permit.callId);
+   else this.unissued.clear();
    this.executions.add(id);this.running.set(id,e.tool);
    if(e.tool==='run'&&e.native===true)this.interactive.add(id)
   }
@@ -134,22 +143,21 @@ export class ExecutionGuard {
  }
  // Called only after real PTY input and a new user item in the CLI history.
  // Keep seen IDs reserved even when Codex never dispatched the operation.
- discardUnissued(input:any[]){
-  if(!this.pending.size||this.ambiguous||this.running.size||this.cells.size||this.grants.size||
-     [...this.pending].some(id=>!this.unissued.has(id))||
-     input.some(item=>this.pending.has(item?.call_id)))return [];
-  const ids=[...this.pending];
-  for(const id of ids){this.calls.delete(id);this.unissued.delete(id)}
-  this.pending.clear();
+ discardUnissued(input:any[],owner=''){
+  const ids=[...this.pending].filter(id=>this.owns(id,owner));
+  if(!ids.length||this.ambiguous||this.running.size||this.cells.size||this.grants.size||
+     ids.some(id=>!this.unissued.has(id))||
+     input.some(item=>this.pending.has(item?.call_id)&&this.owns(item.call_id,owner)))return [];
+  for(const id of ids){this.pending.delete(id);this.calls.delete(id);this.unissued.delete(id)}
   return ids;
  }
  /** Match result ids, never infer completion from a screen scrape or exit code. */
- reconcile(input:any[]){
+ reconcile(input:any[],owner=''){
   const latest:any[]=[];
   for(const item of input){
    if(!isOutput(item))continue;
    const id=item.call_id;
-   if(!this.seen.has(id))continue;
+   if(!this.seen.has(id)||!this.owns(id,owner))continue;
    const value=JSON.stringify(item.output);
    if(value===undefined||item.output===null||typeof item.output==='string'&&
       /^(?:error:\s*)?(?:timed out awaiting tool|tool call (?:was )?aborted|transport closed)/i.test(item.output.trim())){
@@ -166,9 +174,9 @@ export class ExecutionGuard {
     const cell=yieldedCell(item.output);
     if(call.wait){
      if(item.type!=='function_call_output'||cell&&cell!==call.wait)this.ambiguous=true;
-     if(!cell)for(const [owner,active] of this.cells)if(active===call.wait)this.cells.delete(owner);
+     if(!cell)for(const [id,active] of this.cells)if(active===call.wait&&this.owns(id,owner))this.cells.delete(id);
     }else if(cell){
-     if(item.type!=='custom_tool_call_output'||[...this.cells.values()].includes(cell))this.ambiguous=true;
+     if(item.type!=='custom_tool_call_output'||this.cancellableFor(owner).includes(cell))this.ambiguous=true;
      else this.cells.set(id,cell);
     }
    }
@@ -181,10 +189,12 @@ export class ExecutionGuard {
   // synthesize an exit or permit rollover while any journal entry is open.
   const unaccounted=[...this.running.keys()].some(id=>{
    const permit=this.grants.get(id);
+   if(permit?.callId&&!this.owns(permit.callId,owner))return false;
    return !this.interactive.has(id)&&!(permit&&(this.awaiting(permit)||this.stoppingCall(permit.callId)));
   });
-  const missingStart=[...this.grants].some(([id,permit])=>!this.running.has(id)&&!this.awaiting(permit)&&!this.stoppingCall(permit.callId));
-  if(this.ambiguous||this.pending.size||unaccounted||missingStart)fail('工具执行结果不明，已暂停，请先核对执行记录');
+  const missingStart=[...this.grants].some(([id,permit])=>(!permit.callId||this.owns(permit.callId,owner))&&
+   !this.running.has(id)&&!this.awaiting(permit)&&!this.stoppingCall(permit.callId));
+  if(this.ambiguous||[...this.pending].some(id=>this.owns(id,owner))||unaccounted||missingStart)fail('工具执行结果不明，已暂停，请先核对执行记录');
   return latest
  }
 }

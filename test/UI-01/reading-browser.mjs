@@ -70,7 +70,9 @@ test('大补丁按文件定位，历史终端只查本页，查找框不发送�
   assert.deepEqual(await page.locator('#snapshot').evaluate(el=>[el,el.querySelector('mark')].map(node=>{
    const style=getComputedStyle(node)
    return [style.backgroundColor,style.color]
-  })),[['rgb(0, 0, 0)','rgb(238, 238, 238)'],['rgb(221, 221, 221)','rgb(17, 17, 17)']])
+  })),colorScheme==='dark'
+    ?[['rgb(0, 0, 0)','rgb(238, 238, 238)'],['rgb(57, 57, 57)','rgb(238, 238, 238)']]
+    :[['rgb(255, 255, 255)','rgb(23, 23, 23)'],['rgb(214, 214, 214)','rgb(23, 23, 23)']])
  }
  await page.keyboard.press('Escape')
  assert.equal(await page.textContent('#snapshot'),snapshot)

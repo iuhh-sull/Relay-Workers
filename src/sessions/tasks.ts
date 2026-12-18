@@ -17,9 +17,16 @@ import {saveCheckpoint} from './checkpoints.js';
 import {running,checkLease,reserveTurn,clearTurn} from '../orchestration/leases.js';
 export {capacity} from '../orchestration/leases.js';
 
+function stopAgentReport(context?:Record<string,any>){
+ const report=context?.agents;
+ if(!report)return;
+ report.active=0;report.queued=0;
+ for(const thread of report.threads)if(thread.status==='running'||thread.status==='queued')thread.status='cancelled';
+}
 function live(r:RecordJob){
  if(cancelled(r.id))r.status='cancelled';
  else if(r.pid&&r.status==='running'&&!running(r.pid)){
+  stopAgentReport(r.context);
   r.status='interrupted';
   r.error='工作进程意外关闭，需核对未完成执行';
  }
@@ -214,6 +221,8 @@ function releaseLease(s:Store,id:string,pid:number,ticket:string){
  const prior=decode(s,row);
  if(prior.pid!==pid)return false;
  const context:Record<string,any>={...prior.context,restorable:false};
+ if(prior.context?.agents)context.agents=structuredClone(prior.context.agents);
+ stopAgentReport(context);
  const facts:Fact[]=[];
  if(context.terminal)context.terminal={...context.terminal,controlled:false,retryable:false};
  if(context.sdkExecution?.state==='started'){
@@ -282,7 +291,10 @@ export function recoverOrphans(onInterrupted?:(id:string)=>unknown){
      r.context.recoveryCause=terminal?.controlled?'controlled':'orphan';
     }
    }
-   if(!r.pid||!running(r.pid))r.pid=undefined;
+   if(!r.pid||!running(r.pid)){
+    r.pid=undefined;
+    stopAgentReport(r.context);
+   }
    // The PTY and its control lease died with this process. A pending
    // execution or approval stays unresolved until separately reconciled.
    if(terminal){

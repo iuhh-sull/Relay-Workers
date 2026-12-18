@@ -5,6 +5,7 @@ import {requestAgentMessage} from './agent-message.js';
 import {localRecoveryPolicy} from './recovery-policy.js';
 import {localCollection,collectionSummary} from './collection.js';
 import {workspaceSyncInfo,syncWorkspace} from '../runtime/workspace-sync.js';
+import {currentChanges} from '../runtime/change-preview.js';
 import {outcome} from '../sessions/tool-outcomes.js';
 import type {Interaction} from '../context/index.js';
 import {reopenInfo,localReopen} from './reopen.js';
@@ -70,6 +71,9 @@ import {commandReview,liveKey} from './live-detail.js';
 import {effectiveContinuity} from '../config/runtime.js';
 import {rehearsal} from '../core/variant.js';
 import {cliEffortNotice} from '../providers/effort.js';
+import {localImages} from './images.js';
+import {renderAction} from './render.js';
+import {computeUsage} from '../orchestration/compute.js';
 import {localSandbox,sandboxSettings} from './sandbox.js';
 
 export function listJobs(offset=0,limit=60,view:unknown='main',after?:number){
@@ -82,7 +86,8 @@ export function listJobs(offset=0,limit=60,view:unknown='main',after?:number){
   title:clean(r.job.task).slice(0,110),provider:r.provider,model:r.model,role:r.job.role,effort:r.job.effort,
   awaiting_input:r.status==='interrupted'&&!!r.pid&&r.context?.awaitingInput===true&&!cancelled(r.id),
   status:cancelled(r.id)?'cancelled':r.status,updated:r.updated,created:r.created,tokens:r.meter.used,reply:r.reply??0}));
- return {demo:rehearsal,workspaces:rehearsal?undefined:allWorkspaces().map(publicWorkspace),storage:rehearsal?undefined:{folder:dataRoot,fallback:storageSettings().fallback},profile_issue:profileIssue,jobs,bucket,...delta,cleanup:bucket==='trash'?pendingCleanup():undefined,
+ const defaults=rehearsal?undefined:sandboxSettings();
+ return {demo:rehearsal,compute_defaults:defaults?{memory_gib:defaults.memory_gib,cpu_percent:defaults.cpu_percent??200,cpu_auto:!!defaults.cpu_auto}:undefined,workspaces:rehearsal?undefined:allWorkspaces().map(publicWorkspace),storage:rehearsal?undefined:{folder:dataRoot,fallback:storageSettings().fallback},profile_issue:profileIssue,jobs,bucket,...delta,cleanup:bucket==='trash'?pendingCleanup():undefined,
   hasMore:rows.length>limit,roles:Object.keys(config.roles),
   providers:Object.entries(config.providers).filter(([,p])=>p.backend==='codex').map(([id,p])=>({id,...siteFlags(p),model:p.model,paused:sites?.[id]?.paused,models:sites?.[id]?.models,
    effective_continuity:effectiveContinuity(id,p.relay_default,sites?.[id]?.continuity,undefined,p.upstream_gateway),
@@ -118,7 +123,8 @@ export function describe(id:string,live:boolean,r=read(id),includeInputs=false){
   recovery_files:!live?recoveryFilesInfo(r):undefined,
   rebuild:recovery?{...recovery,blocked:rebuildBlock(r)}:undefined,
   command_review:commandReview(r,effective.command_review,!!staged),
-  sandbox:!rehearsal&&staged?sandboxSettings():undefined,
+  sandbox:!rehearsal&&staged?{...sandboxSettings(),...r.compute}:undefined,
+  changes:currentChanges(r),
   inputs:staged?inputManifest(staged):undefined,revision:r.revision,scope:r.job.classification,level:access(effective),live,restorable:!!r.context?.restorable&&!r.pid,queue:messages(id),paused:paused(id),capabilities:capabilities(r),turnId:runtime.turnId,
   window:windowCount(r),threshold:threshold(r),reminder:r.context?.reminder,
   terminal_snapshot:live?undefined:readTerminalSnapshot(id),partial_text:r.partial_text,
@@ -168,6 +174,9 @@ export async function deskAction(q:any){
  if(name==='local_command')return reviewCommand(args);
  if(name==='local_notifications')return notifications(args.job_id,args.after_event??0);
  if(name==='local_environment')return localEnvironment(args);
+ if(name==='local_images')return localImages(args);
+ if(name==='local_render')return renderAction(args);
+ if(name==='local_resources'&&!rehearsal)return computeUsage();
  if(name==='local_sandbox')return localSandbox(args);
  if(name==='local_monitor')return localMonitor(args,Object.keys(config.providers));
  if(name==='local_acceptance')return localAcceptance(args);

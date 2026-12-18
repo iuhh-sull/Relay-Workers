@@ -249,7 +249,7 @@ test('工作台会话右键、键盘和触摸入口，跨窗口归档、回收�
   assert.equal(await page.locator('html').evaluate(el=>getComputedStyle(el).getPropertyValue('--paper').trim()),'#101010')
   await page.emulateMedia({colorScheme:'light'})
   await until(async()=>await page.locator('html').evaluate(el=>getComputedStyle(el).getPropertyValue('--paper').trim())==='#fff')
-  assert.equal(await page.locator('#xterm').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(0, 0, 0)')
+  assert.equal(await page.locator('#xterm').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(255, 255, 255)')
   await page.locator('[data-do="settings"]').click()
   await page.locator('#fields select[name="theme"]').selectOption('light')
   await submit('Apply')

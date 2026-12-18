@@ -73,6 +73,7 @@ export async function environmentDialog(dialog:(title:string,html:string)=>void)
   const state=(ok:unknown)=>ok===true?'可用':'未就绪'
   const checked=info.reason!=='platform'&&info.reason!=='demo'
   dialog('本机环境',`<p class="${info.reason==='ready'?'':'alert'}">${e(advice[String(info.reason)]??'未确认本机状态')}</p>
+    ${info.execution&&Number(info.landlock_abi)===3?'<p class="alert">'+t('软件源下载需要 Landlock ABI 4。关闭下载后仍可使用工作区 CLI。')+'</p>':''}
     ${pairs([['服务平台',info.platform],['Node.js',info.node],['断网沙箱',checked?state(info.sandbox):'未检查'],
       ['官方 CLI 组件',info.sandbox?state(info.cli):'未检查'],['交互终端',info.cli?state(info.terminal):'未检查'],
       ['命令隔离',info.terminal?state(info.execution):'未检查'],['沙箱内存',info.memory_gib?info.memory_gib+' GiB':'未检查'],

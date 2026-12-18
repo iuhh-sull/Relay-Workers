@@ -8,15 +8,20 @@ param(
 $ErrorActionPreference='Stop'
 if($PSBoundParameters.ContainsKey('Demo')){throw '正式版不支持旧的 -Demo 参数，工作台未启动。'}
 $homePath=if($env:CODEX_HOME){$env:CODEX_HOME}else{Join-Path ([Environment]::GetFolderPath('UserProfile')) '.codex'}
-$installed=Join-Path $homePath 'plugins\cache\relay-local-v2\relay-workers\2.3.1\server.mjs'
-$entry=if(!$Local -and (Test-Path -LiteralPath $installed -PathType Leaf)){$installed}else{Join-Path $PSScriptRoot 'plugins\relay-workers\server.mjs'}
+$entry=Join-Path $PSScriptRoot 'plugins\relay-workers\server.mjs'
+if(!$Local){
+ foreach($release in @('2.4.0','2.3.1')){
+   $installed=Join-Path $homePath "plugins\cache\relay-local-v2\relay-workers\$release\server.mjs"
+   if(Test-Path -LiteralPath $installed -PathType Leaf){$entry=$installed;break}
+ }
+}
 if(!(Test-Path -LiteralPath $entry -PathType Leaf)){throw '工作台入口缺失。请完整解压后再运行。'}
 $node=Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if(!$node){throw '未找到 node.exe。请安装 Node.js 24 或更高版本，重新打开终端后再试。'}
 $version=& $node.Source -p 'process.versions.node'
 if($LASTEXITCODE -ne 0 -or $version -notmatch '^(\d+)\.' -or [int]$Matches[1] -lt 24){throw '工作台需要 Node.js 24 或更高版本。'}
 $versionFile=Join-Path (Split-Path -Parent $entry) '.codex-plugin/plugin.json'
-$pluginVersion=if(Test-Path -LiteralPath $versionFile -PathType Leaf){(Get-Content -LiteralPath $versionFile -Raw -Encoding UTF8 | ConvertFrom-Json).version}else{'2.3.1'}
+$pluginVersion=if(Test-Path -LiteralPath $versionFile -PathType Leaf){(Get-Content -LiteralPath $versionFile -Raw -Encoding UTF8 | ConvertFrom-Json).version}else{'2.4.0'}
 if(!$UrlOnly){Write-Host "Relay Workers $pluginVersion · 启动入口 $entry"}
 $argvList=@($entry,'panel')
 if($Job){

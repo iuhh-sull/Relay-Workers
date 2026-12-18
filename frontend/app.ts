@@ -1,3 +1,6 @@
+import {imagesDialog} from './components/images.js'
+import {computeFields,mountCompute,tr} from './components/compute-fields.js'
+import {renderDialog} from './components/render.js'
 import {collectionFlow} from './components/collection.js'
 import {recoveryFlow} from './components/recovery-flow.js'
 import {mountScopeFiles,scopeFiles} from './components/scope-files.js'
@@ -116,6 +119,7 @@ function preference(key:string,write?:string) {
 }
 function theme(value:string) {
   document.documentElement.dataset.theme=value
+  terminal.applyTheme()
   preference('theme',value)
   const control=button('themeMode')
   const black=value==='dark'||value==='system'&&matchMedia('(prefers-color-scheme: dark)').matches
@@ -712,6 +716,7 @@ async function newTask(chosen='default',sample=false,preset='',clone?:Detail) {
        <small>可在「独立助手 → 权限上限」设置自动切站默认值。</small>
       </div>
     </details>
+    ${demo?'':computeFields()}
     ${scheduleFields(jobs)}
     ${continuityFields('task',provider?.effective_continuity)}
     ${demo?'':'<label class="ack"><input type="checkbox" name="inline_preview" value="yes">在这里核对并启动，免去跳转确认</label>'}
@@ -732,7 +737,7 @@ async function newTask(chosen='default',sample=false,preset='',clone?:Detail) {
     if(target?.paused)throw Error('本站已暂停，请在站点与限额中恢复后再创建')
     const defaultModel=bound?bound.runtime.model:assistant.model
     if(target?.models&&!target.models.includes(params.model.trim()||defaultModel||target.model))throw Error('请从本站允许的模型中选择，或检查助手默认值')
-    const job={...params,project_version:bound?.revision,timeout:Number(timeout),max_turns:Number(max_turns),token_budget:Number(token_budget),config_version:assistant.version,continuity:readContinuity(fields),model:params.model.trim()||undefined,effort:effort||undefined,fallback:false}
+    const job={...params,compute:compute?.value(),project_version:bound?.revision,timeout:Number(timeout),max_turns:Number(max_turns),token_budget:Number(token_budget),config_version:assistant.version,continuity:readContinuity(fields),model:params.model.trim()||undefined,effort:effort||undefined,fallback:false}
     const schedule=readSchedule(fields,jobs)
     const review=access==='exec'&&fields.command_review==='yes'?{command_review:true,
       command_rules:fields.command_rules?.trim()?fields.command_rules:undefined}:{}
@@ -768,6 +773,8 @@ async function newTask(chosen='default',sample=false,preset='',clone?:Detail) {
     openJob(next)
     void refreshList()
   })
+  const compute=demo?undefined:mountCompute(form,clone?.compute,metadata?.compute_defaults)
+  form.querySelector('#run-profile')?.addEventListener('full-copy',()=>compute?.preset('all_allow'))
   const field=(name:string)=>form.elements.namedItem(name) as HTMLSelectElement
   field('provider').value=provider?.id??''
   $('fields').oninput=$('fields').onchange=()=>{changes++}
@@ -810,7 +817,7 @@ async function newTask(chosen='default',sample=false,preset='',clone?:Detail) {
   }
   field('provider').onchange=update
   if(roles.includes('general')) field('role').value='general'
-  wireScope(form,demo)
+  wireScope(form,demo,compute)
   const refreshNotes=demo?()=>{}:wireTaskNotes(form)
   const apply=(initial:boolean)=>{
     const assistant=assistants.find(a=>a.assistant_id===field('assistant_id').value)
@@ -836,7 +843,7 @@ async function newTask(chosen='default',sample=false,preset='',clone?:Detail) {
 function settings() {
   dialog('工作台设置',`<label>外观<select name="theme"><option value="system">跟随系统</option><option value="light">白色</option><option value="dark">黑色</option></select></label>
     <label>终端字号<input name="font" type="number" required min="10" max="26" value="${fontSize}"></label>
-    ${!metadata?.demo?'<div class="wrap">'+btn('recoveryFlow','异常恢复策略','settings')+btn('storage','保存位置与 WSL')+btn('sandboxSettings','沙箱资源与测试')+btn('siteLimits','站点与限额')+btn('monitor','连接监测')+btn('environment','检查本机环境')+btn('shutdown','停止后台工作台','','danger')+'</div>':''}
+    ${!metadata?.demo?'<div class="wrap">'+btn('recoveryFlow','异常恢复策略','settings')+btn('storage','保存位置与 WSL')+btn('sandboxSettings','沙箱资源与测试')+btn('images',tr('工具镜像与依赖','Tool images & packages'))+btn('siteLimits','站点与限额')+btn('monitor','连接监测')+btn('environment','检查本机环境')+btn('shutdown','停止后台工作台','','danger')+'</div>':''}
     <p>Enter 发送或排队 · Shift + Enter 换行 · Ctrl K 搜索 · Esc 退出专注或全屏。会话草稿仅保存在此页面内存，刷新前请先排队。</p>`,'应用',v=>{
     theme(v.theme)
     setFont(Number(v.font))
@@ -957,6 +964,7 @@ async function handle(op:string,arg:string) {
     case 'instructionProfile':return instructionProfile(dialog,arg||'default')
     case 'ceiling':return ceilingDialog(dialog,arg,()=>{if(current)refresh();else void overview(mode)})
     case 'siteLimits':return sitesDialog(dialog,undefined,refresh)
+    case 'images':return imagesDialog(dialog,refresh)
     case 'sandboxSettings':return sandboxDialog(dialog,refresh)
     case 'storage':return storageDialog(dialog,refresh)
     case 'pickStorage':return pickStorageFolder()
@@ -1046,6 +1054,7 @@ async function handle(op:string,arg:string) {
   const job_id=d.job_id, assistant_id=d.assistant_id??'default'
   switch(op) {
     case 'syncReport':return dialog(syncText('同步详情','Sync details'),workspaceSyncStatus(d,true))
+    case 'render':return renderDialog(d,dialog)
     case 'processSettings':return processSettingsDialog(d,dialog,refresh)
     case 'taskTools':case 'previousTools':case 'resetTools':case 'resetToolDefault':case 'reloadTools':case 'stopToolCommand':
       return taskToolDialog(d,op,dialog,refresh)

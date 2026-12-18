@@ -65,6 +65,7 @@ export function usageDetails(r:RecordJob,now=Date.now()){
   tokens:{source:'accumulated_usage',input,output,cached,total,budget:r.job.token_budget||null,
    remaining_budget:r.job.token_budget&&total!==null?Math.max(0,r.job.token_budget-total):null},
   channel:channelStats(r,now),rolling:displayedUsage(r.provider,now),
-  billing:{source:'unavailable',balance:null,group_balance:null,estimated_cost:null,currency:null,basis:null}
+  billing:{source:r.timing?.charges?.length?'reported':'unavailable',balance:null,group_balance:null,
+    estimated_cost:null,currency:null,basis:null,...(r.timing?.charges?.length?{reported_charges:r.timing.charges}:{})}
  };
 }

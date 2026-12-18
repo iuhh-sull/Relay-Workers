@@ -151,7 +151,7 @@ class Image(Fixture):
                 self.assertEqual(args[offset-1], '--ro-bind')
                 self.assertEqual(args[offset+1], '/tmp/'+name)
             self.assertEqual(args[-4:], ['/usr/bin/python3','-I','-B','/tmp/bridge.py'])
-        for memory in (2, 4, 8):
+        for memory in (2, 4, 8, 16, 32, 64, 37, 256):
             args = launch('run',str(memory),'1')
             self.assertIn('MemoryMax=%dM' % (memory*1024), args)
             self.assertIn('LimitNOFILE=%d' % (512 if memory == 2 else 4096), args)
@@ -159,7 +159,7 @@ class Image(Fixture):
             self.assertIn('OOMPolicy=kill', args)
             self.assertIn('--unshare-all', args)
             self.assertEqual(args[args.index('RELAY_PRIVATE_LOOPBACK')+1], '1')
-        for bad in (('run','16','0'), ('run','4','invalid'), ('run','4')):
+        for bad in (('run','257','0'), ('run','1','0'), ('run','4','invalid'), ('run','4')):
             with self.assertRaises(subprocess.CalledProcessError):
                 launch(*bad)
 

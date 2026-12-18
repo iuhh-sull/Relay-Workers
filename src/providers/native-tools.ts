@@ -41,7 +41,7 @@ export function nativeCommand(name:'exec_command'|'write_stdin',args:any,live:Li
  // launcher. Even an apply_patch heredoc must go through the same gate.
  // A key belongs to the fixed launcher, never to the shell program or its
  // argument digest. Two concurrent cells can run the exact same command.
- const permitId=live.dynamicSteps?randomBytes(16).toString('hex'):undefined;
+ const permitId=live.dynamicSteps||live.agents?randomBytes(16).toString('hex'):undefined;
  const cmd='exec "$RELAY_TASK_SHELL" -c '+ "'"+args.cmd.replaceAll("'","'\\''")+"'"+(permitId?' '+permitId:'');
  if(Buffer.byteLength(cmd)>=131072)reject('format');
  const {tty,yield_time_ms,max_output_tokens}=args;

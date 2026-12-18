@@ -46,13 +46,15 @@ export function budgetMatches(snapshot:Budget,configured?:Budget){
 export function providerBudget(provider:string,ceiling:number,configured?:Budget|null,occupiedJobIds:readonly string[]=[]){
  const budget=configured===null?null:readBudget(configured);
  const occupied_job_ids=[...new Set(occupiedJobIds)].sort();
- if(!budget)return {ceiling,external:null,limit:0,occupied:occupied_job_ids.length,occupied_job_ids};
+ // Concurrent subagents occupy extra slots under a single task identity.
+ const occupied=occupiedJobIds.length;
+ if(!budget)return {ceiling,external:null,limit:0,occupied,occupied_job_ids};
  const site=budget.sites?.[provider];
  ceiling=site?.concurrency??ceiling;
  const external=site?.reserved?site.reserved.main+site.reserved.other:legacySite(provider)?
   budget.externalSlots?.[provider as keyof NonNullable<Budget['externalSlots']>]??legacySite(provider)!.external:0;
  const limit=site?.paused?0:Math.min(Math.max(0,ceiling-external),budget.byProvider?.[provider]??ceiling);
- return {ceiling,external,limit,occupied:occupied_job_ids.length,occupied_job_ids};
+ return {ceiling,external,limit,occupied,occupied_job_ids};
 }
 
 export function resourceLimits(occupied:number,sample:Sampler=sampleProcess,configured?:Budget){

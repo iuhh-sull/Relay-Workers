@@ -4,7 +4,7 @@ umask 022
 test "$(id -u)" != 0 || { echo '请以普通 WSL 用户运行'; exit 2; }
 . /etc/os-release
 [[ "$ID" == ubuntu && "$VERSION_CODENAME" =~ ^[a-z]+$ && "$(dpkg --print-architecture)" == amd64 ]] || { echo "当前后端支持 Ubuntu amd64"; exit 2; }
-for exe in bwrap systemd-run systemctl apt-get dpkg-deb python3 flock; do
+for exe in bwrap systemd-run systemctl apt-get apt-cache dpkg-deb python3 flock; do
  command -v "$exe" >/dev/null || { echo "缺少 WSL 工具 $exe"; exit 2; }
 done
 /usr/bin/python3 -I -B -c 'import sys; sys.exit(sys.version_info < (3, 11))' || { echo '需要 Python 3.11 或更高版本'; exit 2; }
@@ -24,15 +24,16 @@ deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://security.
 EOF
 opts=(-o Dir::Etc::SourceList="$base/sources.list" -o Dir::Etc::SourceParts=- -o Dir::State::lists="$base/lists" -o Dir::State::status=/dev/null -o Dir::Cache::archives="$base/archives" -o APT::Get::List-Cleanup=false -o APT::Update::Error-Mode=any -o Acquire::Languages=none -o Acquire::Retries=1 -o Acquire::https::Timeout=22 -o Dir::Cache::pkgcache="" -o Dir::Cache::srcpkgcache="" -o Debug::NoLocking=1)
 packages=(libseccomp2 bash coreutils python3 python3-pytest python3-pil git ripgrep file findutils sed grep gawk diffutils patch tar gzip xz-utils unzip zip make gcc g++ cmake libc6-dev python3-numpy python3-scipy python3-sympy)
+packages+=(python3-pip python3-venv nodejs npm)
 for group in "$@"; do
  case "$group" in
  base) ;;
- extended) packages+=(nodejs ffmpeg imagemagick python3-pandas python3-matplotlib python3-openpyxl python3-opencv poppler-utils tesseract-ocr tesseract-ocr-eng fonts-dejavu-core blender);;
+ extended) packages+=(ffmpeg imagemagick python3-pandas python3-matplotlib python3-openpyxl python3-opencv poppler-utils tesseract-ocr tesseract-ocr-eng fonts-dejavu-core blender);;
  data) packages+=(python3-pandas python3-matplotlib python3-openpyxl python3-ipykernel jupyter-core);;
  media) packages+=(ffmpeg imagemagick python3-opencv);;
  graphics) packages+=(blender fonts-dejavu-core);;
  docs) packages+=(poppler-utils tesseract-ocr tesseract-ocr-eng fonts-noto-cjk pandoc libreoffice-writer);;
- dev) packages+=(nodejs rustc cargo default-jdk-headless);;
+ dev) packages+=(rustc cargo default-jdk-headless);;
  *) echo "unknown profile"; exit 2;;
  esac
 done
@@ -51,7 +52,7 @@ while read -r deb; do
   [[ "$deb" != */* && -f "$base/archives/$deb" ]] || { echo "archive mismatch"; exit 4; }
   dpkg-deb --extract "$base/archives/$deb" "$img" 2>>setup.log || { tail -4 setup.log; exit 5; }
 done < "$img.list"
-mkdir -p "$img"/{tmp,dev,proc,work,etc,usr/local/bin}
+mkdir -p "$img"/{tmp,run,dev,proc,work,etc,usr/local/bin,usr/lib/wsl/lib,usr/lib/wsl/drivers}
 for name in bin sbin lib lib64; do if [[ ! -e "$img/$name" && ! -L "$img/$name" ]]; then ln -s "usr/$name" "$img/$name"; fi; done
 ln -sfn bash "$img/usr/bin/sh"
 ln -sfn python3 "$img/usr/bin/python"

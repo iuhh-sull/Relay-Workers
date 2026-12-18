@@ -1,16 +1,18 @@
+import {computeFields,mountCompute} from './compute-fields.js'
+import type {Compute} from '../../shared/compute.js'
 import {action,type Data,type Detail} from './protocol.js'
 import {locale,localize} from './i18n.js'
 import {e} from './view.js'
 
 type Dialog=(title:string,html:string,caption?:string,submit?:(fields:Record<string,string>)=>Promise<void>)=>void
 type Profile={version:number,agents?:string,skills:{id:string,text:string}[]}
-type Settings={model:string,effort:string|null,timeout:number,max_turns:number,token_budget:number,idle:boolean,idle_minutes:number,profile?:Profile}
+type Settings={compute:Compute,model:string,effort:string|null,timeout:number,max_turns:number,token_budget:number,idle:boolean,idle_minutes:number,profile?:Profile}
 type State={job_id:string,event:number,revision:number,settings_token:string,current:Settings,desired:Settings,
  reopen_limits?:Detail['reopen_limits'],
  pending:string[],assistant?:Profile,can_instruct:boolean,provider:string,live:boolean,change_model:boolean,models:string[],used:number,turns:number}
 const text=(zh:string,en:string)=>locale()==='en'?en:zh
 const names=()=>({
- model:text('模型','Model'),effort:text('推理档位','Reasoning'),timeout:text('时限（秒）','Time limit (seconds)'),
+ compute:text('算力与子代理','Resources and subagents'),model:text('模型','Model'),effort:text('推理档位','Reasoning'),timeout:text('时限（秒）','Time limit (seconds)'),
  max_turns:text('最多轮数','Turn limit'),token_budget:text('Token 总量','Token limit'),
  idle:text('自动休眠','Auto-sleep'),idle_minutes:text('空闲分钟数','Idle minutes'),profile:text('说明与技能','Instructions and skills')
 })
@@ -31,6 +33,7 @@ function fields(s:State){
    <label>${labels.effort}<select name="effort">${options.map(level=>
     '<option value="'+e(level)+'" '+(level===(v.effort??'')?'selected':'')+'>'+e(level||text('跟随客户端','Client default'))+'</option>').join('')}</select></label>
   </div>
+  ${computeFields()}
   ${s.can_instruct?`<details><summary>${labels.profile} · ${v.profile?e([v.profile.agents?'AGENTS.md':'',...v.profile.skills.map(skill=>skill.id)].filter(Boolean).join(' · ')):text('未启用','Off')}</summary>
     <small>${text('只将勾选的内容用于本任务，站点可以看到这些内容。','Checked content is available to this task and its site.')}</small>
     <div class="wrap">${s.assistant?'<button type="button" id="useProfile">'+text('使用助手最新设置','Use latest assistant settings')+'</button>':''}
@@ -84,10 +87,12 @@ export async function processSettingsDialog(d:Detail,dialog:Dialog,refresh:()=>v
    skills:[...root.querySelectorAll<HTMLElement>('#taskSkills section')].filter(row=>row.querySelector('input')!.checked)
     .map(row=>({enabled:true,text:row.querySelector('textarea')!.value}))
   }:source==='assistant'?{assistant_version:s.assistant?.version}:source
-  await save({op:'set',model:v.model.trim(),effort:v.effort||null,timeout:Number(v.timeout),
+  await save({op:'set',compute:compute.value(),model:v.model.trim(),effort:v.effort||null,timeout:Number(v.timeout),
    token_budget:Number(v.token_budget),max_turns:Number(v.max_turns),idle:!!v.idle,idle_minutes:Number(v.idle_minutes),instructions})
  })
  const root=document.querySelector<HTMLElement>('#processSettings')!
+ const compute=mountCompute(root,s.desired.compute)
+ compute.execution(d.tool_status?.requested?d.tool_status.requested.run==='allow':d.level==='exec'&&!d.command_review)
  const button=(id:string)=>root.querySelector<HTMLButtonElement>('#'+id)!
  if(s.pending.length)button('discardSettings').onclick=()=>{
   dialog(title,'<p>'+text('保留当前设置并撤销尚未生效的修改？','Keep current settings and discard pending edits?')+'</p>',

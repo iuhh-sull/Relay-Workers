@@ -17,6 +17,7 @@ test('queued auto message waits for the live copy, refreshes sleeping copies and
  t.after(()=>fs.rmSync(folder,{recursive:true,force:true}));
  const put=(name,text)=>fs.writeFileSync(path.join(folder,name),text);
  put('seed.txt','seed');
+ put('.relayignore','excluded.txt\n');
  const {job_id:id}=a.prepareRun({folder,task:'check files'});
  const read=()=>a.read(id);
  const send=text=>a.requestAgentMessage(read(),text,randomUUID(),undefined,randomUUID());
@@ -39,7 +40,6 @@ test('queued auto message waits for the live copy, refreshes sleeping copies and
  put('part-a.py','a');
  put('.env','private');
  put('secret.txt','-----BEGIN PRIVATE KEY-----');
- put('.relayignore','excluded.txt\n');
  put('excluded.txt','ignored');
  const one=send('Read the first addition');
  assert.equal(claim(),undefined);
@@ -55,6 +55,21 @@ test('queued auto message waits for the live copy, refreshes sleeping copies and
  assert.equal(base.get('seed.txt').toString(),'seed');
  assert.equal(a.messageSyncResult(id,one.message_id).state,'done');
  a.settleMessage(id,claim().delivery_id,'accepted');
+
+ // The local policy can change while a command holds the live copy.
+ put('waiting.py','wait');
+ const pending=send('Check the queued file');
+ assert.equal(claim(),undefined);
+ await tick();
+ assert.equal(a.messageSyncResult(id,pending.message_id).state,'queued');
+ put('.relayignore','excluded.txt\nwaiting.py\n');
+ await a.applyWorkspaceSync(read(),base,{syncCheckpoint:'test',ask:async q=>{added.push(q.name)}});
+ assert.equal(a.messageSyncResult(id,pending.message_id).state,'failed');
+ assert.deepEqual(added,['part-a.py']);
+ assert.equal(a.snapshot(read()).has('waiting.py'),false);
+ a.settleMessage(id,claim().delivery_id,'accepted');
+ put('.relayignore','excluded.txt\n');
+ fs.unlinkSync(path.join(folder,'waiting.py'));
 
  const sleeping=read();
  sleeping.status='sleeping';sleeping.pid=undefined;sleeping.context.restorable=true;

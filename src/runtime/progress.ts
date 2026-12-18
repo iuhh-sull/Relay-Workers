@@ -1,4 +1,5 @@
 import {changedFiles} from './copy-io.js';
+import {changePreview} from './change-preview.js';
 import {hasDeskIO,deskIO,type DiskDelta} from './desk-io.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -73,6 +74,7 @@ export function retireWork(r:RecordJob){
 export async function freezeWork(r:RecordJob,base:Files,collect:()=>Promise<Files>,evidence:any[],reload=false){
  const c=r.context!;
  retireWork(r);
+ delete c.changes;
  if(r.from||r.handoff||c.terminal?.uncertain||c.terminal?.pending?.length||c.awaitingInput&&!reload)return;
  let delta:DiskDelta={items:[]};
  const mode=access(r.job);
@@ -87,6 +89,12 @@ export async function freezeWork(r:RecordJob,base:Files,collect:()=>Promise<File
  const point:WorkPoint={schema:1,at:Date.now(),scope:scope(r),localScope:localScope(r),slot,sha256,changed:changes.length,
   items:r.interactions??0,evidenceCount:recent.length,excluded};
  c.workPoint=point;
+ // A workbench preview is advisory, outside the recovery scope and hash.
+ // A display or redaction failure must never invalidate the sealed delta.
+ try{
+  const preview=changePreview(r,base,delta,point);
+  if(preview)c.changes=preview;
+ }catch{/* Keep the checkpoint and omit the preview. */}
 }
 
 export function writeProgress(id:string,slot:0|1,items:DiskDelta['items'],evidence:unknown[]){
