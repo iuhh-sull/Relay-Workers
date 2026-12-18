@@ -28,6 +28,7 @@ import {store} from './storage/database.js';
 import {startMonitoring} from './diagnostics/monitor.js';
 import {DeskSession} from './application/delivery.js';
 import {requestAgentMessage,takeAgentMessages} from './application/agent-message.js';
+import {canUpgrade} from './application/desk-upgrade.js';
 import {messageReceipt,prepareDraft} from './sessions/queue.js';
 import {confirmEffort} from './runtime/effort.js';
 import {serverFile,rehearsal} from './core/variant.js';
@@ -35,7 +36,7 @@ import {serverFile,rehearsal} from './core/variant.js';
 const address=path.join(state,'desk.json');
 const sessions=new Map<string,DeskSession>();
 const delay=(ms:number)=>new Promise(r=>setTimeout(r,ms));
-const protocol=37;
+const protocol=38;
 const archive=(pid:number)=>path.join(state,'desk-'+pid+'.json');
 function discover(file=address){
  try{
@@ -53,10 +54,14 @@ function owner(r:ReturnType<typeof read>){
 }
 const urlFor=(d:{port:number,instance:string},id?:string)=>'http://127.0.0.1:'+d.port+'/w/'+d.instance+'/'+(id?'#'+id:'');
 const current=()=>{const d=discover();return d?.protocol===protocol?d:undefined};
+function earlierDesk(r:ReturnType<typeof read>){
+ const d=owner(r);
+ return d&&Number.isInteger(d.protocol)&&d.protocol>=30&&d.protocol<protocol&&canUpgrade(r);
+}
 let launching:Promise<void>|undefined;
 export async function panel(id?:string){
  fs.mkdirSync(state,{recursive:true,mode:0o700});
- if(id){const d=owner(read(id));if(d)return urlFor(d,id)}
+ if(id){const r=read(id),d=owner(r);if(d&&!earlierDesk(r))return urlFor(d,id)}
  if(!current()){
   if(!launching)launching=(async()=>{
    const c=spawn(process.execPath,[path.join(root,serverFile),'desk'],{cwd:state,
@@ -71,10 +76,13 @@ export async function panel(id?:string){
 }
 export function stopPanel(){/* Independent panel lifetime. */}
 export async function followProject(id:string,message:string,operation:string,expected:number){
- const url=await panel(id),desk=current(),r=read(id);
- if(!desk||r.pid&&r.pid!==desk.pid)fail('请从当前版本的原工作台继续此任务');
- const result=requestAgentMessage(r,message,operation,expected,desk.instance);
- return {...result,event:result.version,panel:url};
+ await panel();
+ const desk=current(),r=read(id);
+ if(!desk)fail('工作台启动失败，请稍后再试');
+ const upgrade=r.pid&&r.pid!==desk.pid;
+ if(upgrade&&!earlierDesk(r))fail('原终端正在接管或有待核对的操作，请在原任务查看');
+ const result=requestAgentMessage(r,message,operation,expected,desk.instance,upgrade?'agent':undefined);
+ return {...result,event:result.version,panel:urlFor(desk,id)};
 }
 export async function serveDesk(){
  if(current())return;
@@ -193,12 +201,13 @@ export async function serveDesk(){
     const preview=fast&&s&&previewDelta(id,true,q,lastDetails.get(s));
     if(preview)return reply({...preview,fields:{...preview.fields,...terminal}});
     const job=read(id);
+    const can_upgrade=!s&&!!job.pid&&job.pid!==process.pid&&current()?.instance===instance&&!!earlierDesk(job);
     const delta=fast&&liveDetail(job,!!s,q.live_key,q.event);
     const data=delta||describe(id,!!s,job);
     if(s&&data.live_key)lastDetails.set(s,{key:data.live_key,event:data.event!,live:true,at:Date.now()});
     const entries=delta?delta.fields.queue:'queue' in data?data.queue:undefined;
     const after_reply_id=s?.afterReplyId(Array.isArray(entries)?entries:undefined)??null;
-    return reply(delta?{...delta,fields:{...delta.fields,...terminal,after_reply_id}}:{...data,...terminal,after_reply_id});
+    return reply(delta?{...delta,fields:{...delta.fields,...terminal,can_upgrade,after_reply_id}}:{...data,...terminal,can_upgrade,after_reply_id});
    }
    if(['artifact','changes-patch','recovery-file','changes-zip','recovery-zip'].includes(endpoint)){
     const file=hasDeskIO()?await deskIO<ReturnType<typeof download>>({op:'download',route:endpoint,q}):download(endpoint,q);
@@ -250,6 +259,10 @@ export async function serveDesk(){
      const receipt=()=>({ok:true,...messageReceipt(id,q.operation_id,q)});
      const previous=receipt();
      if(previous.state!=='unknown')return reply(previous);
+     if(q.upgrade===true&&r.pid&&r.pid!==process.pid&&current()?.instance===instance&&earlierDesk(r)&&!q.messageId){
+      syncRegisteredSites();
+      return reply({ok:true,...requestAgentMessage(r,q.text,q.operation_id,q.expected_version,instance,'user')});
+     }
      if(q.after_reply===true||q.steer_now===true)fail('原终端已离线，请刷新后选择唤醒并发送');
      if(r.pid)fail('待本人在原终端确认，请复制队首消息到该终端发送。未代发按键。');
      const head=messages(id)[0];
@@ -287,10 +300,10 @@ export async function serveDesk(){
   fs.writeFileSync(tmp,JSON.stringify({instance,pid:process.pid,port:a.port,protocol,entry:path.join(root,serverFile)}));
   fs.renameSync(tmp,address);fs.unlinkSync(lock);
  });
- function wake(id:string,revision:number,mid:string,delivery:string|undefined,text:string){
+ function wake(id:string,revision:number,mid:string,delivery:string|undefined,text:string,permitted?:()=>boolean){
   const view=new DeskSession(id,revision);
   sessions.set(id,view);
-  void resumeAttend(id,view,mid,delivery,text).catch(e=>{
+  void resumeAttend(id,view,mid,delivery,text,permitted).catch(e=>{
    const a=read(id);
    if(!a.pid&&a.status==='answered'&&a.revision===view.revision){a.error=reason(e);persist(a,a.event)}
   }).finally(()=>{sessions.delete(id);closeView(view);view.finish('uncertain')}).catch(()=>process.emitWarning('恢复状态待核对'));
@@ -312,13 +325,14 @@ export async function serveDesk(){
   if(migrationActive()||!server.listening||current()?.instance!==instance)return;
   try{
    refreshLocation();
-   if(store().db.prepare("SELECT 1 FROM meta WHERE key GLOB 'auto:message:*' LIMIT 1").get()){
+   if(store().db.prepare("SELECT 1 FROM meta WHERE key GLOB 'auto:message:*' OR key GLOB 'upgrade:send:*' LIMIT 1").get()){
+    last=Date.now();
     syncRegisteredSites();
     takeAgentMessages(instance,item=>{
      const {r,mid,delivery,text}=item;
      const session=sessions.get(r.id);
      if(session)session.deliverAgent(item);
-     else if(!r.pid&&r.status==='answered')wake(r.id,r.revision,mid,delivery,text);
+     else if(!r.pid&&r.status==='answered')wake(r.id,r.revision,mid,delivery,text,item.permitted);
     });
    }
    for(const job of takeAutoStarts()){

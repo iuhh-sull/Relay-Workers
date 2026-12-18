@@ -169,7 +169,7 @@ export function queueView(d:Detail,sentIds=new Set<string>()) {
       (legacy?'':btn('edit','修改',m.id)+btn('remove','撤回',m.id)+
         btn('up','上移',m.id,'',locked?'等待队首回执':!i?'已在开头':'')+
         btn('down','下移',m.id,'',locked?'等待队首回执':i===entries.length-1?'已在末尾':''))
-    return `<div class="entry"><small>${uncertain?'投递结果未知 · 请勿重发':pending?'等待客户端回执':legacy?'待发草稿':d.after_reply_id===m.id?'答复后自动发送，修改后需手动发送':'排队 '+(i+1)}</small>${pre(m.message)}<div class="wrap">${ops}</div></div>`
+    return `<div class="entry"><small>${uncertain?'投递结果未知 · 请勿重发':pending?'等待客户端回执':legacy?'待发草稿':m.upgrading?t('等待旧终端保存，切换后自动发送。修改后需手动发送。'):d.after_reply_id===m.id?'答复后自动发送，修改后需手动发送':'排队 '+(i+1)}</small>${pre(m.message)}<div class="wrap">${ops}</div></div>`
   }).join('')+(d.queue?.length?btn('clearQueue','清空队列','','danger',locked?'请先核对投递结果':''):'')
 }
 export function excludedNotice(x:Detail['excluded']){
@@ -180,6 +180,8 @@ export function banner(d:Detail,elapsed:number) {
   return taskBanner(d,elapsed)+notice
 }
 function taskBanner(d:Detail,elapsed:number) {
+  if(d.can_upgrade&&!queue(d).length&&!d.paused&&!d.scope_conflict)
+    return `<div class="alert" role="status">${t('发消息时自动切到新版，保留任务编号和副本。正在运行的任务会先完成本轮。')}</div>`
   if(d.can_reopen&&d.status==='completed'&&!d.live&&(!d.bucket||d.bucket==='main'))
     return `<div class="alert" role="status">${t('已保存答复和副本。发送下一条消息时才会唤醒助手。')} ${btn('reopen','继续此任务','','primary')}</div>`
   if(d.reopen_blocked&&d.status==='completed'&&!d.live&&(!d.bucket||d.bucket==='main')){

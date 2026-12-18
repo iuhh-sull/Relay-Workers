@@ -18,7 +18,7 @@ export type ProjectProposal={capacity?:ProjectCapacity,public_search?:boolean,se
 export type Page = {storage?:StorageSummary;workspaces?:WorkspaceSummary[];profile_issue?:string; jobs:Job[]; roles:string[]; providers:Provider[]; total?:number; hasMore?:boolean; demo?:boolean
   bucket?:Bucket; history_version?:number; reset_history?:boolean; moves?:{id:string;bucket:Bucket|'purged';version:number}[]
   cleanup?:{id:string;version:number}[]}
-export type Message = {id:string; message:string; delivery_state?:'claimed'|'uncertain'; delivery_id?:string}
+export type Message = {id:string; message:string; delivery_state?:'claimed'|'uncertain'; delivery_id?:string;upgrading?:boolean}
 export type Exclusions={restricted:number;limits:number;unreadable:number}
 export type WorkspaceSync={
   available:boolean; state?:'queued'|'applying'|'done'|'failed'; added?:number
@@ -35,7 +35,7 @@ export type Detail = Omit<Job,'id'|'title'> & GatewayFlags & {
   live_key?:string
   native_terminal?:boolean;native_attached?:boolean
   can_after_reply?:boolean;can_steer_live?:boolean;after_reply_id?:string
-  can_reopen?:boolean
+  can_reopen?:boolean;can_upgrade?:boolean
   reopen_blocked?:string
   reopen_limits?:('timeout'|'max_turns'|'token_budget')[]
   workspace_sync?:WorkspaceSync
@@ -90,6 +90,7 @@ export const idle = (s:string) => ['answered','interrupted'].includes(s)
 export const active = (s:string) => !ended(s) && !['sleeping','hibernating','answered'].includes(s)
 export const direct = (d:Detail) => d.live && !d.native_attached && (d.status==='answered'||d.status==='interrupted'&&d.awaiting_input===true) && !d.paused && !d.retry && !d.legacy && !d.scope_conflict
 export const restorable=(d:Detail)=>!d.live && d.restorable===true && (d.status==='answered'||d.status==='sleeping') && !d.paused && !d.legacy && !d.scope_conflict
+export const upgradeOnSend=(d:Detail)=>d.can_upgrade===true&&!d.live&&!d.paused&&!d.scope_conflict&&!queue(d).length
 export const afterReply=(d:Detail,text:string,lease?:Lease)=>d.can_after_reply===true&&d.live&&d.backend==='codex'&&
   d.status==='running'&&!d.paused&&!d.retry&&!d.legacy&&!d.scope_conflict&&!d.native_attached&&!lease&&
   !queue(d).length&&!/^\s*[!/]/.test(text)

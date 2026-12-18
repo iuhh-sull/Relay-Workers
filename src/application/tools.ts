@@ -75,7 +75,7 @@ export async function taskTools(input:unknown){
    }
    if(q.op==='set'){
     const cap=maximum(r),choice=normalized(q.choice);
-    if(toolNames.some(k=>k==='run'?choice.run!=='off'&&cap.run==='off':choice[k]&&!cap[k]))
+    if(toolNames.some(k=>k==='run'?choice.run!=='off'&&cap.run==='off'||choice.run==='allow'&&cap.run==='confirm':choice[k]&&!cap[k]))
      fail('超出助手上限、角色或本次副本范围，未增加授权');
     if(needsConsent(p.choice,choice)){
      if(!q.confirmed)fail('扩大工具权限需要本人确认');

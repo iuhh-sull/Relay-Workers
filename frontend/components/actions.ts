@@ -1,4 +1,4 @@
-import {action,post,draft,queue,direct,restorable,afterReply,isRecord,ended,type Data,type Detail,type Lease} from './protocol.js'
+import {action,post,draft,queue,direct,restorable,afterReply,upgradeOnSend,isRecord,ended,type Data,type Detail,type Lease} from './protocol.js'
 import {readConfig} from './config-snapshot.js'
 export function writeParams(d:Detail,fields:Data={},operation:string=crypto.randomUUID()) {
   if (!Number.isSafeInteger(d.event)) throw Error('缺少事件版本，请刷新详情')
@@ -47,6 +47,10 @@ export async function lookupReceipt(job:string,operation:string,messageId?:strin
 }
 export async function sendMessage(d:Detail,text:string,lease?:Lease,messageId?:string,operation:string=crypto.randomUUID(),schedule=false,steer=false) {
   if(!text.trim() || text.length>8000 || !canSend(d)) throw Error('无法发送，请检查状态或消息内容')
+  if(upgradeOnSend(d)&&!messageId&&!schedule&&!steer){
+    const result=await post('draft',{id:d.job_id,text,expected_version:d.event,operation_id:operation,upgrade:true})
+    return checkReceipt(result,d.job_id,operation)
+  }
   if(canContinue(d)&&!messageId&&!schedule&&!steer){
     const resumed=await action('local_reopen',writeParams(d,{revision:d.revision}))
     if(resumed.ok!==true||resumed.job_id!==d.job_id)throw Error('请刷新任务状态')

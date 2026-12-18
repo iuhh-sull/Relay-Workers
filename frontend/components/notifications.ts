@@ -12,6 +12,7 @@ const titles:Record<string,string>={
  'files.changed':'副本发生变更','tests.recorded':'已保存核验记录','tests.passed':'测试核验通过','tests.failed':'指定测试失败',
  'usage.updated':'用量已更新','usage.warning':'用量提醒','resource.released':'任务运行资源已释放',
  'message.queued':'消息已入队','message.removed':'已移除消息','message.edited':'已编辑消息','message.reordered':'消息已重新排序',
+ 'message.ready':'副本已保存，准备发送','message.deferred':'自动切换已停止，消息保留在队列中',
  'message.cleared':'已清空消息','message.claimed':'正在投递','message.accepted':'消息送达','message.rejected':'消息未送达',
  'message.uncertain':'投递待核对','transfer.approved':'接力已确认','transfer.rejected':'接力已拒绝','control.requested':'已提交控制请求',
  'artifact.next_stage':'已创建下一阶段任务','artifact.review_requested':'已创建独立审查任务',

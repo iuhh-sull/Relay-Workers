@@ -1,14 +1,14 @@
-# Relay Workers 2.2.3
+# Relay Workers 2.2.4
 
 在首页写下任务，选一次项目。以后可以直接开始，也可以让主端 Agent 准备好项目、助手和权限，只在需要时向你确认。助手在隔离副本里修改和测试，原项目由你决定是否合并。
 
-**工作台协议 37**　已授权的整份工作区可以在原任务里补文件。断开后保留已保存的答复和副本。旧任务请先核对最后一次保存的内容。
+**工作台协议 38**　用新版打开原任务，照常发消息。兼容的旧终端会等本轮答复完成，保存并核对现场，再由新版按原编号继续。已休眠或保存结束的任务可直接接续。
 
 ## 从这里开始
 
 | 你想做什么 | 在哪里操作 |
 |---|---|
-| 试用本次解压的版本 | 保存旧任务并退出旧后台，双击解压目录里的 `启动本目录新版.cmd`。这只启动本目录的工作台，不替换已安装的主端插件 |
+| 试用本次解压的版本 | 双击解压目录里的 `启动本目录新版.cmd`。保留旧目录，打开原任务发送消息。已安装的主端 MCP 请按[升级与回退](MIGRATION.md)更新 |
 | 第一次用 | [准备 Windows 和沙箱](docs/使用手册.md)，双击 [打开子代理工作台.cmd](windows/打开子代理工作台.cmd)，在「设置 → 站点与限额」登记模型站点 |
 | 已有助手和站点 | 首页「开始工作」写下任务 →「导入工作区」→ 选择文件夹或粘贴路径 →「导入并开始」 |
 | 已经筛好项目文件 | 「导入工作区」或「项目设置」→「信任并一键导入」。以后自动带入项目说明、记忆、规则和技能 |
@@ -63,7 +63,7 @@ node.exe --check .\plugins\relay-workers\client.mjs
 
 双击解压根目录的 [打开子代理工作台.cmd](windows/打开子代理工作台.cmd)。启动器优先用 PowerShell 7，找不到时会尝试系统自带的 Windows PowerShell，沿用本机脚本执行策略。管理命令请用 PowerShell 7。仅查看工作台和起草任务可先跳过插件和 WSL。工作台地址只供本机使用。
 
-如果本机此前安装过 2.0 插件，启动器会优先打开已安装的插件缓存。想直接从这次新解压的目录启动，先在原工作台保存任务并停止后台，再运行带 `-Local` 参数的启动器，核对控制台输出的版本和入口路径：
+如果本机此前安装过同版插件，启动器会优先打开已安装的插件缓存。想直接从这次新解压的目录启动，可运行带 `-Local` 参数的启动器，核对控制台输出的版本和入口路径。
 
 ```powershell
 .\Open-Workbench.ps1 -Local
@@ -120,7 +120,7 @@ node.exe --check .\plugins\relay-workers\client.mjs
 | 任务库、副本、本地记忆与监测记录 | 首次优先 `D:\CodexWorkersV2`，不适用时回到 `%LOCALAPPDATA%\CodexWorkersV2` | 可在「设置 → 保存位置与 WSL」迁到独立空目录。WSL 虚拟磁盘另行管理 |
 | 本机设置、客户端授权和存储位置记录 | `%LOCALAPPDATA%\CodexWorkersV2` | 随 Windows 用户保留 |
 | Windows DPAPI 密钥库 | `%LOCALAPPDATA%\CodexWorkerVaultV2` | 由 Windows DPAPI 按当前用户加密保存（`.dpapi` 与 `.bak`），不随任务目录迁移 |
-| 旧版 1.1.0 数据 | `%LOCALAPPDATA%\CodexWorkers` | 与 2.2.3 完全分开，互不覆盖 |
+| 旧版 1.1.0 数据 | `%LOCALAPPDATA%\CodexWorkers` | 与 2.2.4 完全分开，互不覆盖 |
 
 ## 文档导航
 
@@ -128,7 +128,7 @@ node.exe --check .\plugins\relay-workers\client.mjs
 - 沙箱、调度与排查：[沙箱与材料](SANDBOX.md) · [调度与用量](SCHEDULING.md) · [故障排查](TROUBLESHOOTING.md)
 - 本机网关接入：[本机回环网关与 Magpie](LOCAL-GATEWAY.md) · [Magpie 轮次适配与开源许可](MAGPIE.md)
 - 记忆、扩展与兼容：[本地记忆](MEMORY.md) · [扩展与规则](EXTENSIONS.md) · [配置兼容清单（106 项）](../src/config/COMPATIBILITY.md)
-- 多端接入与运维：[受限客户端指南](clients/README.md) · [架构与接口](ARCHITECTURE.md) · [模块维护](MAINTENANCE.md) · [升级与回退](MIGRATION.md) · [第三方声明](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.2.3)
+- 多端接入与运维：[受限客户端指南](clients/README.md) · [架构与接口](ARCHITECTURE.md) · [模块维护](MAINTENANCE.md) · [升级与回退](MIGRATION.md) · [第三方声明](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.2.4)
 
 ## 已验证范围与限制
 

@@ -94,7 +94,7 @@ function isolatedBridge(root,env,work){
   return {plugin,version,pid}
 }
 
-export async function ptyFixture(t,review=false,respond,adapters=[],expectedStarts=1){
+export async function ptyFixture(t,review=false,respond,adapters=[],expectedStarts=1,priorDesk){
   const root=testTemp('isolated-pty-')
   const tmp=path.join(root,'tmp'),work=path.join(root,'workspace'),panel=path.join(root,'panel')
   for(const folder of [tmp,work,panel,path.join(root,'host-profile')])fs.mkdirSync(folder)
@@ -104,7 +104,7 @@ export async function ptyFixture(t,review=false,respond,adapters=[],expectedStar
     TMPDIR:tmp,PATH:process.env.PATH}
   const old={...process.env}
   Object.assign(process.env,browserEnv)
-  let api,browser,server,id
+  let api,browser,server,id,stopPrior
   t.after(async()=>{
     try{
       await browser?.close()
@@ -123,6 +123,7 @@ export async function ptyFixture(t,review=false,respond,adapters=[],expectedStar
         }
       }
     }finally{
+      await stopPrior?.()
       if(server?.listening){server.close();server.closeAllConnections()}
       api?.closeStorage()
       delete globalThis.ptySimulate
@@ -139,6 +140,7 @@ export async function ptyFixture(t,review=false,respond,adapters=[],expectedStar
   await build({stdin:{resolveDir:process.cwd(),contents:[
     "export {submitDesk} from './src/application/submissions.ts'",
     "export {serveDesk,followProject} from './src/panel.ts'",
+    "export {messageReceipt,removeMessage} from './src/sessions/queue.ts'",
     "export {requestStop} from './src/orchestration/control.ts'",
     "export {scheduling} from './src/orchestration/scheduler.ts'",
     "export {store} from './src/storage/database.ts'",
@@ -146,7 +148,7 @@ export async function ptyFixture(t,review=false,respond,adapters=[],expectedStar
     "export {selectProfile} from './src/extensions/instruction-profile.ts'",
     "export {localWorkspace} from './src/application/workspaces.ts'",
     "export {projectIntent} from './src/application/project-intent.ts'",
-    "export {automaticExecution} from './src/permissions/live-tools.ts'",
+    "export {automaticExecution,allowedTools} from './src/permissions/live-tools.ts'",
     "export {deskAction} from './src/application/workbench.ts'",
     "export {pendingAutoStart,requestAutoStart} from './src/permissions/auto-start.ts'",
     "export {state,jobInput,inputs} from './src/policy.ts'"
@@ -175,6 +177,7 @@ export async function ptyFixture(t,review=false,respond,adapters=[],expectedStar
     command_rules:'prefix_rule(pattern=["touch"],decision="prompt") # never-share-rules',task:job.task}).id:
     api.create(randomUUID(),job,'fixture',api.inputs(job)).id
   const record=()=>api.read(id)
+  if(priorDesk)stopPrior=await priorDesk({root,env,work,api,answer,model,origin,track:job=>{id=job}})
   // Capture a handle solely for fixture cleanup. No panel route or control code is replaced.
   const listen=Server.prototype.listen
   const capture=t.mock.method(Server.prototype,'listen',function(...args){
@@ -184,7 +187,7 @@ export async function ptyFixture(t,review=false,respond,adapters=[],expectedStar
   })
   try{await api.serveDesk()}finally{capture.mock.restore()}
   const marker=path.join(api.state,'desk.json')
-  await until(()=>fs.existsSync(marker))
+  await until(()=>fs.existsSync(marker)&&JSON.parse(fs.readFileSync(marker)).pid===process.pid)
   const {instance,port}=JSON.parse(fs.readFileSync(marker))
   assert.equal(server.address().port,port)
   const base='http://127.0.0.1:'+port+'/w/'+instance+'/'

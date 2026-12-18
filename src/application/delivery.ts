@@ -19,7 +19,7 @@ export class DeskSession implements View {
  keys?:View['keys'];
  canSteer?:View['canSteer'];
  private pending?:{id:string,message:string};
- private scheduled?:{id:string,message:string,delivery:string,generation:number};
+ private scheduled?:{id:string,message:string,delivery:string,generation:number,permitted?:()=>boolean};
  private choice?:EffortChoice&{owner:string,leaseGeneration:number};
  constructor(readonly id:string,readonly revision:number){}
  write=(b:Buffer,grid={rows:this.rows,cols:this.cols},replay=false)=>this.screen.present(b,grid,replay);
@@ -48,15 +48,15 @@ export class DeskSession implements View {
  // Only this live workbench may act on the original user submission.
  // On restart the ordinary FIFO survives, but no send is rearmed.
  get deliverNext(){return this.scheduled?this.sendScheduled:undefined}
- deliverAgent({r,mid,text,delivery}:AgentInput){
+ deliverAgent({r,mid,text,delivery,permitted}:AgentInput){
   if(this.controlled()||!this.keys||this.pending||this.scheduled||this.revision!==r.revision||
      r.pid!==process.pid||r.id!==this.id||!['running','answered'].includes(r.status))return;
   const generation=r.generation??0;
   if(r.status==='running'&&!this.canSteer?.()){
-   this.scheduled={id:mid,message:text,delivery,generation};
+   this.scheduled={id:mid,message:text,delivery,generation,permitted};
    return;
   }
-  this.submit(mid,text,generation,r.event!,delivery,r.status==='running');
+  this.submit(mid,text,generation,r.event!,delivery,r.status==='running',permitted);
  }
  afterReplyId(queue?:Message[]){
   const next=this.scheduled;
@@ -74,7 +74,7 @@ export class DeskSession implements View {
       !head||head.id!==next.id||head.message!==next.message||head.delivery_id)return false;
    // The version check in claimMessage also protects against concurrent
    // edits, withdrawals and process changes between read and claim.
-   this.submit(next.id,next.message,next.generation,r.event!,next.delivery);
+   this.submit(next.id,next.message,next.generation,r.event!,next.delivery,false,next.permitted);
    return true;
   }catch{
    // A stale or rejected send stays available for inspection. Never loop
@@ -118,9 +118,9 @@ export class DeskSession implements View {
   this.submit(mid,msg,r.generation??0,version,delivery_id);
   return receipt();
  }
- private submit(mid:string,msg:string,generation:number,version:number,delivery_id?:string,steer=false){
+ private submit(mid:string,msg:string,generation:number,version:number,delivery_id?:string,steer=false,permitted?:()=>boolean){
   if(!this.keys)fail('终端未连接');
-  const claim=claimMessage(this.id,generation,version,delivery_id,steer);
+  const claim=claimMessage(this.id,generation,version,delivery_id,steer,permitted);
   if(!claim||claim.id!==mid||claim.message!==msg){
    if(claim)settleMessage(this.id,claim.delivery_id,'rejected');
    fail('队列发生变化或仍在等待回执');

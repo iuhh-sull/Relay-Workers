@@ -19,7 +19,7 @@ export type Values={
  idle:boolean,idle_minutes:number,profile:NonNullable<ReturnType<typeof profileFor>>|null
 };
 type Changes=Partial<Values>;
-type Request={operation:string,revision:number,provider:string,changes:Changes};
+type Request={operation:string,revision:number,provider:string,changes:Changes,upgrade?:true};
 const key=(id:string)=>'process:pending:'+id;
 export function requested(r:RecordJob,s=store()){
  return getLocal<Request>(s,key(r.id));
@@ -130,7 +130,7 @@ export function prepareRestart(request:Request){
   const next=revised(r,request.changes,request.operation);
   preserveTools(s,r,next);
   if(next.context?.toolRuntime)next.context.toolRuntime.connected=false;
-  next.activity=[...next.activity.slice(-11),'已保存本次设置与现场，下次发送时使用新配置'];
+  next.activity=[...next.activity.slice(-11),request.upgrade?'已保存现场，等待新版工作台接续':'已保存本次设置与现场，下次发送时使用新配置'];
   setRequest(s,r.id);
   return next;
  };

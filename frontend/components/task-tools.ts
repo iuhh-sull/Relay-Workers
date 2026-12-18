@@ -23,11 +23,12 @@ const lease=(s:State)=>({job_id:s.job_id,revision:s.revision,expected_version:s.
 const configured=(s:State)=>s.connected?s.effective:s.requested
 function rows(s:State){
  return columns.map(k=>{
-  const choices=k==='run'?['off','confirm','allow']:[false,true]
+  const choices=k==='run'?s.max.run==='confirm'?['off','confirm']:['off','confirm','allow']:[false,true]
   const fixed=!s.editable||(k==='run'?s.max.run==='off':!s.max[k])
+  const selected=fixed&&s.editable?s.max[k]:k==='run'&&s.max.run==='confirm'&&s.requested.run==='allow'?'confirm':s.requested[k]
   return `<div class="toolRow"><span>${names[k]}<small>${k}</small></span><strong>${s.connected?value(s.effective[k]):'未连接'}</strong>
    <select name="${k}" aria-label="${names[k]}" ${fixed?'disabled':''}>${choices.map(v=>
-    `<option value="${v}" ${s.requested[k]===v?'selected':''}>${value(v)}</option>`).join('')}</select><small data-when="${k}"></small></div>`
+    `<option value="${v}" ${selected===v?'selected':''}>${value(v)}</option>`).join('')}</select><small data-when="${k}"></small></div>`
  }).join('')
 }
 function detail(s:State,bundle?:string){

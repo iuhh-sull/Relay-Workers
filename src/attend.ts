@@ -118,11 +118,11 @@ export async function attend(id:string,view?:View){
  }finally{release()}
 }
 
-type Wake=ReturnType<typeof wakePlan>&{base?:ReturnType<typeof snapshot>,accept:()=>void,uncertain:()=>void,rebuild?:true,evidence?:any[]};
+type Wake=ReturnType<typeof wakePlan>&{base?:ReturnType<typeof snapshot>,accept:()=>void,uncertain:()=>void,rebuild?:true,evidence?:any[],permitted?:()=>boolean};
 export function rebuildAttend(r:RecordJob,view:View,plan:Pick<Wake,'files'|'prompt'|'evidence'>){
  return run(r,view,{...plan,message:'',accept(){},uncertain(){},rebuild:true});
 }
-export async function resumeAttend(id:string,view:View,messageId:string,deliveryId?:string,expectedMessage?:string){
+export async function resumeAttend(id:string,view:View,messageId:string,deliveryId?:string,expectedMessage?:string,permitted?:()=>boolean){
  const release=lease(id);
  let pending:string|undefined,received=false,requestMayHaveStarted=false;
  try{
@@ -131,11 +131,11 @@ export async function resumeAttend(id:string,view:View,messageId:string,delivery
      expectedMessage!==undefined&&head.message!==expectedMessage)fail('请核对待恢复的队首消息');
   const plan=await prepareWake(r,view.revision,head.message);
   if(view.controlled?.()||view.revision!==r.revision)fail('任务已变化，请重新核对');
-  const claim=claimMessage(id,r.generation??0,r.event,deliveryId);
+  const claim=claimMessage(id,r.generation??0,r.event,deliveryId,false,permitted);
   if(!claim)fail('队列正在投递或需要人工核对');
   pending=claim.delivery_id;
   if(claim.id!==head.id||claim.message!==head.message)fail('队首已经变化，保留原消息');
-  await run(r,view,{...plan,uncertain(){requestMayHaveStarted=true},accept(){
+  await run(r,view,{...plan,permitted,uncertain(){requestMayHaveStarted=true},accept(){
    received=true;settleMessage(id,claim.delivery_id,'accepted');pending=undefined
   }})
  }finally{
@@ -332,7 +332,9 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    note(r,'box 已连接 · '+names.join('、'));
   };
   if(wake){
-   const ready=()=>!ctrl.signal.aborted&&!paused()&&!controlled()&&!cancelled(id)&&!restricted()&&read(id).revision===r.revision;
+   const ready=()=>!ctrl.signal.aborted&&!paused()&&!controlled()&&!cancelled(id)&&!restricted()&&read(id).revision===r.revision&&
+    (!wake?.permitted||wake.permitted());
+   if(!ready())fail('恢复条件已变化，消息已保留在队列中');
    wake.uncertain();
    const next=await prepareSession(box,launch,size(),ready,Date.now,true);
    if(!ready())fail('重建时任务状态变化');
@@ -876,7 +878,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      idleSince=Date.parse(saved.updated);
      if(!restart&&Date.now()-idleSince<idleMs)continue;
      idleSince=Date.now();
-     if(messages(id).length)continue;
+     if(messages(id).some(m=>!m.upgrading||!change?.upgrade))continue;
      try{
       const verified=await verifySessionCopy(saved,files);
       if(!idle())continue;

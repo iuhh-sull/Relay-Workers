@@ -83,7 +83,7 @@ function intents(defs:Map<string,Definition>){
  const inspect=group('worker_inspect','按 view 查 status 状态、events 增量事件、result 成果、usage 用量、diagnostics 诊断、review 或 verify 核验。op=record 保存报告需版本和操作编号。','view','status');
  for(const view of ['status','events','result','usage','diagnostics','review','verify'])inspect(view,'worker_'+view);
 
- const msg=group('worker_message','op=send 追问。auto 或 commands 工作区优先传 delivery=auto，运行中直接补充，休眠或保存结束后在原任务继续。delivery=draft 只排队。op=receipt 用 job_id 和原 operation_id 查送达状态，accepted 才是已送达。list 查看队列，jobs 查调度队列，edit、remove、clear 或 reorder 调整队列。','op','send');
+ const msg=group('worker_message','op=send 追问。auto 或 commands 工作区优先传 delivery=auto，运行中直接补充，休眠或保存结束后在原任务继续。upgrade_pending=true 表示本轮答复后自动切换新版，请等回执。delivery=draft 只排队。op=receipt 用 job_id 和原 operation_id 查送达状态，accepted 才是已送达。list 查看队列，jobs 查调度队列，edit、remove、clear 或 reorder 调整队列。','op','send');
  msg('send','worker_message',{...shape('worker_message'),...write});
  const q=shape('worker_queue'),job={job_id:shape('worker_status').job_id};
  for(const [op,fields] of Object.entries({list:job,receipt:{...job,operation_id:write.operation_id},jobs:{},edit:{...job,...write,message_id:q.message_id.unwrap(),message:q.message.unwrap()},

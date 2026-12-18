@@ -8,7 +8,7 @@ import {syncRegisteredSites} from '../config/registered.js';
 import {current} from '../config/records.js';
 import {rehearsal} from '../core/variant.js';
 import {allWorkspaces,fileScopeIssue,inboxBundles,projectAlias,projectOptions,projectTools,lookupWorkspace,
- workspace,workspaceSchema,writeWorkspace,workspaceIssue,type Workspace} from '../permissions/workspaces.js';
+ workspace,workspaceSchema,writeWorkspace,workspaceIssue,workspaceDomain as domain,type Workspace} from '../permissions/workspaces.js';
 import {enforceCeiling} from '../permissions/assistant.js';
 import {readProjectSource} from '../permissions/project-source.js';
 import {once,operationResult,store,transaction,type Store} from '../storage/database.js';
@@ -37,7 +37,6 @@ const request=z.discriminatedUnion('op',[
  z.strictObject({op:z.literal('save'),...source,...projectOptions,...change,...start,
   destination:workspaceSchema.shape.destination,identity:workspaceSchema.shape.identity.optional()})
 ]);
-const domain='desk:workspace';
 const alias=(q:{bundle?:string,folder:string})=>safeName(q.bundle??projectAlias(path.resolve(q.folder)));
 function sites(){
  return Object.entries(config.providers).filter(([,p])=>p.backend==='codex')

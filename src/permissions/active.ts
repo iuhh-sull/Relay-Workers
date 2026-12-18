@@ -3,7 +3,7 @@ import {destination,sitePolicy,siteMessages,siteRestriction} from '../config/sit
 import {checkInstructionReceipts} from '../extensions/runtime.js';
 import {fail} from '../core/errors.js';
 import type {RecordJob} from '../state.js';
-import {boundWorkspace,workspaceIssue} from './workspaces.js';
+import {boundWorkspace,messageWorkspace,workspaceIssue} from './workspaces.js';
 import {scopeConflict} from './assistant.js';
 
 // The workbench project is a local grouping and grant key. Only a trusted
@@ -41,8 +41,11 @@ export function projectAccess(r:RecordJob):{issue?:string,notice?:string}{
  if(w)return {issue:workspaceIssue(w,j,config.providers[r.provider])};
  if(r.backend==='codex'&&j.workspace==='isolated-copy'&&j.classification==='approved-copy'&&
     Number.isSafeInteger(version)&&version>0&&/^[a-f0-9]{64}$/.test(r.staged)&&
-    !j.fallback&&j.provider===r.provider&&j.approved_providers.length===1&&j.approved_providers[0]===r.provider)
-  return {notice:'工作区设置已更改或授权已撤销。可继续使用原副本，不再同步本机文件。'};
+    !j.fallback&&j.provider===r.provider&&j.approved_providers.length===1&&j.approved_providers[0]===r.provider){
+  const project=messageWorkspace(j.bundle,version);
+  return {notice:project?'工作区设置已更新。可继续使用原副本，本机文件同步已关闭。':
+   '原工作区授权已撤销。可继续使用原副本，本机文件同步和自动追问已关闭。'};
+ }
  return {issue:'项目授权已变化，请核对工作区和任务副本'};
 }
 export function projectIssue(r:RecordJob){

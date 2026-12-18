@@ -33,7 +33,8 @@ export const workspaceSchema=z.strictObject({
  ...projectOptions,bundle:projectId,folder:z.string().min(1).max(2048),
  file_scope:z.array(z.string().min(1).max(200)).min(1).max(maxCapacity.files).optional(),
  identity:z.string().length(64),destination:z.string().length(64),
- continuous_from:z.int().positive().optional(),version:z.int().positive(),updated:z.int(),count:z.int().nonnegative(),bytes:z.int().nonnegative()
+ continuous_from:z.int().positive().optional(),import_version:z.int().positive().optional(),
+ version:z.int().positive(),updated:z.int(),count:z.int().nonnegative(),bytes:z.int().nonnegative()
 });
 export type Workspace=z.infer<typeof workspaceSchema>;
 type Revoked={bundle:string,version:number,revoked:true};
@@ -41,6 +42,7 @@ type Item=Workspace|Revoked;
 // Older clients do not understand a per-file grant. Show them a tombstone
 // instead of a directory they could silently reuse in full.
 type Scoped=Revoked&{scoped:Workspace};
+export const workspaceDomain='desk:workspace';
 const prefix='project-source:';
 const key=(s:Store,name:string)=>prefix+s.vault.digest(name.toLowerCase());
 function open(s:Store,k:string,v:unknown){
@@ -63,6 +65,30 @@ export function boundWorkspace(bundle:string,version:number){
  const w=lookupWorkspace(bundle);
  if(!w||'revoked' in w||bundle!==w.bundle||!Number.isSafeInteger(version)||
     version<(w.continuous_from??w.version)||version>w.version)return;
+ return w;
+}
+// The import lifetime spans edits to filters or project defaults. Revoking
+// and reusing a name starts a different lifetime, even for the same folder.
+function importVersion(w:Workspace,s:Store){
+ if(w.import_version!==undefined)return w.import_version;
+ if(w.version<3)return 1;
+ // Older builds recorded revocations as {ok,bundle,version}. All other
+ // workspace writes also returned a file count. Only read local receipts,
+ // never the original directory. The next settings save pins this boundary.
+ const rows=s.db.prepare('SELECT op,result FROM operations WHERE scope=?').iterate(workspaceDomain);
+ let first=1;
+ for(const row of rows){
+  const entry=s.vault.open<{ok:boolean,bundle:string,version:number,count?:number}>(
+   'op:'+workspaceDomain+':'+row.op,row.result);
+  if(entry.ok&&entry.bundle===w.bundle&&entry.count===undefined&&entry.version<w.version)
+   first=Math.max(first,entry.version+1);
+ }
+ return first;
+}
+export function messageWorkspace(bundle:string,version:number,s=store()){
+ const w=lookupWorkspace(bundle,s);
+ if(!w||'revoked' in w||w.bundle!==bundle||!Number.isSafeInteger(version)||version<1||version>w.version)return;
+ if(version<(w.continuous_from??w.version)&&version<importVersion(w,s))return;
  return w;
 }
 export function allWorkspaces(s=store()){
@@ -106,10 +132,11 @@ export function writeWorkspace(s:Store,item:Item,expected:number){
   if(inboxBundles().some(name=>name.toLowerCase()===bundle.toLowerCase()))fail('名称已用于固定副本，请换一个项目名');
   if(prior&&!('revoked' in prior)&&(item.folder!==prior.folder||item.identity!==prior.identity))
    fail('该项目名已绑定其他目录，请改用新名称或先移除原授权');
+  item={...item,import_version:prior&&!('revoked' in prior)?importVersion(prior,s):item.version};
  }
  if(prior&&!('revoked' in prior)&&!('revoked' in item)){
   // Enabling automatic inclusion is additive for the same folder and scope.
-  // Turning it off must invalidate older tasks, including pending syncs.
+  // Turning it off invalidates the directory grant, including pending syncs.
   const trusted=item.trust_instructions;
   const grant=(w:Workspace)=>JSON.stringify([w.identity,w.destination,w.provider,w.assistant_id,
    w.mode,w.access,w.ignore,!!w.public_search,w.file_scope,

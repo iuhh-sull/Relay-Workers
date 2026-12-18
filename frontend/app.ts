@@ -30,7 +30,7 @@ import {assistantsView,centers,managementPanel,manageAction} from './components/
 import {Timeline} from './components/timeline.js'
 import {latestTools} from './components/tool-activity.js'
 import {readDetail} from './components/detail.js'
-import {post,action,acknowledge,active,ended,pending,direct,restorable,afterReply,queue,validId,onUpdate,visibleRange,
+import {post,action,acknowledge,active,ended,pending,direct,restorable,afterReply,upgradeOnSend,queue,validId,onUpdate,visibleRange,
   type Job,type Page,type Detail,type Data,type Bucket} from './components/protocol.js'
 import {HistoryLists,recordMenu,recordAction,changeRecord} from './components/job-history.js'
 import {initializeLocale,locale,setLocale,t,localize,localizePage,type Locale} from './components/i18n.js'
@@ -217,7 +217,7 @@ function controls() {
   $('length').textContent=message.value.length+' / 8000'
   const schedule=afterReply(d,message.value,terminal.control)
   const steerLive=schedule&&d.can_steer_live===true
-  button('send').textContent=t(steerLive?'立即补充':schedule?'答复后发送':queue(d).length?'排队':restorable(d)||canContinue(d)?'唤醒并发送':direct(d)?'发送':'排队')
+  button('send').textContent=t(upgradeOnSend(d)?'切换到新版并发送':steerLive?'立即补充':schedule?'答复后发送':queue(d).length?'排队':restorable(d)||canContinue(d)?'唤醒并发送':direct(d)?'发送':'排队')
   button('send').disabled=blocked || composing || !canSend(d) || !message.value.trim()
   button('queueOnly').hidden=!schedule
   button('queueOnly').disabled=button('send').disabled

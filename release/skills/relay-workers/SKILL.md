@@ -33,6 +33,7 @@ description: 根据任务自主调度已授权工作区的外部助手，选择�
 ## 在原任务继续
 
 - 需要补证、自查、纠错或用户追加要求时，先找原 job_id。已授权的 `auto` 或 `commands` 项目直接用 `worker_message` 传 `delivery="auto"`、`job_id`、`message`、最新 `expected_version` 和新 `operation_id`。运行中会补充要求，休眠或保存结束后在原编号接续。快捷命令只在本人接管的终端使用。
+- 旧工作台仍托管任务时，照常用新版 MCP 追问。收到 `upgrade_pending=true` 表示正在等待本轮结束或交接。新版会按原编号恢复，保留副本和剩余额度。用原操作编号查回执，等 `accepted` 后再等新答复。无需先关闭、取消或重派。修改、撤回、接管或权限变化会停止自动投递。
 - 用户授权整份工作区、选用 `auto` 并要求带入新增文件时，先查 `worker_control(op="status",job_id=...)`。若 `workspace_sync.available` 为真，调用 `worker_control` 传 `op="sync"`、`job_id`、`expected_version=version` 和新 `operation_id`。用 status 查到同一 operation 的 state 为 done 后再追问。只添加新文件，同名内容不会覆盖。无需重传目录或重新派单。
 - `queued`、`claimed` 都还没确认送达。用 `worker_message(op="receipt",job_id=...,operation_id=原编号)` 查询，完整模式用 `worker_queue`。已送达为 `accepted`。再用 `worker_wait` 等待答复、`worker_inspect(view="result")` 核对结果。需要修正或补证时，Agent 可以直接在原任务发送下一条要求。遇到人工接管、授权变动或结果不明，保留队列并核对，不换号重发。
 - 缺依赖或单次工具调用报错后，先读原回执，换用已声明的工具完成其余步骤。读取副本中的渲染图可用 `image(await tools.view_image({path:"render.png"}))`。不要外发未经授权的材料。
@@ -67,7 +68,7 @@ description: 根据任务自主调度已授权工作区的外部助手，选择�
 
 若工作区已有 `trust_instructions=true`，直接按名称派单。项目中的 AGENTS.md、MEMORY.md、规则和技能会自动随副本带入，无需逐项确认。指定 `selected_files` 时仍只带入清单内的文件，需要的说明也要列入。首次导入已筛选的项目时，可提示用户在工作台点「信任并一键导入」或「信任并开始任务」。信任状态由工作区保存，无需在派单参数中传入。
 
-收到 `workspace_notice` 时保留原任务编号。说明当前任务沿用原副本，可在原草稿直接启动，或在原会话继续。原工作区授权已失效时，不要尝试同步本机文件或自动追问，也不要仅因这条提醒重复派单。
+收到 `workspace_notice` 时沿用原任务编号和已保存的副本。只改了设置且原项目、助手、站点仍匹配，当前模式为 `auto` 或 `commands` 时仍可用 `delivery="auto"` 追问。仅在 `workspace_sync.available` 为真时同步。撤销授权、同名重建、改为 `confirm` 或更换助手或站点后，保留原任务供用户在工作台继续。
 
 - 新项目包含大场景和媒体时可预填 `"capacity":{"files":10000,"file_mib":8192,"total_mib":16384}`。已有工作区按保存值派单，修改走首页「项目设置 → 副本容量」。浏览器上传和变更回收上限独立。
 - 已有工作区时用 `worker_spawn` 的 `op="project"`，最少传 `bundle`、`task` 和写操作编号。站点、助手和权限自动沿用。例如 `{"op":"project","bundle":"artwork","task":"检查导出脚本","operation_id":"新的唯一编号","expected_version":0}`。

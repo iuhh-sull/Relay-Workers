@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import type {RecordJob} from '../state.js';
-import {boundWorkspace,workspaceIssue} from './workspaces.js';
+import {boundWorkspace,messageWorkspace,workspaceIssue} from './workspaces.js';
 import {access} from './task.js';
 import {config} from '../task-policy.js';
 import {store,type Store} from '../storage/database.js';
@@ -66,9 +66,15 @@ export function searchBlock(r:RecordJob,ceiling:Ceiling|null=assistantCeiling(r.
 export function maximum(r:RecordJob,ceiling:Ceiling|null=assistantCeiling(r.assistant_id).policy):Selection{
  const j=r.job,cap=ceiling?.max_access??'exec';
  const copy=j.workspace==='isolated-copy'&&cap!=='text';
- const writable=copy&&j.role!=='reviewer'&&cap!=='read';
- const exec=writable&&cap==='exec';
- return {list_files:copy,read_file:copy,write_file:writable,run:exec?'allow':'off',
+ // A detached copy can still receive text. Narrow the tools when this
+ // same project has since changed to read-only or command review.
+ const version=r.context?.workspaceVersion;
+ const latest=copy&&j.bundle&&version?messageWorkspace(j.bundle,version):undefined;
+ const project=latest&&latest.version!==version&&latest.provider===r.provider&&
+  latest.assistant_id===(r.assistant_id??'default')&&latest.destination===r.context?.destination?latest:undefined;
+ const writable=copy&&j.role!=='reviewer'&&cap!=='read'&&project?.access!=='read';
+ const exec=writable&&cap==='exec'&&(!project||project.access==='exec');
+ return {list_files:copy,read_file:copy,write_file:writable,run:exec?project?.mode==='commands'?'confirm':'allow':'off',
    web_search:!searchBlock(r,ceiling)};
 }
 export function allowedTools(r:RecordJob){
