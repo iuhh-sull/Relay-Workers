@@ -29,6 +29,8 @@ async function load(t,backend,manual=false){
  await build({stdin:{resolveDir:process.cwd(),contents:`
    export * from './src/state.ts';
    export {attend,rebuildAttend} from './src/attend.ts';
+   export {Box} from './src/box.ts';
+   export {requestRecovery,takeRecoveries} from './src/application/recovery-auto.ts';
    export {approveRebuild,previewRebuild} from './src/application/rebuild.ts';
    export {freezeWork} from './src/runtime/progress.ts';
    export {bindingFingerprint} from './src/runtime/idle.ts';
@@ -96,8 +98,58 @@ async function load(t,backend,manual=false){
   const facts=api.factsSince(r.id,0,'attempt');
   return {calls,saved,facts,...api.usageDetails(saved,now)};
  };
- return run;
+ return Object.assign(run,{api});
 }
+
+test('终端在上游退避时断开，保存现场并同站恢复一次，最终答复不重发',{timeout:12000},async t=>{
+ const {api}=await load(t,'codex',true);
+ let opened=0,requests=0,prompt,firstPoll,retrying=false;
+ api.runtime.sleep=async(ms,signal)=>{
+  retrying=true;
+  await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
+  signal.throwIfAborted();
+ };
+ const job=api.jobInput.parse({provider:'demo',approved_providers:['demo'],task:'keep editing',classification:'public',timeout:8});
+ const r=api.create(randomUUID(),job,'demo',new Map());
+ const view={revision:r.revision,rows:24,cols:80,write(){}};
+ globalThis.catalogMock=async()=>{
+  if(!requests++)return Response.json({error:{code:'billing_service_error'}},{status:503});
+  const response={status:'completed',output:[{id:'msg_1',role:'assistant',type:'message',status:'completed',
+   content:[{type:'output_text',text:'done'}]}]};
+  return new Response('data: '+JSON.stringify({type:'response.completed',response})+'\n\n');
+ };
+ api.Box.prototype.ask=async q=>{
+  if(q.op==='open'){opened++;firstPoll=true;prompt=q.confirmedPrompt;return {opened:true}}
+  if(q.op==='halt')return {};
+  if(firstPoll){
+   firstPoll=false;
+   return {request:{headers:{},body:Buffer.from(JSON.stringify({model:'sim',stream:true,input:[{role:'user',content:prompt}]})).toString('base64')}};
+  }
+  await delay(5);
+  if(opened===1&&retrying||api.read(r.id).status==='answered')return {disconnected:true};
+  return {};
+ };
+ await api.attend(r.id,view);
+ const pending=api.requestRecovery(r.id);
+ assert.equal(pending.state,'pending',JSON.stringify([pending,api.read(r.id).error]));
+ let launch;
+ const remaining=api.read(r.id).retry.nextAt-Date.now();
+ assert.ok(remaining>0);
+ await api.takeRecoveries(()=>false,p=>launch=p.launch);
+ assert.equal(launch,undefined);
+ await delay(remaining+10);
+ await api.takeRecoveries(()=>false,p=>launch=p.launch);
+ assert.ok(launch);
+ try{await api.rebuildAttend(launch.r,view,launch)}finally{launch.release()}
+ const saved=api.read(r.id);
+ assert.equal(saved.result?.answer,'done',JSON.stringify([saved.error,saved.activity]));
+ assert.equal(saved.generation,1);
+ assert.equal(saved.provider,'demo');
+ assert.equal(saved.reply,1);
+ assert.equal(opened,2);
+ assert.equal(requests,2);
+ assert.equal(api.requestRecovery(r.id).state,'idle');
+});
 
 for(const backend of ['codex','sdk']){
  test(backend+' 目录 503 后重试，只记两次网络尝试，一次重试，不增加模型轮数和 Token',async t=>{

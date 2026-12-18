@@ -3,10 +3,11 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {checkText,fail} from '../policy.js';
 import {once,operationResult,store,type Store} from '../storage/database.js';
-import {inputRecorded,writeFact} from './facts.js';
+import {inputRecorded,wakeInputRecorded,writeFact} from './facts.js';
 import {current,put} from './records.js';
 import {requireActive} from '../permissions/active.js';
 import {append,cancelled,dir,head,mutate,UUID} from './events.js';
+import {finishAutoInput,implicitOperation,withdrawAutoInput} from './automatic-input.js';
 
 type Outcome='accepted'|'rejected'|'uncertain';
 export type Message={id:string,message:string,delivery_id?:string,delivery_state?:'claimed'|'uncertain',upgrading?:true};
@@ -43,12 +44,13 @@ function unlocked(s:Store,id:string,mid?:string){
  const item=s.db.prepare('SELECT message_id FROM deliveries WHERE job=? AND '+pending).get(id);
  if(item&&(!mid||mid===item.message_id))fail('队首消息投递中或结果待核对');
 }
-export function queue(s:Store,id:string):Message[]{
+export function queue(s:Store,id:string,limit=-1):Message[]{
  const entries:Message[]=s.db.prepare(`SELECT m.id,m.body,d.id AS delivery,d.state FROM messages m
   LEFT JOIN deliveries d ON d.job=m.job AND d.message_id=m.id AND d.${pending}
-  WHERE m.job=? ORDER BY m.position`).all(id)
+  WHERE m.job=? ORDER BY m.position LIMIT ?`).all(id,limit)
   .map(row=>({id:String(row.id),message:s.vault.open<string>('message:'+id+':'+row.id,row.body),
    ...(row.delivery?{delivery_id:String(row.delivery),delivery_state:row.state as 'claimed'|'uncertain'}:{})}));
+ if(limit>=0&&entries.length>=limit)return entries;
  const held=parked(s,id);
  if(held)entries.push({id:held.id,message:s.vault.open<string>('message:'+id+':'+held.id,held.body),upgrading:true});
  return entries;
@@ -62,7 +64,7 @@ function valid(text:string){
  if(typeof text!=='string'||!text.trim()||text.length>16000||text.includes('\0'))fail('队列消息无效');
  return checkText(text);
 }
-type Binding={kind:'message.enqueue'|'message.draft'|'message.steer',message_id:string,version:number,delivery_id?:string};
+type Binding={kind:'message.enqueue'|'message.draft'|'message.steer'|'message.auto',message_id:string,version:number,delivery_id?:string};
 function insert(s:Store,id:string,message:string,task:ReturnType<typeof head>):Binding {
   if(restoreDraft(s,id))task=head(s,id);
   if(['cancelled','closed','completed','failed'].includes(task.phase)||cancelled(id))fail('任务已结束');
@@ -114,6 +116,27 @@ export function prepareDraft(id:string,q:DraftRequest,onPrepared?:(s:Store,r:Ret
  return {...binding,fresh};
 }
 
+// A follow-up may wait behind a live claim. Reserve the operation, FIFO
+// entry and its authorization together, including for concurrent MCP calls.
+export function prepareAutoDraft(id:string,text:string,operation:string|undefined,expected:number|undefined,
+  prepare:(s:Store,r:ReturnType<typeof current>,draft:Binding&{delivery_id:string},operation:string)=>void){
+ valid(text);
+ if(operation!==undefined&&(typeof operation!=='string'||!operation.trim()||operation.length>128))fail('操作编号无效');
+ return mutate(id,s=>{
+  const op=operation??implicitOperation(s,id,text)??randomUUID();
+  let fresh=false;
+  const binding=once<Binding>(s,id,op,draftPayload({text,operation_id:op}),()=>{
+   const task=head(s,id,expected),r=current(s,id);
+   if(parked(s,id))fail('消息正在等待切换到新版，请先核对队列');
+   const draft={...insert(s,id,text,task),kind:'message.auto' as const,delivery_id:randomUUID()};
+   prepare(s,r,draft,op);
+   fresh=true;
+   return draft;
+  });
+  return {...binding,fresh,operation_id:op};
+ });
+}
+
 // Bind a single turn steer to both its FIFO entry and its first delivery.
 // The insert owns the idempotency key before crossing the runtime boundary.
 const steerPayload=(turn:string,text:string)=>['steer',turn,text];
@@ -134,6 +157,31 @@ export function prepareSteer(id:string,turn:string,text:string,operation:string,
  return {...binding,fresh};
 }
 
+// Archive the encrypted input with this task's operation history so a
+// missing receipt cannot stall later turns or authorize another delivery.
+// This internal operation key exceeds the public message key length.
+const archiveKey=(mid:string)=>'message.archive.'.padEnd(129,'-')+mid;
+type Archived={message_id:string,delivery_id:string,version:number};
+export function archiveUnconfirmed(id:string,canResume:(r:ReturnType<typeof current>)=>boolean){
+ return mutate(id,s=>{
+  const r=current(s,id);
+  if(r.status!=='interrupted'||r.pid||!canResume(r))return;
+  const first=queue(s,id,1)[0],delivery=first?.delivery_id;
+  if(!first||!delivery)return;
+  if(first.delivery_state==='claimed')settle(s,id,delivery,'uncertain');
+  if(reconcilePending(s,id)!=='uncertain')return;
+  const mid=first.id;
+  return once(s,id,archiveKey(mid),[delivery],()=>{
+   const version=append(s,id,'message.archived',{message_id:mid,delivery_id:delivery,replayed:false});
+   const archived={message_id:mid,delivery_id:delivery,version};
+   s.db.prepare("DELETE FROM deliveries WHERE job=? AND id=? AND state='uncertain'").run(id,delivery);
+   s.db.prepare('DELETE FROM messages WHERE job=? AND id=?').run(id,mid);
+   finishAutoInput(s,id,mid,'archived');
+   return {...archived,text:first.message};
+  });
+ });
+}
+
 export function messageReceipt(id:string,operation:string,draft?:DraftRequest){
  const s=store(),task=head(s,id);
  const binding=operationResult<Binding|string>(s,id,operation,draft?draftPayload(draft):undefined);
@@ -141,33 +189,54 @@ export function messageReceipt(id:string,operation:string,draft?:DraftRequest){
  const unknown={...base,state:'unknown',queued:false,delivered:false};
  if(!binding)return unknown;
  const legacy=typeof binding==='string';
- if(!legacy&&binding.kind!=='message.enqueue'&&binding.kind!=='message.draft'&&binding.kind!=='message.steer')return unknown;
+ if(!legacy&&binding.kind!=='message.enqueue'&&binding.kind!=='message.draft'&&binding.kind!=='message.steer'&&binding.kind!=='message.auto')return unknown;
  const mid=legacy?binding:binding.message_id;
  if(!UUID.test(mid))return unknown;
- // An enqueue follows the message across attempts. A send follows only its
- // reserved delivery id, even if the process stopped before claiming it.
- const attempt=!legacy&&binding.kind!=='message.enqueue';
+ // An enqueue or automatic send follows the message across attempts.
+ // A manual send follows only the exact reserved delivery id.
+ const automatic=!legacy&&binding.kind==='message.auto';
+ const attempt=!legacy&&binding.kind!=='message.enqueue'&&!automatic;
  const delivery=attempt?binding.delivery_id:undefined;
  // Both locations must be read in one snapshot. During the switch the
  // draft moves atomically and must never appear to have been withdrawn.
  const row=s.db.prepare(`SELECT t.seq,d.id,d.state,(SELECT value FROM meta WHERE key=?) AS held,
+  (SELECT value FROM meta WHERE key=?) AS tickets,
   EXISTS(SELECT 1 FROM messages WHERE job=t.id AND id=?) AS queued
   FROM tasks t LEFT JOIN deliveries d ON d.job=t.id AND d.message_id=? AND d.seq>? AND (? IS NULL OR d.id=?)
   WHERE t.id=? ORDER BY d.seq ${attempt?'ASC':'DESC'} LIMIT 1`)
-  .get(parkedKey(id),mid,mid,legacy?0:binding.version,delivery??null,delivery??null,id)!;
+  .get(parkedKey(id),automatic?'auto:message:'+id:null,mid,mid,legacy?0:binding.version,delivery??null,delivery??null,id)!;
  const upgrading=!!row.held&&s.vault.open<{id:string}>(parkedKey(id),row.held).id===mid;
  const queued=!!row.queued||upgrading;
+ if(!queued&&row.state!=='accepted'){
+  const archived=operationResult<Archived>(s,id,archiveKey(mid));
+  if(archived&&(!delivery||archived.delivery_id===delivery))
+   return {...base,version:Number(row.seq),message_id:mid,messageId:mid,delivery_id:archived.delivery_id,
+    state:'uncertain',archived:true,queued:false,delivered:false};
+ }
  if(legacy&&!queued&&!row.id)return unknown;
- const state=attempt&&row.state?String(row.state):
+ const active=!!(automatic&&queued&&row.tickets&&
+  s.vault.open<{items?:{mid:string}[]}>('auto:message:'+id,row.tickets).items?.some(item=>item.mid===mid));
+ // Edited drafts keep their FIFO identity for the UI. Sending replacement
+ // text must never turn the original operation into an accepted receipt.
+ if(automatic&&!active){
+  const changes=s.db.prepare("SELECT seq,body FROM events WHERE job=? AND kind='message.edited' AND seq>? AND seq<=?");
+  for(const change of changes.iterate(id,binding.version,row.seq)){
+   if(s.vault.open<{message_id:string}>('event:'+id+':'+change.seq,change.body).message_id===mid)
+    return {...base,version:Number(row.seq),message_id:mid,messageId:mid,state:'removed',queued:false,delivered:false};
+  }
+ }
+ const state=active&&row.state==='rejected'?'queued':attempt&&row.state?String(row.state):
    queued?String(row.state??'queued'):row.state==='accepted'?'accepted':'removed';
  return {...base,version:Number(row.seq),state,queued,delivered:state==='accepted',message_id:mid,
-         messageId:mid,delivery_id:row.id??undefined,...(upgrading?{upgrade_pending:true}:{})};
+         messageId:mid,delivery_id:row.id??undefined,...(upgrading?{upgrade_pending:true}:{}),
+         ...(automatic&&queued?{automatic:active}:{})};
 }
 export function removeMessage(id:string,messageId:string,expectedEvent?:number,operationId?:string):void {
  mutate(id,s=>once(s,id,operationId,['remove',messageId],()=>{
   head(s,id,expectedEvent);
   unlocked(s,id,messageId);
   if(parked(s,id)?.id===messageId)restoreDraft(s,id);
+  withdrawAutoInput(s,id,messageId);
   if(s.db.prepare('DELETE FROM messages WHERE job=? AND id=?').run(id,messageId).changes)
    append(s,id,'message.removed',{message_id:messageId});
   return true;
@@ -179,6 +248,7 @@ export function editMessage(id:string,messageId:string,message:string,expectedEv
   head(s,id,expectedEvent);
   unlocked(s,id,messageId);
   restoreDraft(s,id);
+  withdrawAutoInput(s,id,messageId);
   const body=s.vault.seal('message:'+id+':'+messageId,message);
   if(!s.db.prepare('UPDATE messages SET body=? WHERE job=? AND id=?').run(body,id,messageId).changes)
    fail('队列消息不存在');
@@ -243,10 +313,36 @@ export function settle(s:Store,id:string,deliveryId:string,outcome:Outcome){
   writeFact(s,id,event,Number(d.generation),{kind:'message',data:{message_id:d.message_id,text}});
  }
  s.db.prepare('UPDATE deliveries SET state=?,seq=? WHERE job=? AND id=?').run(outcome,event,id,deliveryId);
+ finishAutoInput(s,id,String(d.message_id),outcome);
  return event;
 }
 export function settleMessage(id:string,deliveryId:string,outcome:Outcome){
  return mutate(id,s=>settle(s,id,deliveryId,outcome));
+}
+
+// A transition to uncertain advances deliveries.seq. Use the authenticated
+// original claim cursor and generation, not the time of the disconnect.
+export function reconcileMessage(id:string):'none'|'accepted'|'claimed'|'uncertain'{
+ const prior=pendingDelivery(store(),id);
+ if(!prior)return 'none';
+ if(prior.state==='claimed')return 'claimed';
+ return mutate(id,s=>reconcilePending(s,id));
+}
+const pendingDelivery=(s:Store,id:string)=>s.db.prepare('SELECT * FROM deliveries WHERE job=? AND '+pending).get(id);
+function reconcilePending(s:Store,id:string):'none'|'accepted'|'claimed'|'uncertain'{
+  const d=pendingDelivery(s,id);
+  if(!d)return 'none';
+  if(d.state==='claimed')return 'claimed';
+  const claim=s.db.prepare("SELECT seq,body FROM events WHERE job=? AND kind='message.claimed' ORDER BY seq DESC LIMIT 1").get(id);
+  if(!claim||Number(claim.seq)>=Number(d.seq))return 'uncertain';
+  const proof=s.vault.open<{delivery_id:string,message_id:string,generation:number}>('event:'+id+':'+claim.seq,claim.body);
+  const first=queue(s,id,1)[0];
+  if(proof.delivery_id!==d.id||proof.message_id!==d.message_id||proof.generation!==d.generation||
+      first?.delivery_id!==d.id||first.id!==proof.message_id)return 'uncertain';
+  if(!inputRecorded(s,id,Number(claim.seq),first.message,proof.generation,Number(d.seq))&&
+     !wakeInputRecorded(s,id,Number(claim.seq),first.message,proof.generation,Number(d.seq)))return 'uncertain';
+  settle(s,id,proof.delivery_id,'accepted');
+  return 'accepted';
 }
 
 // A PTY replays its entire history. A matching line alone could belong to
@@ -267,6 +363,7 @@ export function clearMessages(id:string,expectedEvent:number,operationId:string)
   head(s,id,expectedEvent);
   unlocked(s,id);
   restoreDraft(s,id);
+  withdrawAutoInput(s,id);
   const {changes}=s.db.prepare('DELETE FROM messages WHERE job=?').run(id);
   const version=append(s,id,'message.cleared',{count:changes});
   return {version,deleted:Number(changes)};

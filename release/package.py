@@ -188,7 +188,9 @@ def main():
         files = [archive(Path(stage), product, data)]
         check = Path(stage) / 'SHA256SUMS'
         check.write_bytes(sums({f.name:f.read_bytes() for f in files}))
-        for f in [*files, check]:
+        sidecar = Path(stage) / (product + ".zip.sha256")
+        sidecar.write_bytes(check.read_bytes())
+        for f in [*files, check, sidecar]:
             f.replace(dist / f.name)
 
 

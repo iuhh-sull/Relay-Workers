@@ -47,7 +47,7 @@ export const actions={
  worker_resume:entry('解除暂停，已中断的请求需另行核对。',mutation),
  worker_retry:entry('人工请求运行时继续仍保留的中断请求，禁止重放工具。',mutation),
  worker_checkpoint:entry('保存本地检查点并返回元数据。',mutation),
- worker_recover:entry('核对检查点与当前任务，不执行旧命令。',z.strictObject({...job,checkpoint_id:uuid.optional()})),
+ worker_recover:entry('只读核对检查点与当前任务，可携带通用操作编号和版本。恢复同站任务请使用 worker_continue。',z.strictObject({...job,...optionalWrite,checkpoint_id:uuid.optional()})),
  worker_compact:entry('请求原生压缩。交互终端在下一轮历史核实前只回报已受理。',mutation),
  worker_handoff:entry('仅生成同站本地交接预览，不进行投递。',z.strictObject(job)),
  worker_review:entry('只读检查基线、回传文件及当前副本冲突。',inspection),
@@ -153,7 +153,10 @@ export async function action(name:string,input:any,signal?:AbortSignal):Promise<
  switch(name){
   case 'worker_recover':{
    const saved=readCheckpoint(id,v.checkpoint_id);
-   if(!saved)fail('没有匹配的检查点');
+   if(!saved){
+    if(v.checkpoint_id)fail('没有匹配的检查点');
+    return {...base,checkpoint:null,queue_length:messages(id).length,status:r.status,requires_review:false,replayed:false};
+   }
    const {record,queue,...checkpoint}=saved;
    return {...base,checkpoint,checkpoint_queue_length:queue.length,queue_length:messages(id).length,
     generation_changed:record.generation!==r.generation,requires_review:true,replayed:false};

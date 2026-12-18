@@ -1,6 +1,6 @@
 """Only runs in the private Linux mount and network namespaces."""
 import hashlib, uuid, base64, io, json, os, pathlib, signal, subprocess, sys, tempfile, shutil
-import contextlib, fcntl, re, select, shlex, socket, stat, time
+import contextlib, errno, fcntl, re, select, shlex, socket, stat, time
 import threading
 from concurrent.futures import ThreadPoolExecutor
 root = pathlib.Path('/work')
@@ -359,6 +359,8 @@ def put_block(q):
     # Host-only staging, before any shell or CLI can observe a partial copy.
     if terminal or candidate:
         raise ValueError('invalid arguments')
+    if 'clone_from' in q:
+        return clone_staged(q)
     name, offset, size, data = block_fields(q)
     with parent(name, True) as (fd, leaf):
         flags = os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW
@@ -372,6 +374,8 @@ def put_block(q):
             stream.write(data)
     if offset+len(data) == size:
         remember_staged(q)
+        if q.get('checkpoint_id'):
+            return {'next':size, 'clone_staged':1}
     return {'next':offset+len(data)}
 
 
@@ -394,6 +398,48 @@ def copy_digest(name, size):
             if os.fstat(source).st_ctime_ns != st.st_ctime_ns:
                 raise ValueError('file changed')
             return digest.hexdigest()
+
+
+def clone_staged(q):
+    """Reuse only a verified input in this mount, before launching a CLI."""
+    if set(q) != {'op', 'name', 'size', 'clone_from', 'sha256', 'checkpoint_id'}:
+        raise ValueError('invalid arguments')
+    origin, name, size, checkpoint = q['clone_from'], q['name'], q['size'], q['checkpoint_id']
+    if (not checkpoint or type(size) is not int or not 0 < size <= 16 * 1024**3 or
+            origin == name or not re.fullmatch(r'[a-f0-9]{64}', q['sha256'])):
+        raise ValueError('invalid arguments')
+    with parent(origin) as (source_dir, source_leaf), parent(name, True) as (folder, leaf):
+        src = os.open(source_leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=source_dir)
+        with os.fdopen(src, 'rb') as source:
+            st = os.fstat(src)
+            regular(st)
+            identity = staged_identity(st)
+            if st.st_size != size or staged_files.get(origin) != (checkpoint, identity):
+                raise ValueError('file changed')
+            flags = os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CREAT | os.O_EXCL
+            dest = os.open(leaf, flags, 0o600, dir_fd=folder)
+            try:
+                with os.fdopen(dest, 'wb') as target:
+                    try:
+                        fcntl.ioctl(dest, getattr(fcntl, 'FICLONE', 0x40049409), src)
+                        method = 'reflink'
+                    except OSError as exc:
+                        if exc.errno not in (errno.EINVAL, errno.ENOTTY, errno.EOPNOTSUPP,
+                                            errno.EXDEV, errno.ENOSYS, errno.EPERM):
+                            raise
+                        target.truncate(0)
+                        shutil.copyfileobj(source, target, 2 * 1024**2)
+                        method = 'copy'
+                # A byte-for-byte clone with a matching hash also authenticates
+                # its source. Both files must remain independent regular inodes.
+                digest = copy_digest(name, size)
+                if digest != q['sha256'] or staged_identity(os.fstat(src)) != identity:
+                    raise ValueError('file changed')
+                remember_staged(q)
+                return {'next':size, 'method':method, 'sha256':digest}
+            except Exception:
+                os.unlink(leaf, dir_fd=folder)
+                raise
 
 
 # A live CLI may create or change the destination during transfer. An

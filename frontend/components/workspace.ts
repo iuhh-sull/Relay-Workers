@@ -1,10 +1,11 @@
+import {persistentOptions} from './workflow-view.js'
 import {capacityFields,mountCapacity} from './workspace-capacity.js'
 import {fileProgress} from './file-progress.js'
 import {copyPresetMarkup,showCopyPreset} from './copy-permissions.js'
 import {sameCapacity} from '../../shared/project-capacity.js'
-import {action,acknowledge,validId,type Data,type Detail,type Page,type WorkspaceAccess,type WorkspaceMode,type WorkspaceSummary} from './protocol.js'
+import {action,post,acknowledge,validId,type Data,type Detail,type Page,type WorkspaceAccess,type WorkspaceMode,type WorkspaceSummary} from './protocol.js'
 import {btn,e} from './view.js'
-import {localize,t} from './i18n.js'
+import {locale,localize,t} from './i18n.js'
 import {accessLabels,amount,modeLabels,option,previewMarkup,skippedNotice,startLabel,summary,type ProjectPreview,type ProjectSkip} from './workspace-view.js'
 
 type Workspace=WorkspaceSummary&{folder:string,destination:string,identity:string,notes:string[],ignore:string,file_scope?:string[]}
@@ -26,8 +27,30 @@ const stages:Record<string,string>={
   pick:'等待选择本机目录…',list:'正在读取工作区…'
 }
 const rpc=async <T>(op:string,params:Data={})=>{
-  const send=async()=>await action('local_workspace',{op,...params}) as T
-  return stages[op]?fileProgress(stages[op],send):send()
+  const tracked=['save','preview','use'].includes(op)
+  const progress_id=tracked?crypto.randomUUID():undefined
+  const send=async()=>await action('local_workspace',{op,...params,progress_id}) as T
+  if(!tracked)return stages[op]?fileProgress(stages[op],send):send()
+  return fileProgress(stages[op],async report=>{
+    let active=true,timer:ReturnType<typeof setTimeout>
+    const poll=async()=>{
+      try{
+        const {progress:p}=await post<{progress?:{phase:string,files:number,bytes:number,
+          total_files?:number,total_bytes?:number,remaining_ms?:number,reused_bytes:number}}> ('progress',{id:progress_id})
+        if(p&&active){
+          const en=locale()==='en'
+          const stats=[p.phase==='scan'?(en?'Scanning':'筛选'):(en?'Snapshot':'加密快照'),
+            p.files+(p.total_files?'/'+p.total_files:'')+(en?' files':' 个文件'),amount(p.bytes)]
+          if(p.reused_bytes)stats.push((en?'Reused ':'已复用 ')+amount(p.reused_bytes))
+          if(p.remaining_ms)stats.push((en?'~':'约剩 ')+Math.ceil(p.remaining_ms/1000)+(en?'s':' 秒'))
+          report(p.total_bytes?p.bytes:p.files,p.total_bytes??p.total_files??0,undefined,stats.join(' · '))
+        }
+      }catch{/* The actual submission owns the final success or error. */}
+      if(active)timer=setTimeout(poll,600)
+    }
+    timer=setTimeout(poll,380)
+    try{return await send()}finally{active=false;clearTimeout(timer)}
+  })
 }
 const stamp=(d:Detail)=>({job_id:d.job_id,revision:d.revision,expected_version:d.event})
 const levels=['text','read','write','exec']
@@ -42,6 +65,7 @@ const picker=(id:string,names:Record<string,string>,selected:string)=>
 export function workspaceFlow(host:Host){
   // Only the current page holds the unsent prompt. Never put a host folder
   // or task text in the URL, localStorage or the history filter.
+  const plan=persistentOptions()
   let text='',selection:string|undefined
   const choose=()=>host.page()?.workspaces?.find(w=>w.bundle===selection)
   const form=host.form
@@ -52,6 +76,7 @@ export function workspaceFlow(host:Host){
   function mount(root:HTMLElement,caret?:[number,number]){
     const task=root.querySelector<HTMLTextAreaElement>('#workTask')
     if(!task)return
+    plan.mount(root)
     const project=root.querySelector<HTMLSelectElement>('#workProject')
     const start=root.querySelector<HTMLButtonElement>('[data-do=workspace][data-arg=start]')!
     const settings=root.querySelector<HTMLButtonElement>('[data-do=workspace][data-arg=current]')!
@@ -99,7 +124,7 @@ export function workspaceFlow(host:Host){
     const id=receipt.job_id
     if(!id||!validId(id)||draft&&id!==draft.job_id||!Number.isSafeInteger(receipt.revision)||!Number.isSafeInteger(receipt.event))
       throw Error(t('任务回执不完整，请刷新核对。'))
-    if(task&&task===text)text=''
+    if(task&&task===text){text='';plan.clear()}
     // There is now a durable draft. Never repeat a successful import if
     // the subsequent launch fails or its acknowledgement was lost.
     let issue=''
@@ -116,7 +141,7 @@ export function workspaceFlow(host:Host){
     if(draft)check(draft)
     if(!draft&&!task?.trim())throw Error(t('请填写任务要求。'))
     const receipt=await rpc<Receipt>('use',{bundle:w.bundle,expected_version:w.version,operation_id:crypto.randomUUID(),
-      ...(draft?{draft:stamp(draft)}:{task})})
+      ...(draft?{draft:stamp(draft)}:{task,...plan.values()})})
     if(receipt.bundle!==w.bundle)throw Error(t('工作区回执不完整，请刷新核对。'))
     await finish(receipt,w.mode,draft,task)
   }
@@ -142,6 +167,7 @@ export function workspaceFlow(host:Host){
         <details><summary>查看本机目录</summary><code>${e(w.folder)}</code></details>
         <div class="wrap">${btn('workspace','使用此项目','select/'+w.bundle)}
           ${btn('workspace','项目设置','edit/'+w.bundle)}
+          ${btn('collection','成果回收','policy:'+w.bundle)}
           ${btn('instructionProfile','技能与 AGENTS.md',w.assistant_id)}
           ${btn('workspace','撤销授权','revoke/'+w.bundle,'danger')}</div>
         </section>`).join(''):'<p>还没有工作区。导入一次，以后可按项目名称直接派单。</p>'}
@@ -271,7 +297,7 @@ export function workspaceFlow(host:Host){
         assistant_id:select('workAssistant').value,provider:target.provider,destination:target.destination,
         access:select('workLevel').value,mode:select('workMode').value as WorkspaceMode,ignore:ignore(),
         identity:existing?.identity??preview?.identity,expected_version:existing?.version??0,
-        operation_id:crypto.randomUUID(),...(draft?{draft:stamp(draft)}:task?{task}:{})}
+        operation_id:crypto.randomUUID(),...(draft?{draft:stamp(draft)}:task?{task,...plan.values()}:{})}
       if(!request.folder)throw Error(t('请选择或粘贴项目目录。'))
       if(!existing&&request.bundle&&list.items.some(w=>w.bundle.toLowerCase()===request.bundle!.toLowerCase()))
         throw Error(t('项目名称已使用。请选择已授权项目或更换名称。'))

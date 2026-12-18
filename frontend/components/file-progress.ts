@@ -1,6 +1,6 @@
 import {t} from './i18n.js'
 
-type Report=(done:number,total:number,unit?:'bytes')=>void
+type Report=(done:number,total:number,unit?:'bytes',detail?:string)=>void
 
 // A form's fields can be replaced while an earlier read is pending. Keep the
 // indicator tied to its original dialog and never update the next operation.
@@ -37,11 +37,10 @@ export async function fileProgress<T>(stage:string,work:(report:Report)=>Promise
   clock=setInterval(refresh,1000)
  },140)
  try{
-  return await work((done,total,unit)=>{
-   if(total<=0)return
-   bar.max=total
-   bar.value=done
-   count=unit==='bytes'?Math.floor(100*done/total)+'%':done.toLocaleString()+' / '+total.toLocaleString()
+  return await work((done,total,unit,detail)=>{
+   if(total>0){bar.max=total;bar.value=done}
+   else bar.removeAttribute('value')
+   count=detail??(unit==='bytes'?Math.floor(100*done/total)+'%':done.toLocaleString()+' / '+total.toLocaleString())
    if(node.isConnected)refresh()
   })
  }finally{

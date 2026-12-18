@@ -4,7 +4,7 @@ import {MiB} from '../../shared/project-capacity.js';
 
 // A large entry is immutable and re-openable. No process-local handle, buffer
 // or source path is included when the task manifest is published.
-export type StreamFile={length:number,sha256:string,chunks:()=>Iterable<Buffer>,text:boolean};
+export type StreamFile={length:number,sha256:string,chunks:()=>Iterable<Buffer>,text:boolean,validate?:()=>void};
 export type Content=Buffer|StreamFile;
 export const blockBytes=2*MiB;
 export const contentHash=(b:Content)=>Buffer.isBuffer(b)?createHash('sha256').update(b).digest('hex'):b.sha256;

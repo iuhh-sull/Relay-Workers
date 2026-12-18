@@ -74,7 +74,11 @@ export const jobInput=z.object({
  timeout:z.number().int().min(0).max(604800).default(0),max_turns:z.number().int().min(0).max(100000).default(0),
  max_tokens:z.number().int().min(64).max(1000000).optional(),token_budget:z.number().int().min(0).max(50000000).default(0),
  output:z.array(z.enum(['patch','artifacts','test_report'])).default(['patch','artifacts','test_report']),
- command_review:z.boolean().optional(),continuity:continuity.optional(),stream:z.boolean().default(false),fallback:z.boolean().default(false)
+ command_review:z.boolean().optional(),continuity:continuity.optional(),stream:z.boolean().default(false),fallback:z.boolean().default(false),
+ persistent:z.union([z.boolean(),z.strictObject({
+  stages:z.array(z.string().trim().min(1).max(6000)).max(50).optional(),
+  max_advances:z.int().min(1).max(500).optional()
+ })]).optional()
 }).strict();
 export type Job=z.infer<typeof jobInput>;
 export type JobPolicyIssue={
@@ -91,6 +95,14 @@ export class JobPolicyError extends WorkerError{
 export function clean(s:string){return redact(s)}
 export function validate(j:Job){
  if(profileIssue)fail(profileIssue);
+ if(j.persistent){
+  if(j.workspace!=='isolated-copy'||j.fallback||j.approved_providers.length!==1)
+   fail('持久任务需单站点隔离副本，建议用 worker_run 和已授权的工作区');
+  if(typeof j.persistent==='object')for(const stage of j.persistent.stages??[]){
+   checkText(stage);
+   if(/[\x00-\x08\x0b-\x1f\x7f]/.test(stage))fail('阶段要求包含不可发送的字符');
+  }
+ }
  if(j.project_id)checkText(j.project_id);
  if(j.project_id&&j.bundle&&j.project_id!==j.bundle)fail('项目编号与已选材料包不一致');
  if(j.project_version!==undefined&&!j.project_id&&!j.bundle)fail('请先指定项目编号再校验项目版本');

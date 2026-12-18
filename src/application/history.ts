@@ -1,3 +1,4 @@
+import {releaseAssets} from '../permissions/asset-store.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {z} from 'zod';
@@ -73,10 +74,12 @@ function erase(s:Store,id:string){
  db.prepare('DELETE FROM operations WHERE scope IN (?,?,?)').run(id,'desk:tools:'+id,'desk:command:'+id);
  db.prepare('DELETE FROM meta WHERE key IN (?,?,?,?,?)').run('process:pending:'+id,'workspace:sync:'+id,'auto:message:'+id,
   'upgrade:send:'+id,'upgrade:draft:'+id);
+ db.prepare('DELETE FROM meta WHERE key IN (?,?,?)').run('message:recent:'+id,'auto:recover:'+id,'recovery:review:'+id);
  db.prepare('DELETE FROM meta WHERE key GLOB ?').run('tool-outcome:'+id+':*');
  db.prepare('DELETE FROM meta WHERE key IN (?,?,?,?) OR key GLOB ? OR key GLOB ? OR key GLOB ?')
   .run('preview:'+id,'transfer:link:'+id,'transfer:preview:'+id,'tool-index:'+id,
    'review:'+id+':*','peer-review:'+id+':*','next-stage:'+id+':*');
+ db.prepare('DELETE FROM meta WHERE key IN (?,?,?,?,?)').run('auto:recover:'+id,'collection:'+id,'persistent:'+id,'staging:'+id,'persistent:active:'+id);
  db.prepare('DELETE FROM tasks WHERE id=?').run(id);
  return fileRecord(s,id,'purged',!!folder);
 }
@@ -90,6 +93,7 @@ function finishErase(receipt:ReturnType<typeof fileRecord>){
   const folder=folderFor(receipt.job_id);
   if(folder)fs.rmSync(folder,{recursive:true});
   transaction(s=>{
+   releaseAssets(s,receipt.job_id);
    s.db.prepare("UPDATE desk_history SET cleanup=0 WHERE job=? AND bucket='purged' AND version=?")
     .run(receipt.job_id,receipt.record_version);
   });

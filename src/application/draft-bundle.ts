@@ -100,7 +100,7 @@ export function commitDraft<T>(r:RecordJob,q:Pick<Payload,'expected_version'|'re
  plain(folder,true);
  let sealed=false;
  try{
-  const staged=writeSnapshot(temp,r.id,files,store().vault);
+  const staged=writeSnapshot(temp,r.id,files,store().vault,false,!!workspaceVersion);
   target=path.join(folder,'snapshot-'+staged+'.json');
   return mutate(r.id,s=>once<T>(s,domain,operation_id,payload,()=>{
    const prior:Scheduled=current(s,r.id);

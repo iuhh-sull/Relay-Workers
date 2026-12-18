@@ -1,3 +1,6 @@
+import type {CopyProgress} from './permissions/copy-progress.js';
+import {messageSyncGate,messageSyncResult} from './runtime/workspace-sync.js';
+import {takePersistent} from './application/persistent.js';
 import {migrationActive,storageAction} from './application/storage.js';
 import {refreshLocation} from './config/paths.js';
 import {requirePrerequisites} from './orchestration/dependencies.js';
@@ -15,8 +18,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {attend,resumeAttend,rebuildAttend} from './attend.js';
+import {recoveryInfo,requestRecovery,recoverSameSite,takeRecoveries} from './application/recovery-auto.js';
 import {approveRebuild} from './application/rebuild.js';
-import {deskIO,diskBusy,hasDeskIO,closeIdleWorkers} from './runtime/desk-io.js';
+import {stagingFor,deskIO,diskBusy,hasDeskIO,closeIdleWorkers} from './runtime/desk-io.js';
 import {diskAction,download} from './application/desk-worker.js';
 import {root,state,fail,reason} from './policy.js';
 import {read,persist,UUID,messages,cancelled,recoverOrphans,flushOutbox,previewChanges} from './state.js';
@@ -27,7 +31,7 @@ import {historyVersion} from './storage/history.js';
 import {store} from './storage/database.js';
 import {startMonitoring} from './diagnostics/monitor.js';
 import {DeskSession} from './application/delivery.js';
-import {requestAgentMessage,takeAgentMessages} from './application/agent-message.js';
+import {previousAgentMessage,requestAgentMessage,takeAgentMessages} from './application/agent-message.js';
 import {canUpgrade} from './application/desk-upgrade.js';
 import {messageReceipt,prepareDraft} from './sessions/queue.js';
 import {confirmEffort} from './runtime/effort.js';
@@ -36,7 +40,7 @@ import {serverFile,rehearsal} from './core/variant.js';
 const address=path.join(state,'desk.json');
 const sessions=new Map<string,DeskSession>();
 const delay=(ms:number)=>new Promise(r=>setTimeout(r,ms));
-const protocol=39;
+const protocol=41;
 const archive=(pid:number)=>path.join(state,'desk-'+pid+'.json');
 function discover(file=address){
  try{
@@ -75,14 +79,33 @@ export async function panel(id?:string){
  return urlFor(d,id)
 }
 export function stopPanel(){/* Independent panel lifetime. */}
-export async function followProject(id:string,message:string,operation:string,expected:number){
+export async function followProject(id:string,message:string,operation?:string,expected?:number,waitMs=0){
+ if(!Number.isSafeInteger(waitMs)||waitMs<0||waitMs>30000)fail('送达等待时间应在 0 至 30000 毫秒之间');
  await panel();
  const desk=current(),r=read(id);
  if(!desk)fail('工作台启动失败，请稍后再试');
- const upgrade=r.pid&&r.pid!==desk.pid;
- if(upgrade&&!earlierDesk(r))fail('原终端正在接管或有待核对的操作，请在原任务查看');
- const result=requestAgentMessage(r,message,operation,expected,desk.instance,upgrade?'agent':undefined);
- return {...result,event:result.version,panel:urlFor(desk,id)};
+ const upgrade=r.pid&&r.pid!==desk.pid,prior=previousAgentMessage(id,message,operation);
+ if(!prior&&upgrade&&!earlierDesk(r))fail('原终端正在接管或有待核对的操作，请在原任务查看');
+ const result=prior??requestAgentMessage(r,message,operation,expected,desk.instance,upgrade?'agent':undefined);
+ // Persist the new instruction before recovering. A crash or slow restart
+ // must leave it available under the same operation ID.
+ const recovery=r.status==='interrupted'&&!r.pid&&result.state==='queued'?requestRecovery(id,true):undefined;
+ let receipt:ReturnType<typeof messageReceipt>=result;
+ const until=Date.now()+waitMs;
+ let pause=80;
+ while(recovery?.state!=='review'&&Date.now()<until&&(receipt.state==='queued'||receipt.state==='claimed')&&
+    !('automatic' in receipt&&receipt.automatic===false)){
+  await delay(Math.min(until-Date.now(),pause));
+  receipt=messageReceipt(id,result.operation_id);
+  pause=Math.min(400,pause*2);
+ }
+ const {auto_delivery_requested}=result;
+ return {...receipt,auto_delivery_requested,archived_messages:recovery?.archived_messages,
+  ...(recovery?.state==='review'?{action:'review',reason:recovery.reason}:{}),
+  ...('deduplicated' in result&&result.deduplicated?{deduplicated:true}:{}),
+  ...('workspace_notice' in result?{workspace_notice:result.workspace_notice}:{}),
+  ...('message_id' in receipt&&receipt.message_id?{project_sync:messageSyncResult(id,receipt.message_id)}:{}),
+  event:receipt.version,panel:urlFor(desk,id)};
 }
 export async function serveDesk(){
  if(current())return;
@@ -96,8 +119,9 @@ export async function serveDesk(){
  let origin='',last=Date.now();
  const staticFiles:Record<string,string>={'index.html':'text/html','style.css':'text/css','terminal.css':'text/css','terminal.js':'text/javascript','fit.js':'text/javascript','app.js':'text/javascript'};
  syncRegisteredSites();
- recoverOrphans();
+ recoverOrphans(requestRecovery);
  try{flushOutbox()}catch{process.emitWarning('兼容文件待重试')}
+ const progress=new Map<string,CopyProgress>();
  const lastDetails=new WeakMap<DeskSession,{key:string,event:number,live:boolean,at:number}>();
  const server=createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Content-Type-Options','nosniff');
@@ -161,10 +185,17 @@ export async function serveDesk(){
    }
    refreshLocation();
    const id=q.id;
+   if(endpoint==='progress')return reply({progress:progress.get(id)??null});
    if(['list','action','new','bind','confirm','detail','rebuild'].includes(endpoint))syncRegisteredSites();
    if(endpoint==='list')return reply(listJobs(q.offset,q.limit,q.bucket,q.history_after));
    if(endpoint==='action'&&q.action==='local_history'&&['delete','purge'].includes(q.op)&&sessions.has(q.job_id))
     fail('终端仍在运行或正在收尾，请先保存并结束');
+   if(endpoint==='action'&&q.action==='local_workspace'&&UUID.test(q.progress_id)){
+    const {progress_id,...params}=q;
+    if(!hasDeskIO()||!diskAction(params))return reply(await deskAction(params));
+    try{return reply(await deskIO({op:'action',q:params},async msg=>{progress.set(progress_id,msg.progress as CopyProgress)}))}
+    finally{progress.delete(progress_id)}
+   }
    if(endpoint==='action'&&hasDeskIO()&&diskAction(q))return reply(await deskIO({op:'action',q}));
    if(endpoint==='action')return reply(await deskAction(q));
    if(endpoint==='shutdown'){
@@ -182,28 +213,30 @@ export async function serveDesk(){
    if(endpoint==='rebuild'){
     const checked=hasDeskIO()?await deskIO<Parameters<typeof approveRebuild>[1]>({op:'rebuild',q}):undefined;
     syncRegisteredSites();
-    const {receipt,launch}=approveRebuild(q,checked);
-    if(launch){
-     const view=new DeskSession(receipt.id,launch.r.revision);
-     sessions.set(receipt.id,view);
-     void rebuildAttend(launch.r,view,launch).finally(()=>{
-      sessions.delete(receipt.id);closeView(view);
-      try{view.finish('uncertain')}finally{launch.release()}
-     }).catch(()=>process.emitWarning('同站恢复异常，请核对任务和检查点'));
-    }
-    return reply(receipt);
+    const prepared=approveRebuild(q,checked);
+    launchRebuild(prepared);
+    return reply(prepared.receipt);
+   }
+   if(endpoint==='recover'){
+    if(!UUID.test(id)||sessions.has(id)||current()?.instance!==instance)fail('请在最新工作台核对当前终端');
+    syncRegisteredSites();
+    const prepared=await recoverSameSite(id);
+    launchRebuild(prepared);
+    return reply(prepared.receipt);
    }
    const s=sessions.get(id);
    if(endpoint==='detail'){
-    const terminal={native_terminal:!!s&&process.platform==='win32'&&!rehearsal,native_attached:!!s&&closeView.attached(s),
+    const job=read(id),can_native_attach=process.platform==='win32'&&!rehearsal&&job.status==='interrupted'&&
+     recoveryInfo(job).can_owner_resume;
+    const terminal={staging:stagingFor(id)??null,native_terminal:process.platform==='win32'&&!rehearsal,
+     can_native_attach,native_attached:!!s&&closeView.attached(s),
      can_after_reply:!!s?.keys&&!rehearsal&&!s.controlled(),can_steer_live:s?.canSteer?.()===true};
     const fast=q.view==='live';
     const preview=fast&&s&&previewDelta(id,true,q,lastDetails.get(s));
     if(preview)return reply({...preview,fields:{...preview.fields,...terminal}});
-    const job=read(id);
     const can_upgrade=!s&&!!job.pid&&job.pid!==process.pid&&current()?.instance===instance&&!!earlierDesk(job);
     const delta=fast&&liveDetail(job,!!s,q.live_key,q.event);
-    const data=delta||describe(id,!!s,job);
+    const data=delta||describe(id,!!s,job,q.view==='inputs');
     if(s&&data.live_key)lastDetails.set(s,{key:data.live_key,event:data.event!,live:true,at:Date.now()});
     const entries=delta?delta.fields.queue:'queue' in data?data.queue:undefined;
     const after_reply_id=s?.afterReplyId(Array.isArray(entries)?entries:undefined)??null;
@@ -222,9 +255,23 @@ export async function serveDesk(){
    }
    const r=read(id);
    if(endpoint==='attach'){
-    if(!s||r.backend!=='codex'||s.revision!==q.revision||r.revision!==s.revision||cancelled(id)||r.context?.terminal?.halted)
-     fail('终端未连接或任务版本已变化');
-    return reply(await closeView.openNative(s));
+    if(r.backend!=='codex'||cancelled(id)||q.revision!==r.revision||
+       q.expected_version!==undefined&&q.expected_version!==r.event||r.context?.terminal?.halted&&r.status!=='interrupted')
+     fail('任务版本已变化或无法接管');
+    if(!sessions.has(id)&&r.status==='interrupted'){
+     if(current()?.instance!==instance)fail('请在最新工作台接管终端');
+     syncRegisteredSites();
+     const prepared=await recoverSameSite(id,true);
+     launchRebuild(prepared);
+    }
+    const until=Date.now()+120000;
+    let view=sessions.get(id);
+    while((!view?.keys||sessions.get(id)!==view)&&Date.now()<until){
+     await delay(100);
+     view=sessions.get(id);
+    }
+    if(!view?.keys||sessions.get(id)!==view)fail('终端还在恢复，请刷新任务后再接管');
+    return reply(await closeView.openNative(view));
    }
    if(endpoint==='effort'){
     if(s)return reply(s.chooseEffort(q));
@@ -300,13 +347,26 @@ export async function serveDesk(){
   fs.writeFileSync(tmp,JSON.stringify({instance,pid:process.pid,port:a.port,protocol,entry:path.join(root,serverFile)}));
   fs.renameSync(tmp,address);fs.unlinkSync(lock);
  });
+ function finishView(id:string,view:DeskSession,release?:()=>void){
+  if(sessions.get(id)===view)sessions.delete(id);
+  try{closeView(view);view.finish('uncertain')}
+  finally{try{release?.()}finally{requestRecovery(id)}}
+ }
+ function launchRebuild({receipt,launch}:Awaited<ReturnType<typeof recoverSameSite>>){
+  if(!launch)return;
+  const view=new DeskSession(receipt.id,launch.r.revision);
+  sessions.set(receipt.id,view);
+  void rebuildAttend(launch.r,view,launch)
+   .finally(()=>finishView(receipt.id,view,launch.release))
+   .catch(()=>process.emitWarning('同站恢复异常，请核对任务和检查点'));
+ }
  function wake(id:string,revision:number,mid:string,delivery:string|undefined,text:string,permitted?:()=>boolean){
   const view=new DeskSession(id,revision);
   sessions.set(id,view);
   void resumeAttend(id,view,mid,delivery,text,permitted).catch(e=>{
    const a=read(id);
    if(!a.pid&&a.status==='answered'&&a.revision===view.revision){a.error=reason(e);persist(a,a.event)}
-  }).finally(()=>{sessions.delete(id);closeView(view);view.finish('uncertain')}).catch(()=>process.emitWarning('恢复状态待核对'));
+  }).finally(()=>finishView(id,view)).catch(()=>process.emitWarning('恢复状态待核对'));
  }
  function startDesk(id:string,revision:number,expected?:number,automatic=false){
   const r=read(id);
@@ -319,8 +379,9 @@ export async function serveDesk(){
   void attend(id,view).catch(e=>{
    const a=read(id);
    if(a.status==='awaiting_confirmation'&&a.revision===view.revision){a.error=reason(e);persist(a,a.event)}
-  }).finally(()=>{sessions.delete(id);closeView(view);view.finish('uncertain')}).catch(()=>process.emitWarning('终端状态需要核对'));
+  }).finally(()=>finishView(id,view)).catch(()=>process.emitWarning('终端状态需要核对'));
  }
+ const filesReady=messageSyncGate();
  const automatic=setInterval(()=>{
   if(migrationActive()||!server.listening||current()?.instance!==instance)return;
   try{
@@ -330,11 +391,20 @@ export async function serveDesk(){
     syncRegisteredSites();
     takeAgentMessages(instance,item=>{
      const {r,mid,delivery,text}=item;
+     if(item.permitted&&!filesReady(r,mid))return false;
      const session=sessions.get(r.id);
-     if(session)session.deliverAgent(item);
+     if(session)return session.deliverAgent(item);
      else if(!r.pid&&r.status==='answered')wake(r.id,r.revision,mid,delivery,text,item.permitted);
+     else return false;
+     return true;
     });
    }
+   if(store().db.prepare("SELECT 1 FROM meta WHERE key GLOB 'auto:recover:*' LIMIT 1").get()){
+    last=Date.now();
+    syncRegisteredSites();
+    void takeRecoveries(id=>sessions.has(id),launchRebuild).catch(()=>process.emitWarning('自动恢复待核对'));
+   }
+   takePersistent(instance);
    for(const job of takeAutoStarts()){
     try{syncRegisteredSites();startDesk(job.id,job.revision,job.event,true)}
     catch(e){

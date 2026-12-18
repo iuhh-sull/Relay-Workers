@@ -165,6 +165,13 @@ export function persist(rec:RecordJob,expectedEvent?:number,facts:Fact[]=[]){
    answer:['answered','completed'].includes(next.status)?clean(String(next.result?.answer??'')).slice(0,1200):undefined
   };
   append(s,id,row?'task.updated':'task.created',detail,now,previous?taskNotices(previous,next,facts):[]);
+  if(next.job.persistent){
+   const key='persistent:active:'+id;
+   if(next.status==='answered'&&next.reply&&next.reply!==(previous?.reply??0)&&!next.result?.partial)
+    s.db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').run(key,s.vault.seal(key,{reply:next.reply,at:now+1200}));
+   else if(['completed','closed','cancelled','failed'].includes(next.status))
+    s.db.prepare('DELETE FROM meta WHERE key=?').run(key);
+  }
   recordFacts(s,previous,next,facts);
   if(reason||facts.length)saveCheckpoint(s,next,event,reason??'evidence');
   return {event,updated,...(retain?{status:next.status,context:next.context}:{})};
@@ -237,7 +244,7 @@ export function lease(id:string){
 
 // Desktop startup reconciliation never sends a message or restarts a process.
 // Recheck owner and cursor inside each short write transaction. Never steal a live slot.
-export function recoverOrphans(){
+export function recoverOrphans(onInterrupted?:(id:string)=>unknown){
  const {db}=store();
  const candidates=db.prepare(`SELECT job FROM leases
   UNION SELECT job FROM deliveries WHERE state='claimed'
@@ -245,6 +252,7 @@ export function recoverOrphans(){
  const result={leases:0,deliveries:0,tasks:0};
  for(const candidate of candidates){
   const id=String(candidate.job);
+  let interrupted=false;
   mutate(id,s=>{
    const slot=db.prepare('SELECT * FROM leases WHERE job=?').get(id);
    if(slot&&!running(Number(slot.pid))){
@@ -269,6 +277,10 @@ export function recoverOrphans(){
    else if(r.status!=='answered'||uncertain||r.retry||r.result?.partial||!r.result?.answer){
     r.status='interrupted';
     r.error='工作进程意外关闭，需核对未完成执行';
+    if(prior.status==='running'&&r.backend==='codex'&&r.context){
+     interrupted=true;
+     r.context.recoveryCause=terminal?.controlled?'controlled':'orphan';
+    }
    }
    if(!r.pid||!running(r.pid))r.pid=undefined;
    // The PTY and its control lease died with this process. A pending
@@ -286,6 +298,8 @@ export function recoverOrphans(){
    saveCheckpoint(s,next,event,'orphaned');
    result.tasks++;
   });
+  // Registration may reconcile a receipt and acquire its own write lock.
+  if(interrupted)onInterrupted?.(id);
  }
  return result;
 }

@@ -14,6 +14,7 @@ export async function assets() {
   const result=new Map()
   for(const [key,path] of Object.entries(files)) result.set(key,await readFile(new URL(path,root)))
   result.set('style.css',(await readFile(new URL('node_modules/diff2html/bundles/css/diff2html.min.css',root),'utf8'))+'\n'+result.get('style.css'))
+  for(const name of ['collection','recovery-flow'])result.set('style.css',result.get('style.css')+'\n'+await readFile(new URL('frontend/components/'+name+'.css',root),'utf8'))
   const bundle=await build({entryPoints:[new URL('frontend/app.ts',root).pathname],bundle:true,write:false,platform:'browser'})
   result.set('app.js',bundle.outputFiles[0].text)
   return result

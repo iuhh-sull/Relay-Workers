@@ -9,12 +9,15 @@ import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {sandbox,desk} from '../demo/helpers.mjs';
 
 const write=expected_version=>({expected_version,operation_id:randomUUID()});
-const job={provider:'xingchi',approved_providers:['xingchi'],task:'公开纯文字计算',classification:'public'};
-async function setup(t,full=false){
+const provider='relaytest';
+const job={provider,approved_providers:[provider],task:'公开纯文字计算',classification:'public'};
+async function setup(t,full=false,deskArgs=[]){
  const ctx=sandbox(t);
  fs.mkdirSync(path.join(ctx.root,'CodexWorkersV2'));
- fs.copyFileSync('test/fixtures/profiles.json',path.join(ctx.root,'CodexWorkersV2/profiles.json'));
- const {server,post}=await desk(t,ctx,false);
+ const profiles=JSON.parse(fs.readFileSync('test/fixtures/profiles.json','utf8'));
+ profiles.providers={[provider]:{baseURL:'https://relaytest.example.test/v1',secret:'RELAY_TEST_API_KEY',model:'gpt-6.3-astra'}};
+ fs.writeFileSync(path.join(ctx.root,'CodexWorkersV2/profiles.json'),JSON.stringify(profiles));
+ const {server,post}=await desk(t,ctx,false,false,deskArgs);
  const env={...ctx.env};
  if(full)env.RELAY_MCP_PROFILE='full';
  else delete env.RELAY_MCP_PROFILE;
@@ -35,10 +38,10 @@ async function setup(t,full=false){
  return {tools,check,call,post};
 }
 
-test('默认九个意图在同一 MCP 会话执行真实派单、续作、进度通知、诊断、核验、取消和防重',async t=>{
+test('默认十二个意图在同一 MCP 会话执行真实派单、续作、进度通知、诊断、核验、取消和防重',async t=>{
  const {tools,check,call,post}=await setup(t);
  assert.deepEqual(tools.map(v=>v.name),['worker_discover','worker_spawn','worker_wait','worker_inspect','worker_message',
-  'worker_control','worker_panel','worker_admin','worker_memory']);
+  'worker_control','worker_panel','worker_admin','worker_memory','worker_run','worker_continue','worker_collect']);
  const list=await call('discover');
  assert.ok(list.providers.some(v=>v.id===job.provider));
  const registeredBundle='known-bundle';
@@ -124,9 +127,9 @@ test('默认九个意图在同一 MCP 会话执行真实派单、续作、进度
  for(const {id,status} of jobs)if(status!=='cancelled')await post('cancel',{id});
 });
 
-test('full 兼容模式暴露 35 项，四个判别工具声明各分支字段与必填约束',async t=>{
+test('full 兼容模式暴露 38 项，四个判别工具声明各分支字段与必填约束',async t=>{
  const {tools,check}=await setup(t,true);
- assert.equal(tools.length,35);
+ assert.equal(tools.length,38);
  const disabled={assistant_config:'projects',worker_permissions:'approve',worker_extensions:'enable',worker_memory:'cleanup'};
  for(const [name,op] of Object.entries(disabled)){
   const schema=tools.find(t=>t.name===name).inputSchema;
@@ -162,7 +165,10 @@ test('project 意图用任务与新目录创建提案，复用项目只需名称
 })
 
 test('worker_control sync 只向自动授权的项目添加新文件，回执幂等且不返回路径',async t=>{
- const {call,post}=await setup(t)
+ // Keep this synthetic site's draft offline while checking explicit sync.
+ // Only freeze recurring timers in the desk child. MCP and HTTP timeouts stay live.
+ const hold='import {mock} from "node:test"; mock.timers.enable({apis:["setInterval"]})'
+ const {call,post}=await setup(t,false,['--import','data:text/javascript,'+encodeURIComponent(hold)])
  const folder=fs.mkdtempSync(path.join(import.meta.dirname,'project-sync-'))
  t.after(()=>fs.rmSync(folder,{recursive:true,force:true}))
  const old='initial-file.txt',added='local-only-name.txt'
@@ -172,7 +178,7 @@ test('worker_control sync 只向自动授权的项目添加新文件，回执幂
   task:job.task,provider:job.provider,destination,mode,access:'write',...write(0)})
  const auto=await grant('auto'),confirm=await grant('confirm')
  const unbound=await call('spawn',{op:'project',task:job.task,provider:job.provider,folder,bundle:'not-bound',...write(0)})
- const detail=task=>post('detail',{id:task.job_id})
+ const detail=task=>post('detail',{id:task.job_id,view:'inputs'})
  const sync=task=>({op:'sync',job_id:task.job_id,...write(task.event)})
  const before=await detail(auto)
  assert.deepEqual(before.inputs.map(x=>x.file),[old])
@@ -196,7 +202,7 @@ test('worker_control sync 只向自动授权的项目添加新文件，回执幂
   assert.deepEqual(after.inputs,prior.inputs)
   assert.equal(after.event,prior.event)
  }
- const request=sync(before),receipt=await call('control',request)
+ const request=sync(await detail(auto)),receipt=await call('control',request)
  assert.equal(receipt.ok,true)
  assert.equal(receipt.job_id,auto.job_id)
  assert.equal(receipt.operation_id,request.operation_id)
@@ -324,7 +330,7 @@ test('首次派单可限定文件，复用或更新授权不扩到目录，清�
  await call('spawn',propose([{file:'../test.py'}]),true)
  const proposal=await call('spawn',propose(selected_files))
  assert.match(proposal.confirmation_hint,/2 个文件/)
- const detail=async r=>post('detail',{id:r.job_id})
+ const detail=async r=>post('detail',{id:r.job_id,view:'inputs'})
  const d=await detail(proposal)
  assert.deepEqual(d.inputs,[])
  assert.deepEqual(d.project_proposal.selected_files,selected_files)
@@ -408,3 +414,35 @@ test('项目搜索授权可解锁原工作区任务，搜索开关受限于当�
  await save(3,true)
  assert.equal((await get()).max.web_search,false,'授权收回再开启不能复活旧授权')
 })
+
+test('高层派单、同站核对、参数兼容性和安全的重试格式',async t=>{
+ const {call,check,post}=await setup(t);
+ const folder=fs.mkdtempSync(path.join(import.meta.dirname,'workflow-'));
+ t.after(()=>fs.rmSync(folder,{recursive:true,force:true}));
+ fs.writeFileSync(path.join(folder,'main.py'),'print(42)');
+ const {provider,task}=job;
+ const bundle='workflow',proposal={task,mode:'confirm',folder,approved_providers:[provider],fallback:false,operation_id:randomUUID()};
+ const pending=await call('run',proposal);
+ assert.ok(pending.project_configured);
+ assert.equal(pending.project_proposed,false);
+ assert.equal(pending.status,"awaiting_confirmation");
+ assert.equal((await call('run',proposal)).job_id,pending.job_id);
+ assert.equal((await call('control',{op:'recover',job_id:pending.job_id,...write(pending.event)})).replayed,false);
+ await post('cancel',{id:pending.job_id});
+ const {destination}=(await call('discover')).providers.find(p=>p.id===provider);
+ const source={op:'save',folder,bundle,provider,destination,mode:'confirm',access:'write'};
+ await post('action',{action:'local_workspace',...source,...write(0)});
+ const params={bundle,task,approved_providers:[provider],fallback:false,selected_files:['main.py'],operation_id:randomUUID()};
+ const r=await call('run',params);
+ assert.equal(r.status,'awaiting_confirmation');
+ assert.equal((await call('run',params)).job_id,r.job_id);
+ assert.equal((await call('continue',{job_id:r.job_id})).action,'confirm');
+ assert.equal((await call('collect',{job_id:r.job_id,op:'inspect'})).changed,0);
+ const compat=await call('spawn',{op:'project',...params,selected_files:undefined,...write(0)});
+ assert.equal(compat.bundle,bundle);
+ const invalid=await call('run',{...params,approved_providers:['different'],operation_id:randomUUID()},true);
+ assert.match(invalid.message,/approved_providers/);
+ assert.ok(check.worker_message({job_id:r.job_id,delivery:'auto',message:'继续'}));
+ assert.equal(check.worker_admin({area:'permissions',params:{op:'request'}}),false);
+ for(const id of [r.job_id,compat.job_id])await post('cancel',{id});
+});

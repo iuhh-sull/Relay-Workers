@@ -18,7 +18,15 @@ const artifact=z.object({
  file:z.string(),status:z.enum(['added','modified','deleted']),
  bytes:z.int().min(0).max(33554432),sha256:z.string()
 });
-const manifest=z.object({artifacts:z.array(artifact).max(1000),skipped:z.int().nonnegative()});
+const manifest=z.object({artifacts:z.array(artifact).max(1000),skipped:z.int().nonnegative(),
+ excluded:z.object({restricted:z.int().nonnegative(),limits:z.int().nonnegative(),unreadable:z.int().nonnegative()}).optional()});
+function checkedManifest(raw:Buffer,r:RecordJob){
+ const m=manifest.parse(JSON.parse(raw.toString()));
+ if(m.excluded&&(['restricted','limits','unreadable'] as const)
+    .some(k=>m.excluded![k]!==r.result.excluded?.[k]))
+  fail('成果清单的遗漏记录与任务不符');
+ return m;
+}
 const digest=(buf?:Content)=>buf===undefined?null:contentHash(buf);
 const key=(file:string)=>safeName(file).normalize('NFC').toLowerCase();
 
@@ -41,7 +49,7 @@ export function sealedArtifacts(r:RecordJob){
  if(!r.result?.manifest_sha256)fail('没有可核对的回收清单');
  const raw=load(path.join(folder(r),'manifest.json'),1024*1024);
  if(sha256(raw)!==r.result.manifest_sha256)fail('回收清单校验未通过');
- const items=manifest.parse(JSON.parse(raw.toString())).artifacts;
+ const items=checkedManifest(raw,r).artifacts;
  if(items.length!==r.result.count)fail('回收清单数量不符');
  return items;
 }
@@ -123,7 +131,7 @@ function reconstruct(r:RecordJob,base:Files,offline:boolean){
  }
  const root=folder(r);
  const raw=load(path.join(root,'manifest.json'),1024*1024);
- const m=manifest.parse(JSON.parse(raw.toString()));
+ const m=checkedManifest(raw,r);
  if(m.artifacts.length!==result.count||m.skipped!==result.patchSkipped)fail('产物清单已变更');
  const sealed=result.manifest_sha256;
  if(sealed&&sealed!==sha256(raw))fail('清单哈希不一致');

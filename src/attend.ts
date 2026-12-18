@@ -1,4 +1,6 @@
 import {applyWorkspaceSync} from './runtime/workspace-sync.js';
+import {automaticRecovery,recoveryPolicy} from './application/recovery-policy.js';
+import {finishCollection} from './application/collection.js';
 import {diskSize} from './permissions/file-content.js';
 import {automaticDestinations,advanceRoute,transientCatalog} from './runtime/direct-route.js';
 import {nativeTaskSkills} from './extensions/native-skills.js';
@@ -156,6 +158,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
  const timer=deadline?setTimeout(()=>ctrl.abort(),Math.max(0,deadline-Date.now())):undefined;
  let slept=false,idleSince=Date.now(),saveFailed=false,halted=false,dirtyInput=false,unreported=false;
  const initialWake=wake?structuredClone(r):undefined;
+ let rebuilding=!!wake?.rebuild;
  r.context={...r.context,deadline,binding:bindingFingerprint(r),restorable:false,processControl:!rehearsal};
  const compactInput=new CompactInput(),options=settings(r);
  let settingsRetryAt=0;
@@ -256,6 +259,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
   const due=checkpointSchedule(!!diskBytes||!!wake&&!!diskSize(files));
   const freeze=async()=>{
    try{
+    if(!recoveryPolicy().save_copy)return;
     await freezeWork(r,files,()=>box!.collect('checkpoint'),evidence);
     if(r.context!.workPoint)persist(r);
    }catch{
@@ -351,6 +355,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    completeRollover(r,launch.confirmedPrompt);
    if(!wake.rebuild)c.stalls=0;
    c.lastHandoff={...c.lastHandoff,reason:wake.rebuild?'rebuild':'wake'};
+   delete c.savedInterruption;delete c.recoveryCause;
    if(r.result&&!r.result.partial)r.previous={reply:r.reply??0,result:r.result};
    r.summary=undefined;r.result=undefined;r.error=undefined;
    current={req:next.request,auxiliary:false,frames:new Frames()};
@@ -459,7 +464,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
        break;
       }catch(e){
        if(!(e instanceof StreamInterrupted)||!e.canFailover||x.committed||x.auxiliary||x.compact||
-          guard.uncertain||signal.aborted||controlled()||!r.context?.autoRoute)throw e;
+          guard.uncertain||signal.aborted||controlled()||rebuilding||!r.context?.autoRoute)throw e;
        live();
        if(!advanceRoute(r,attempted))throw e;
        x.frames.discardAttempt();
@@ -562,6 +567,9 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      r.reply=n;r.status='answered';r.error=undefined;idleSince=Date.now();
      r.context={...r.context,restorable:!out.excluded}
      delete r.context.localPoint;
+     delete r.context.recoveryAttempts;
+     rebuilding=false;
+     finishCollection(r,files);
      await deliveryNote(r);
     }
     state();
@@ -586,6 +594,34 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    halted=true;current=undefined;
    r.status='interrupted';r.error='执行结果不明，CLI 已停止，工作区等待人工核对';
    if(!saveFailed)await exportTurn(true)
+  };
+  // Stop the network before deciding whether a copy is complete. A final
+  // answer is already durable work and must never become a new model turn.
+  const disconnected=async(stop:boolean)=>{
+   const retry=r.retry;
+   current?.network?.abort();await network;
+   if(stop)await box!.ask({op:'halt'});
+   const finished=current?.committed&&r.summary&&!current.auxiliary&&!current.compact;
+   current=undefined;
+   if(finished&&!guard.uncertain&&r.status==='running')await exportTurn(false);
+   if(r.status==='answered'&&r.result?.answer&&!r.result.partial&&!dirtyInput&&!saveFailed){
+    note(r,'终端已离线，保留答复，收到新消息时再连接');
+    return true;
+   }
+   halted=true;
+   if(saveFailed)return false;
+   // The aborted transport drops its transient UI notice as it unwinds.
+   // Carry the remaining provider cooldown into the recovery scheduler.
+   if(retry&&retry.nextAt>Date.now())r.retry=retry;
+   const safe=!dirtyInput&&!controlled()&&!review&&!permitQueue.length&&!switching&&!guard.uncertain&&
+    !compactInput.busy&&!r.context?.approval&&!r.context?.awaitingInput&&!r.limit&&!r.result?.partial;
+   r.context!.recoveryCause=safe?'disconnected':'review';
+   if(safe&&!r.context?.workPoint&&!access(r.job))await freeze();
+   interrupt('终端已断线，正在保存副本');
+   if(!r.result?.partial)await exportTurn(true);
+   if(safe&&!saveFailed&&!r.result?.excluded)
+    r.context!.savedInterruption=r.result?.manifest_sha256??r.context?.workPoint?.sha256;
+   return false;
   };
   while(!ctrl.signal.aborted){
    stage='终端通信';
@@ -783,6 +819,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      // No new poll ID may replay keys or decisions whose receipt was lost.
      if(guard.uncertain){await stopUncertain();continue}
      current?.network?.abort();await network;
+     r.context!.recoveryCause='review';
      interrupt('终端通信未确认，已停止发送新输入，保留副本待核对 · '+reason(e));
      await exportTurn(true);
     }
@@ -842,11 +879,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    if(event.disconnected||event.finished){
     if(guard.uncertain){await stopUncertain();continue}
     if(event.disconnected){
-     current?.network?.abort();await network;
-     await box.ask({op:'halt'});
-     halted=true;current=undefined;
-     interrupt('终端已断线，正在保存副本');
-     if(!r.result?.partial)await exportTurn(true);
+     if(await disconnected(true))break;
      continue
     }
    }
@@ -868,15 +901,18 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    if(event.finished){
     // Only an unstarted CLI can safely reuse the original confirmed prompt.
     if(event.code!==0&&!launchedRequest&&!restarted&&!manualInput&&!current&&!guard.uncertain&&
-      !evidence.length&&allowed()&&canRollover(r)){
+      !evidence.length&&allowed()&&canRollover(r)&&automaticRecovery(recoveryPolicy())){
      restarted=true;
      note(r,'CLI 首次请求前异常退出，仅尝试一次同副本重启');
      await replace(launch.confirmedPrompt);
      continue
     }
+    if(event.code!==0||current){
+     if(await disconnected(false))break;
+     continue;
+    }
     if(!guard.uncertain&&!saveFailed&&evidence.length&&!r.result?.partial)await exportTurn(true);
     if(saveFailed){halted=true;continue}
-    if(event.code!==0||current||guard.uncertain)fail('官方终端退出，执行或保存未确认');
     break
    }
    const change=!rehearsal&&!current&&!waitingRequest&&inventory(r)?.protocol===1&&
@@ -1027,6 +1063,8 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
   r.status=cancelled(id)?'cancelled':wake&&!wake.rebuild?'answered':guard.uncertain||saveFailed||
    (!!r.context?.workPoint||!!r.context?.localPoint||!!r.result?.partial||!!r.interactions||!!wake?.rebuild)&&!revoked?'interrupted':'failed';
   r.error=revoked?'授权版本已变化':guard.uncertain?'上次工具未返回完整回执。可核对已保存的副本后继续。':ctrl.signal.aborted?'任务已取消或超时':stage+' · '+reason(e)
+  if(r.status==='interrupted'&&(!wake?.rebuild||!transientCatalog(e)))
+   r.context!.recoveryCause=e instanceof BridgeError&&e.code==='offline'&&!controlled()&&!review&&!saveFailed?'disconnected':'review';
  }finally{
   if(review&&r.context?.approval?.kind==='command')delete r.context.approval;
   compactInput.finish();take('compact');

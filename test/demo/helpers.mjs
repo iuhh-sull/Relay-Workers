@@ -43,7 +43,7 @@ export async function browserAPI(base){
  };
  return {post,base};
 }
-export async function desk(t,{root,env},demo=true,viaPanel=false){
+export async function desk(t,{root,env},demo=true,viaPanel=false,deskArgs=[]){
  const server=path.join(plugin,demo?'demo.mjs':'server.mjs');
  const state=path.join(root,demo?'CodexWorkersV2-Demo':'CodexWorkersV2');
  const marker=path.join(state,'desk.json');
@@ -61,7 +61,7 @@ export async function desk(t,{root,env},demo=true,viaPanel=false){
   base=execFileSync(process.execPath,[server,'panel'],{env,cwd:root,encoding:'utf8',timeout:15000}).trim();
   assert.match(base,/^http:\/\/127\.0\.0\.1:\d+\/w\/[a-f0-9-]{36}\/$/);
  }else{
-  child=spawn(process.execPath,[server,'desk'],{env,cwd:root,stdio:['ignore','ignore','pipe']});
+  child=spawn(process.execPath,[...deskArgs,server,'desk'],{env,cwd:root,stdio:['ignore','ignore','pipe']});
   child.stderr.on('data',b=>{stderr+=b.toString().slice(-300)});
  }
  t.after(stop);

@@ -1,5 +1,7 @@
+import {copyProgress} from '../permissions/copy-progress.js';
 import type {Files} from '../permissions/bundle.js';
-import {blocks,equalContent,smallContent,diskSize} from '../permissions/file-content.js';
+import {blocks,contentHash,equalContent,smallContent,diskSize} from '../permissions/file-content.js';
+import {randomUUID} from 'node:crypto';
 import {safeName} from '../permissions/material.js';
 import {fail} from '../core/errors.js';
 import {save} from '../task-policy.js';
@@ -45,19 +47,41 @@ export function stageCopy(files:Files,checkpoint:string|undefined,send:Pipe,sour
 }
 export async function sendBlocks(files:Files,checkpoint:string|undefined,ask:Pipe){
  const marker=checkpoint?{checkpoint_id:checkpoint}:{};
+ // Only compare multi-block assets of the same size. Scope every source to
+ // this one staging pass, including small jobs without periodic checkpoints.
+ const sizes=new Map<number,number>(),sources=new Map<string,string>();
+ for(const b of files.values())if(b.length>2*1024**2)sizes.set(b.length,(sizes.get(b.length)??0)+1);
+ const stageId=checkpoint??randomUUID();
+ const total=[...files.values()].reduce((sum,b)=>sum+b.length,0);
+ let count=0,bytes=0,reused=0;
+ const report=()=>copyProgress('snapshot',count,bytes,files.size,total,reused);
+ report();
  for(const [name,b] of files){
   safeName(name);
   if(b.length===0||b.length<=2*1024**2&&Buffer.isBuffer(b)){
    await ask({op:'put',name,data:smallContent(b).toString('base64'),...marker});
+   bytes+=b.length;count++;report();
+   continue;
+  }
+  const digest=(sizes.get(b.length)??0)>1?contentHash(b):undefined;
+  const identity=b.length+':'+digest,source=digest&&sources.get(identity);
+  if(source){
+   const receipt=await ask({op:'put_block',name,size:b.length,clone_from:source,sha256:digest,checkpoint_id:stageId});
+   if(receipt.next!==b.length||receipt.sha256!==digest||!['reflink','copy'].includes(receipt.method))
+    fail('副本素材复用校验失败');
+   bytes+=b.length;reused+=b.length;count++;report();
    continue;
   }
   let offset=0;
   for(const block of blocks(b)){
    const res=await ask({op:'put_block',name,size:b.length,offset,data:block.toString('base64'),
-    ...(offset+block.length===b.length?marker:{})});
-   offset+=block.length;
+    ...(offset+block.length===b.length?digest?{checkpoint_id:stageId}:marker:{})});
+   offset+=block.length;bytes+=block.length;report();
    if(res.next!==offset)fail('副本写入位置不一致');
+   // Older bridges omit clone_staged. Do not send them a new operation.
+   if(offset===b.length&&digest&&res.clone_staged===1)sources.set(identity,name);
   }
   if(offset!==b.length)fail('副本写入不完整');
+  count++;report();
  }
 }

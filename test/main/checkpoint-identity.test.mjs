@@ -65,3 +65,57 @@ test('中间检查点只列一次原文件，回拨时间仍读取改动，旧�
  assert.equal(calls.filter(op=>op==='digest').length,2)
  bridge.stdin.end()
 })
+
+test('同副本重复素材只传一次，克隆独立可写，跨副本或摘要变化拒绝，旧桥传两份',async t=>{
+ const tmp=testTemp('checkpoint-clone-')
+ t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}))
+ const box=path.join(tmp,'work'),outfile=path.join(tmp,'entry.mjs')
+ fs.mkdirSync(box)
+ await build({entryPoints:['src/runtime/copy-io.ts'],outfile,bundle:true,platform:'node',format:'esm',packages:'external',
+  define:{RELAY_REHEARSAL:'false','process.env.LOCALAPPDATA':JSON.stringify(path.join(tmp,'control'))}})
+ const {sendBlocks}=await import(pathToFileURL(outfile))
+ const bridge=spawn('python3',['-I','-B','-c',[
+  'import pathlib, runpy, sys',
+  'g = runpy.run_path(sys.argv[1])["dispatch"].__globals__',
+  'g["root"] = pathlib.Path(sys.argv[2])',
+  'g["main"]()'
+ ].join('\n'),path.resolve('release/runtime/sandbox/bridge.py'),box],{stdio:['pipe','pipe','inherit']})
+ t.after(()=>bridge.kill())
+ const lines=createInterface({input:bridge.stdout})[Symbol.asyncIterator]()
+ const calls=[]
+ async function ask(q){
+  bridge.stdin.write(JSON.stringify(q)+'\n')
+  const receipt=JSON.parse((await lines.next()).value)
+  calls.push({q,receipt})
+  return receipt
+ }
+ const asset=Buffer.alloc(2*1024**2+2,7)
+ const files=new Map([['A.blend',asset],['sub/B.blend',Buffer.from(asset)]])
+ await sendBlocks(files,'first',ask)
+ assert.equal(calls.length,3)
+ const {q,receipt}=calls.at(-1)
+ t.diagnostic('Linux staging method '+receipt.method)
+ assert.equal(q.clone_from,'A.blend')
+ assert.equal(q.data,undefined)
+ const a=path.join(box,'A.blend'),b=path.join(box,'sub/B.blend')
+ assert.ok(fs.readFileSync(b).equals(asset))
+ assert.notEqual(fs.statSync(a).ino,fs.statSync(b).ino)
+ fs.writeFileSync(b,'changed')
+ assert.ok(fs.readFileSync(a).equals(asset))
+ assert.ok((await ask({...q,name:'x.blend',checkpoint_id:'other'})).error)
+ assert.ok((await ask({...q,name:'x.blend',sha256:'0'.repeat(64)})).error)
+ assert.equal(fs.existsSync(path.join(box,'x.blend')),false)
+ fs.writeFileSync(a,Buffer.alloc(asset.length,5))
+ assert.ok((await ask({...q,name:'x.blend'})).error)
+ assert.equal(fs.existsSync(path.join(box,'x.blend')),false)
+ let legacyBlocks=0
+ await sendBlocks(files,'old',async q=>{
+  assert.equal(q.clone_from,undefined)
+  legacyBlocks++
+  return {next:q.offset+Buffer.from(q.data,'base64').length}
+ })
+ assert.equal(legacyBlocks,4)
+ await assert.rejects(sendBlocks(files,'bad',async q=>q.clone_from?{next:q.size,sha256:'0'.repeat(64),method:'copy'}:
+  {next:q.offset+Buffer.from(q.data,'base64').length,clone_staged:1}),/校验/)
+ bridge.stdin.end()
+})

@@ -1,3 +1,4 @@
+import {persistentMarkup} from './workflow-view.js'
 import {t} from './i18n.js'
 import {btn,copyReportMarkup,e} from './view.js'
 import type {CopyReport,WorkspaceMode,WorkspaceSummary} from './protocol.js'
@@ -19,6 +20,7 @@ export function workspaceHome(items:WorkspaceSummary[]){
     <div class="row"><h1>开始工作</h1>${btn('workspace','管理工作区','manage')}</div>
     <div class="workPrompt">
       <textarea id="workTask" aria-label="交给助手的任务" rows="2" maxlength="16000" placeholder="告诉助手要做什么，例如检查项目并运行测试"></textarea>
+      ${persistentMarkup()}
       <div class="workActions">
         ${items.length?`<select id="workProject" aria-label="选择工作区">${items.map(w=>option(w.bundle,w.bundle)).join('')}${option('',t('＋ 导入其他项目'))}</select>`:'<span>先选一次项目，以后直接开始。</span>'}
         ${btn('workspace',items.length?'导入并开始':'导入工作区','start','primary')}

@@ -44,7 +44,7 @@ export function projectAccess(r:RecordJob):{issue?:string,notice?:string}{
     !j.fallback&&j.provider===r.provider&&j.approved_providers.length===1&&j.approved_providers[0]===r.provider){
   const project=messageWorkspace(j.bundle,version);
   return {notice:project?'工作区设置已更新。可继续使用原副本，本机文件同步已关闭。':
-   '原工作区授权已撤销。可继续使用原副本，本机文件同步和自动追问已关闭。'};
+   '原工作区授权已撤销。可继续使用原副本，本机文件同步已关闭。'};
  }
  return {issue:'项目授权已变化，请核对工作区和任务副本'};
 }

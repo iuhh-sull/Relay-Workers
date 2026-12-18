@@ -756,3 +756,33 @@ body>.fileProgress {position:fixed;z-index:90;top:16px;left:50%;transform:transl
  .toolGroup .toolBody {padding-left:8px;margin-left:7px}
  .toolGroup li {gap:6px}
 }
+
+/* Workspace launch, active task and optional diagnostics. */
+.persistentOptions{padding-block:5px;min-width:0}
+.persistentChoice{display:inline-flex;align-items:center;gap:7px;color:var(--muted);font-size:13px;cursor:pointer}
+.persistentChoice input{margin:0;accent-color:var(--accent)}
+.persistentChoice:has(:checked){color:var(--accent);font-weight:600}
+#persistentOptions{margin-top:7px;border-top:1px solid var(--line);padding-top:8px}
+#persistentOptions>p{font-size:13px;color:var(--muted)}
+.persistentFields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr));gap:10px;margin:10px 0}
+#persistentOptions label{display:grid;min-width:0;gap:5px;font-size:13px}
+#persistentOptions input,#persistentOptions textarea{width:100%;min-width:0;border:1px solid var(--line);padding:7px 9px;border-radius:8px}
+.taskFocus,.copyActivity{display:flex;align-items:center;flex-wrap:wrap;gap:8px;justify-content:space-between;margin:8px 0}
+.taskFocus small{overflow-wrap:anywhere}
+.taskFocus .persistent{color:var(--accent);font-weight:550}
+.copyActivity{margin:4px 16px;color:var(--muted);font-size:12px}
+.copyActivity progress{width:min(100%,250px);height:5px}
+.technical{margin:8px 0}
+.technical>summary{color:var(--muted);font-size:13px;cursor:pointer}
+.technical[open]{padding:10px 14px;border:1px solid var(--line);border-radius:10px}
+#identity .persistent{font-size:12px;font-weight:500;line-height:1.4;color:var(--muted);margin-inline-start:10px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:680px){#identity h2:has(.persistent){flex-wrap:wrap}#identity .persistent{margin:3px 0 0;flex-basis:100%}}
+
+/* Keep the native handover and latest status visible in the sidebar. */
+#composer:not(.cli) .commands #interrupt:disabled {display:none}
+#composer:not(.cli) .commands #send {margin-inline-start:auto}
+@media(max-width:540px){
+ #composer:not(.cli) .commands #length {display:none}
+ #composer:not(.cli) .commands button {font-size:12px;padding-inline:7px}
+ #identity small {display:block!important;white-space:nowrap}
+}

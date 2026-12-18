@@ -37,15 +37,29 @@ export function factsSince(job:string,after=0,kind?:Fact['kind']){
 // Resolve a receipt whose owner exited after persisting the user's input.
 // Match only facts recorded since this specific claim, never earlier turns
 // containing the same user text.
-export function inputRecorded(s:Store,job:string,after:number,text:string,generation?:number){
- const query=s.db.prepare("SELECT id,seq,generation,body FROM facts WHERE job=? AND kind='interaction' AND seq>? ORDER BY seq");
- for(const row of query.iterate(job,after)){
+export function inputRecorded(s:Store,job:string,after:number,text:string,generation?:number,before=Number.MAX_SAFE_INTEGER){
+ const query=s.db.prepare("SELECT id,seq,generation,body FROM facts WHERE job=? AND kind='interaction' AND seq>? AND seq<? ORDER BY seq");
+ for(const row of query.iterate(job,after,before)){
   if(generation!==undefined&&row.generation!==generation)continue;
   const name=label(job,Number(row.seq),Number(row.generation),String(row.id),'interaction');
   const {data}=s.vault.open<{data:{kind:string,text?:string}}>(name,row.body);
   if(data.kind==='user'&&data.text===text)return true;
  }
  return false;
+}
+
+// A wake records its first user input in the *new* generation. Only accept
+// the fact if the very same event committed the matching wake handoff.
+export function wakeInputRecorded(s:Store,job:string,after:number,text:string,from:number,before:number){
+ const row=s.db.prepare(`SELECT i.id,i.seq,i.body,h.id AS handoff,h.body AS proof FROM facts AS i
+  JOIN facts AS h ON h.job=i.job AND h.seq=i.seq AND h.generation=i.generation AND h.kind='handoff'
+  WHERE i.job=? AND i.kind='interaction' AND i.generation=? AND i.seq>? AND i.seq<? ORDER BY i.serial LIMIT 1`)
+  .get(job,from+1,after,before);
+ if(!row)return false;
+ const id=(key:unknown,kind:string)=>label(job,Number(row.seq),from+1,String(key),kind);
+ const handoff=s.vault.open<{data:{from_generation:number,reason:string}}>(id(row.handoff,'handoff'),row.proof).data;
+ const user=s.vault.open<{data:{kind:string,text:string}}>(id(row.id,'interaction'),row.body).data;
+ return handoff.reason==='wake'&&handoff.from_generation===from&&user.kind==='user'&&user.text===text;
 }
 
 // This index lives in the same transaction as the interaction. It survives

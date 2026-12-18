@@ -12,11 +12,12 @@ async function simulated(run){
  'runtime/delivery-note':`export const deliveryNote=async()=>{}`,
   'extensions/runtime':`export const loadInstructions=()=>({text:'',receipts:[],issues:[]}),checkInstructionReceipts=()=>{}`,
   'config/paths':`export const state=${JSON.stringify(folder)},dataRoot=state,root=state,onLocationChange=()=>{},requireCurrentLocation=()=>{},storageSettings=()=>({})`,
-  'core/errors':`export class WorkerError extends Error{};export const fail=s=>{throw Error(s)}`,
+  'core/errors':`export class WorkerError extends Error{};export const fail=s=>{throw Error(s)},reason=e=>e.message`,
   policy:`export const root='.',state=${JSON.stringify(folder)},config={providers:{sim:{backend:'codex',model:'model'}},roles:{general:'fixture'}},
     resolveJobConfig=job=>({job,assistant_id:'fixture',version:1}),jobInput={parse:x=>x},validate=()=>{},clean=x=>x,
     safeName=x=>x,checkText=x=>x,fail=s=>{throw Error(s)},reason=e=>e.message,save=()=>{};`,
-  'artifacts/review':`export const followupCopy=()=>new Map()`,
+  'artifacts/review':`export const followupCopy=()=>new Map(),sealedArtifacts=()=>[]`,
+  'application/collection':`export const finishCollection=()=>{}`,
   gateway:`export const safeEnv=()=>({}),catalog=async()=>[{id:'model'}],connect=async()=>({})`,
   box:`export class Box {
    async info(){return {available:['codex','codex-code-mode-host']}}

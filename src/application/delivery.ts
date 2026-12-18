@@ -50,13 +50,15 @@ export class DeskSession implements View {
  get deliverNext(){return this.scheduled?this.sendScheduled:undefined}
  deliverAgent({r,mid,text,delivery,permitted}:AgentInput){
   if(this.controlled()||!this.keys||this.pending||this.scheduled||this.revision!==r.revision||
-     r.pid!==process.pid||r.id!==this.id||!['running','answered'].includes(r.status))return;
+     r.pid!==process.pid||r.id!==this.id||(!['running','answered'].includes(r.status)&&
+      !(r.status==='interrupted'&&r.context?.awaitingInput)))return false;
   const generation=r.generation??0;
   if(r.status==='running'&&!this.canSteer?.()){
    this.scheduled={id:mid,message:text,delivery,generation,permitted};
-   return;
+   return true;
   }
   this.submit(mid,text,generation,r.event!,delivery,r.status==='running',permitted);
+  return true;
  }
  afterReplyId(queue?:Message[]){
   const next=this.scheduled;

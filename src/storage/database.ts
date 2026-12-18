@@ -101,6 +101,7 @@ export function store():Store {
   // Existing v2 databases keep their schema version. Looking up the latest
   // receipt must not walk every progress event of a long-running task.
   db.exec('CREATE INDEX IF NOT EXISTS event_by_kind ON events(job,kind,seq)');
+  db.exec('CREATE INDEX IF NOT EXISTS receipt_by_message ON deliveries(job,message_id,seq)');
   // Filing a conversation must not change its execution cursor or idle clock.
   // Keep the id after erasure so a delayed retry cannot recreate that task.
   db.exec(`CREATE TABLE IF NOT EXISTS desk_history(

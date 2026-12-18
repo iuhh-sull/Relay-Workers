@@ -19,7 +19,9 @@ export function queueChange(d:Detail,op:string,id:string,message?:string) {
   return writeParams(d,{op,message_id:id,message})
 }
 export function canSend(d:Detail) {
-  return !d.legacy && d.backend!=='sdk' && (direct(d)||restorable(d)||canContinue(d)||(!ended(d.status) && d.status!=='awaiting_confirmation' && Array.isArray(d.queue)))
+  return !d.legacy && d.backend!=='sdk' && (direct(d)||restorable(d)||canContinue(d)||
+    d.status==='interrupted'&&!!d.project||
+    (!ended(d.status) && d.status!=='awaiting_confirmation' && Array.isArray(d.queue)))
 }
 export const canContinue=(d:Detail)=>d.status==='completed'&&d.can_reopen===true&&!d.live&&!d.paused&&
   !d.legacy&&!d.scope_conflict&&!queue(d).length
@@ -57,6 +59,11 @@ export async function sendMessage(d:Detail,text:string,lease?:Lease,messageId?:s
     // Any intervening change invalidates the send. The server checks the
     // exact reopened cursor, and can never deliver a different queue head.
     const result=await post('draft',{id:d.job_id,text,expected_version:d.event+1,operation_id:operation})
+    return checkReceipt(result,d.job_id,operation)
+  }
+  if(d.status==='interrupted'&&!d.live&&d.project&&!messageId&&!schedule&&!steer){
+    const result=await action('local_continue',{job_id:d.job_id,message:text,operation_id:operation,wait_ms:30000})
+    if(result.action==='review'||!result.message_id)throw Error(String(result.reason??'正在核对恢复状态，请稍后查看任务'))
     return checkReceipt(result,d.job_id,operation)
   }
   if(messageId && (!(direct(d)||restorable(d)) || queue(d)[0]?.id!==messageId)) throw Error('当前不能发送这条排队消息')

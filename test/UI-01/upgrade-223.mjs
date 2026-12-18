@@ -10,9 +10,13 @@ import path from 'node:path'
 import {unzipSync} from 'fflate'
 import {ptyFixture,until} from './pty-fixture.mjs'
 
-const release=process.env.RELAY_UPGRADE_FROM==='2.2.6'?'2.2.6':'2.2.3'
+const release=['2.2.6','2.2.7','2.3.0'].includes(process.env.RELAY_UPGRADE_FROM)?process.env.RELAY_UPGRADE_FROM:'2.2.3'
 const archive='dist/Relay-Workers-'+release+'.zip'
-const prior=release==='2.2.6'
+const prior=release==='2.3.0'
+ ?{protocol:40,sha256:'cf9607f5b7a7de1e6d69d4c191585f9de8c62240936bbd0e1114712d8cd15c63'}
+ :release==='2.2.7'
+ ?{protocol:39,sha256:'5b91ac641a94292965eeb72d21487974c6b313681ea817856c3beab15d50e670'}
+ :release==='2.2.6'
  ?{protocol:38,sha256:'28e85c4ca56b40916dcf146891c0ae436cdf20ac2ba4becf69aa3fb2be8385f5'}
  :{protocol:37,sha256:'866d3e6fbcc872880490df57c2632302062ec8ffe1f9368e0084e961ff584ff5'}
 const localFetch=fetch

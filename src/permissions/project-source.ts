@@ -1,3 +1,5 @@
+import {copyProgress} from './copy-progress.js';
+import {store} from '../storage/database.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
@@ -22,7 +24,7 @@ const unavailable='请选择本机普通项目文件夹，避开盘符根目录�
 type Selection={file:string,sha256?:string};
 export type ProjectSourceOptions={
  selected?:readonly Selection[],notes?:readonly string[],ignore?:string,expectedIdentity?:string,capacity?:ProjectCapacity,
- additionalTo?:ReadonlyMap<string,Content>,include_skills?:boolean,trust_instructions?:boolean,preview?:boolean
+ excludePrivate?:boolean,additionalTo?:ReadonlyMap<string,Content>,include_skills?:boolean,trust_instructions?:boolean,preview?:boolean
 };
 type Preview={file:string,text:string,truncated:boolean};
 
@@ -30,7 +32,7 @@ function contains(parent:string,child:string){
  const rel=path.relative(parent,child);
  return !path.isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+path.sep);
 }
-function ordinary(file:string,directory=false){
+export function ordinary(file:string,directory=false){
  const st=fs.lstatSync(file,{bigint:true});
  if((directory?!st.isDirectory():!st.isFile()||st.nlink!==1n)||
     path.relative(fs.realpathSync.native(file),file)!=='')fail('项目不能包含链接、目录联接或特殊文件');
@@ -40,7 +42,7 @@ function identity(folder:string){
  const st=ordinary(folder,true);
  return digest([folder,st.dev,st.ino,st.birthtimeNs].join('\0'));
 }
-function projectDirectory(value:string){
+export function projectDirectory(value:string){
  if(!localPath(value))fail(unavailable);
  const folder=path.resolve(value);
  const reserved=[root,state,dataRoot,path.join(path.dirname(state),'CodexWorkerVaultV2'),
@@ -51,7 +53,7 @@ function projectDirectory(value:string){
 
 // Check the opened descriptor too. Limit reads to the size checked before
 // opening, even if another process replaces or grows a file during import.
-function* readChunks(filename:string,st:fs.BigIntStats){
+export function* readChunks(filename:string,st:fs.BigIntStats){
  const flags=fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW??0)|(fs.constants.O_NONBLOCK??0);
  const fd=fs.openSync(filename,flags);
  const verify=(now:fs.BigIntStats)=>{
@@ -77,24 +79,52 @@ function* readChunks(filename:string,st:fs.BigIntStats){
  }finally{fs.closeSync(fd)}
 }
 
-function readBytes(filename:string,st:fs.BigIntStats){
+export function readBytes(filename:string,st:fs.BigIntStats){
  const pieces=[...readChunks(filename,st)];
  return pieces.length===1?pieces[0]:Buffer.concat(pieces);
 }
 
 // Inspect a bounded window on both sides of every block boundary. The
 // descriptor is validated again when encrypted staging consumes the file.
-function streamEntry(file:string,filename:string,st:fs.BigIntStats){
+type Scan={sha256:string,text:boolean,warning?:CopyFinding,identity:string};
+function streamEntry(file:string,filename:string,st:fs.BigIntStats,scoped:boolean,onBytes:(n:number)=>void){
  const chunks=()=>readChunks(filename,st);
- const hash=createHash('sha256');
- const {text,warning}=scanChunks(file,chunks(),part=>hash.update(part));
- const item:StreamFile={length:Number(st.size),sha256:hash.digest('hex'),chunks,text};
- return {item,warning};
+ const validate=()=>{
+  const now=ordinary(filename);
+  if(now.ino!==st.ino||now.dev!==st.dev||now.nlink!==1n||now.ctimeNs!==st.ctimeNs||
+    now.mtimeNs!==st.mtimeNs||now.size!==st.size)fail(changed);
+ };
+ // Trust a cache entry only with a stable file ID and nanosecond change
+ // metadata. On Windows creation time can stand in for ctime, so verify
+ // the digest as well before reusing a prior binary scan.
+ const s=scoped&&st.ino!==0n&&st.size>=8*MiB?store():undefined;
+ const key=s?'asset:scan:1:'+s.vault.digest(filename):'';
+ const identity=digest([st.dev,st.ino,st.birthtimeNs,st.ctimeNs,st.mtimeNs,st.size,file].join('\0'));
+ const row=s?.db.prepare('SELECT value FROM meta WHERE key=?').get(key);
+ const prior=row?s!.vault.open<Scan>(key,row.value):undefined;
+ let scan=prior?.identity===identity?prior:undefined;
+ if(scan&&(process.platform==='win32'||st.ctimeNs%1000000000n===0n)){
+  const hash=createHash('sha256');
+  let processed=0;
+  for(const b of chunks()){hash.update(b);onBytes(processed+=b.length)}
+  if(hash.digest('hex')!==scan.sha256)scan=undefined;
+ }
+ if(!scan){
+  const hash=createHash('sha256');
+  let processed=0;
+  const {text,warning}=scanChunks(file,chunks(),part=>{hash.update(part);onBytes(processed+=part.length)});
+  scan={sha256:hash.digest('hex'),text,warning,identity};
+  if(s)s.db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').run(key,s.vault.seal(key,scan));
+ }
+ validate();
+ const item:StreamFile={length:Number(st.size),sha256:scan.sha256,chunks,text:scan.text,validate};
+ return {item,warning:scan.warning};
 }
 
 // The caller owns the local grant. No source path, absolute or relative,
 // is persisted here. A reusable grant can pin the directory identity.
 export function readProjectSource(value:string,options:ProjectSourceOptions={}){
+ copyProgress('scan');
  const {folder,id}=projectDirectory(value);
  if(options.expectedIdentity!==undefined&&id!==options.expectedIdentity)fail('原项目文件夹已经更换，请重新确认');
  const {selected,ignore='',capacity=standardCapacity}=options;
@@ -127,6 +157,12 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
    if(file.length>200||/[\\\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(file))file='';
   }
   addRestricted(files,{file,reason});
+ }
+ function excluded(file:string,hit?:CopyFinding){
+  if(!options.excludePrivate||!hit||!['credentials','identity','private_address'].includes(hit.reason))return false;
+  if(selected)fail('指定文件命中隐私规则，请使用脱敏副本');
+  restrict(file,hit.reason);
+  return true;
  }
  let bytes=0,resident=0,previewBytes=0,suggestions='',note_count=0;
  const candidates:(Selection&{rank:number})[]=[];
@@ -200,6 +236,7 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
   candidates.sort((a,b)=>a.rank-b.rank||(a.file<b.file?-1:a.file>b.file?1:0));
  }
  for(const {file,sha256} of candidates){
+  copyProgress('scan',files.size,bytes,candidates.length);
   const isNote=note.test(file)&&!skill.test(file),previewOnly=isNote&&!trusted&&!enabled.has(file);
   const filename=path.join(folder,file);
   try{
@@ -211,9 +248,10 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
     if(notes.length>=500||previewBytes+size>64*MiB){skipped.limit++;continue}
     previewBytes+=size;
    }else if(files.size+occupied.size>=maxCount||priorBytes+bytes+size>maxBytes){skip(file,'limit');continue}
-   if(!isNote&&(size>32*MiB||resident+size>64*MiB)){
-    const {item,warning}=streamEntry(file,filename,st);
+   if(!isNote&&(size>32*MiB||resident+size>64*MiB||options.expectedIdentity&&size>=8*MiB&&isBinaryAsset(file))){
+    const {item,warning}=streamEntry(file,filename,st,!!options.expectedIdentity,n=>copyProgress('scan',files.size,bytes+n,candidates.length));
     if(sha256!==undefined&&item.sha256!==sha256)fail(changed);
+    if(excluded(file,warning))continue;
     recordInput(files,file,warning);
     files.set(file,item);
     bytes+=size;
@@ -227,7 +265,11 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
    if(sha256!==undefined&&digest(buf)!==sha256)fail(changed);
    const text=textFile(buf);
    if(text===undefined&&(isNote||!isBinaryAsset(file)))throw new BinaryFinding('unsupported');
-   if(!previewOnly)recordInput(files,file,text===undefined?checkBinary(buf,file):textWarning(text,file));
+   if(!previewOnly){
+    const finding=text===undefined?checkBinary(buf,file):textWarning(text,file);
+    if(excluded(file,finding))continue;
+    recordInput(files,file,finding);
+   }
    if(isNote&&!previewOnly){previewBytes+=size;note_count++}
    if(isNote&&text!==undefined&&(!trusted||options.preview&&notes.length<500))
     notes.push({file,text:text.slice(0,4096),truncated:text.length>4096});
@@ -243,5 +285,6 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
  }
  if(!selected&&[...enabled].some(file=>!files.has(file)&&!existing?.has(file)))fail('项目说明已变化或被忽略，请重新选择');
  if(identity(folder)!==id)fail(changed);
+ copyProgress('scan',files.size,bytes,files.size,bytes);
  return {files,skipped,...(files.copy_report??emptyCopyReport()),notes,note_count,bytes,ignore:suggestions,identity:id};
 }

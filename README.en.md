@@ -1,5 +1,9 @@
 # Relay Workers
 
+A trusted host can run `worker_run({folder:"D:/artwork",task:"Check the project"})` to import the specified folder and start in an isolated copy. Include provider when multiple sites are configured. Automatic projects import new files before follow-ups. Use `worker_continue({job_id})` to resume, or open the local CLI from the dashboard.
+
+The 2.3.1 includes `worker_run`, `worker_continue` and `worker_collect`. Extended automatic recovery is enabled by default. Opt in per workspace to merge conflict-free additions and edits into the local project.
+
 [中文](README.md) | **English**
 
 A local copy-isolation workbench and MCP server for Windows + WSL2.
@@ -11,7 +15,7 @@ When mixing open-source models, local gateways, or third-party OpenAI-compatible
 ## Why
 
 - **Physical context scoping**: Hand over only the folders and files needed for the task. Smaller and open-source models stay on track much better when the rest of the monorepo is not there to distract them.
-- **Zero writes to your real repo**: Workers read, edit, and run tests inside an isolated copy. Nothing gets merged back automatically.
+- **Isolated editing**: Workers read, edit, and run tests inside an isolated copy. Enable automatic merge per workspace to apply conflict-free changes.
 - **Reusable project presets**: Pick a folder, assistant, provider, and permission level once via **Import workspace**, then reuse it to auto-start, ask before commands, or review every run.
 - **Host-to-worker delegation**: Hook it into Codex CLI, Antigravity, or another MCP host so your main agent handles architecture and review while cheaper or local models run tests, refactors, docs, or second-opinion reviews in parallel.
 
@@ -26,7 +30,7 @@ When mixing open-source models, local gateways, or third-party OpenAI-compatible
 - **Native Codex commands** are enabled automatically for interactive tasks with direct execution permission. Codex manages `exec_command` and `write_stdin`. Writable copies use the official `apply_patch` engine through Relay’s permission checks. See **Task tools** for availability.
 - **Live WebSocket terminal & capacity release**: The live terminal and saved snapshots keep a pure black background in every theme. The terminal supports `/`, `/skills`, `$`, `/model`, and mid-run budget/idle adjustments. Answered sessions release provider concurrency slots immediately; idle terminals sleep after 10 minutes by default.
 - **Direct providers & local gateways**: Works with direct OpenAI Responses endpoints (keys stored in Windows DPAPI, optional multi-site failover) and local loopback gateways (Ollama, LiteLLM, Bifrost, Magpie). Registered local Magpie instances can start automatically with Relay.
-- **Host MCP & restricted clients**: Exposes 9 compact MCP tools by default via `relay-workers-v2` (set `RELAY_MCP_PROFILE=full` for all 35), plus `relay-restricted` for binding third-party clients to a single task or fixed copy.
+- **Host MCP & restricted clients**: Exposes 12 compact MCP tools by default via `relay-workers-v2` (set `RELAY_MCP_PROFILE=full` for all 38), plus `relay-restricted` for binding third-party clients to a single task or fixed copy.
 - **Portable skills & encrypted memory**: Edit and export selected assistant instructions and `SKILL.md` files as plain JSON (without credentials). Local memories are stored in SQLite with AES-256-GCM encryption.
 
 <details>
@@ -52,7 +56,7 @@ Runtime dependencies and frontend assets are pre-bundled. No `npm install` neede
 
 ### 1. Download and open the Workbench
 
-Grab `Relay-Workers-2.2.7.zip` from [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.2.7), extract it to a new empty folder (keep hidden directories like `.agents`), and double-click `打开子代理工作台.cmd`.
+Grab `Relay-Workers-2.3.1.zip` from [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.3.1), extract it to a new empty folder (keep hidden directories like `.agents`), and double-click `打开子代理工作台.cmd`.
 
 <details>
 <summary>Optional: verify SHA256SUMS, unblock scripts, or launch from the extracted folder</summary>
@@ -102,7 +106,7 @@ Restart your client to pick up `relay-workers-v2`. For upgrades from earlier ver
 
 The main agent can delegate tasks and follow up within the approved scope. A file list supplied on first import limits the entire workspace. Later tasks can use a subset. Web search is off by default for new workspaces. Enable it for non-sensitive projects under **Project settings**. Existing tasks can opt in under **Task tools**.
 
-In 2.2.7 or later, choose **Trust and import** under **Import workspace** or **Project settings** for a folder you have already reviewed. Future imports include `AGENTS.md`, `MEMORY.md`, rules and skills within the selected scope. Clear **Trust this workspace** to return to manual selection.
+In 2.3.1 or later, choose **Trust and import** under **Import workspace** or **Project settings** for a folder you have already reviewed. Future imports include `AGENTS.md`, `MEMORY.md`, rules and skills within the selected scope. Clear **Trust this workspace** to return to manual selection.
 
 Click **Import workspace** on Home to pick a folder, assistant, provider, and permission preset, or click **New Task** to drag in a folder for a one-off copy. When the run finishes, inspect `changes.patch` and command receipts under **Changes & Tests**.
 

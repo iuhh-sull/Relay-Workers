@@ -19,7 +19,7 @@ test('接管本地 CLI 复用同一个 PTY，拒绝重复票据，关窗自动�
   outfile:entry,bundle:true,format:'esm',platform:'node',packages:'external'})
  const launcher={name:'linux-console',setup(b){
   b.onLoad({filter:/\/src\/panel\.ts$/},args=>({loader:'ts',
-   contents:fs.readFileSync(args.path,'utf8').replace("native_terminal:!!s&&process.platform==='win32'","native_terminal:!!s")}))
+   contents:fs.readFileSync(args.path,'utf8').replace("native_terminal:process.platform==='win32'","native_terminal:!!s")}))
   b.onLoad({filter:/\/src\/terminal\/native-window\.ts$/},args=>({loader:'ts',
    contents:fs.readFileSync(args.path,'utf8').replace('private start:Launcher=launch','private start:Launcher=globalThis.openTestConsole')}))
  }}
@@ -36,12 +36,17 @@ test('接管本地 CLI 复用同一个 PTY，拒绝重复票据，关窗自动�
  await page.click('#submit')
  await until(()=>f.record().status==='answered')
  const original=f.pid()
- const take=page.locator('#terminalTake')
+ const take=page.locator('#take')
+ await page.setViewportSize({width:360,height:800})
+ await page.locator('#tabs .chosen[data-arg=chat]').waitFor()
+ assert.ok(await page.locator('#console').isHidden())
+ assert.ok(await take.evaluate(el=>el.classList.contains('primary')&&el.getBoundingClientRect().right<=innerWidth))
  await take.filter({hasText:'接管到本地 CLI'}).waitFor()
  const response=page.waitForResponse(r=>r.url()===f.base+'attach')
  await take.click()
  const reply=await response
  assert.deepEqual(await reply.json(),{ok:true})
+ await page.locator('#tabs [data-arg=terminal]').click()
  await page.locator('#owner').filter({hasText:'本地 CLI 已接管'}).waitFor()
  await until(()=>output.includes('REPLY_NO_1'))
  const status=await new Promise((resolve,reject)=>{
@@ -71,5 +76,5 @@ test('接管本地 CLI 复用同一个 PTY，拒绝重复票据，关窗自动�
  assert.equal(f.pid(),original)
  assert.equal(f.requests.length,2)
  assert.deepEqual(f.errors,[])
- await take.click()
+ await page.locator('#terminalTake').click()
 })

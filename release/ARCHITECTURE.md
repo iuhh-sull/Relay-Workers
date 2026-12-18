@@ -21,10 +21,13 @@
 
 ## 主端 MCP 工具
 
-默认主端 MCP 提供 9 个工具。旧客户端可在启动服务的环境中设置 `RELAY_MCP_PROFILE=full`，重启后使用 35 个独立入口。下文涉及独立工具名称时，默认模式按下表选取相应操作。受限客户端按自己的授权清单工作。
+默认主端 MCP 提供 12 个工具。旧客户端可在启动服务的环境中设置 `RELAY_MCP_PROFILE=full`，重启后使用 38 个独立入口。下文涉及独立工具名称时，默认模式按下表选取相应操作。受限客户端按自己的授权清单工作。
 
 | 默认工具 | 选择方式 |
 |---|---|
+| `worker_run` | 传 bundle 和 task。可选 persistent 或 inherit_from |
+| `worker_continue` | 传 job_id，可附 message，按原任务状态追问或接续 |
+| `worker_collect` | 传 job_id，按项目预设处理。只读检查加 op="inspect" |
 | `worker_discover` | `view` 取 list、health、assistants 或 capabilities |
 | `worker_spawn` | `op` 取 project、spawn、batch 或 enqueue |
 | `worker_wait` | 传 job_id 或 job_ids，可传 after_event，等待超时保留任务 |
@@ -35,17 +38,17 @@
 | `worker_admin` | `area` 取 create、config、permissions、extensions 或 components，子操作放在 params |
 | `worker_memory` | 按 op 和准确作用域查询、添加或维护记忆 |
 
-新建操作使用唯一 `operation_id` 和 `expected_version=0`，更新时填写对应任务或配置版本。收到冲突回执先核对当前事件，避免重复提交。支持进度通知的客户端可传 `_meta.progressToken`。
+上述三个入口和自动消息由服务维护操作编号和版本。其他要求版本的新建操作使用唯一 `operation_id` 和 `expected_version=0`，更新时填写对应任务或配置版本。收到冲突回执先核对当前事件，避免重复提交。支持进度通知的客户端可传 `_meta.progressToken`。
 
 ## 让主端在原任务继续
 
 1. 对已授权整份目录且允许自动开始的项目，`worker_control(op="status",job_id=...)` 显示 `workspace_sync.available`。有新文件时用 `op="sync"`，附原任务编号、刚取得的 `expected_version` 和新 `operation_id`。无需再次提供目录。轮询 status 核对同一 operation 已 done，检查新增、跳过、提醒和冲突数量。
-2. `worker_message` 传 `delivery="auto"`、原 `job_id`、普通文本 `message`、最新 `expected_version` 和新的 `operation_id`。正在执行时优先插话，也可从已保存的副本唤醒同一任务。单独排队用 `delivery="draft"`。保持兼容时省略 delivery，已完成任务可能另开续作。
+2. `worker_message` 传 `delivery="auto"`、原 `job_id` 和普通文本 `message` 即可。默认等候 6 秒，若还在队列中则返回当前状态，后台继续投递。正在执行时优先插话，也可从已保存的副本唤醒同一任务。单独排队用 `delivery="draft"`。保持兼容时省略 delivery，已完成任务可能另开续作。
 3. 用 `worker_message(op="receipt",job_id=...,operation_id=...)` 查看投递状态，完整模式对应 `worker_queue` 的 receipt。录入队列与客户端接收有时间差。只认 accepted，不能根据文本相同推断已送达。原终端已换、用户接管、已编辑消息或授权改变时不抢占终端，保留未送达的草稿。
 
 ## 用主端 Agent 派发项目任务
 
-先调用 `worker_discover(view="list")`。`workspaces` 提供已授权工作区的摘要，`bundles` 也包括固定副本。主端可复用名称，新增目录时可代填本机路径，读取和保存新目录授权由本机工作台完成。
+缺少工作区名称时调用 `worker_discover(view="list")`。`workspaces` 提供已授权工作区的摘要，`bundles` 也包括固定副本。主端可复用名称，新增目录时可代填本机路径，读取和保存新目录授权由本机工作台完成。
 
 `workspaces[].trust_instructions` 表示该工作区是否自动带入项目说明、记忆、规则和技能。仅工作台可修改此项。主端按原方式引用工作区即可。显式传入 `selected_files` 时只处理清单内的文件，自动导入不会追加清单外的说明。
 

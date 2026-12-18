@@ -1,3 +1,4 @@
+import type {CopyProgress} from '../permissions/copy-progress.js';
 import {Worker,isMainThread} from 'node:worker_threads';
 import {dataRoot,storageSettings} from '../config/paths.js';
 import {fail,reason,WorkerError} from '../core/errors.js';
@@ -7,6 +8,7 @@ export type DiskDelta={items:[string,Uint8Array|null][],excluded?:Files['exclude
 export type VerifiedDelta=DiskDelta&{report?:Files['copy_report']};
 export type InputRef={id:string,revision:number,staged:string};
 export type DeskWork=
+ |{op:'run'|'collect',q:unknown}
  |{op:'action',q:Record<string,any>}
  |{op:'new'|'bind',q:unknown,content?:readonly Uint8Array[]}
  |{op:'download',route:string,q:any}
@@ -15,11 +17,14 @@ export type DeskWork=
  |{op:'verify',ref:InputRef,event:number}
  |{op:'save',ref:InputRef,delta:DiskDelta,turn:number,evidence:unknown[]}
  |{op:'stage',ref:InputRef,delta:DiskDelta,checkpoint?:string}
+ |{op:'sync-authorized',id:string,revision:number,mid?:string}
  |{op:'sync',id:string,layer:import('../state.js').WorkspaceLayer,checkpoint:string}
  |{op:'rebuild',q:unknown};
 export type Pipe=(q:Record<string,unknown>)=>Promise<any>;
 type Task={work:DeskWork,folder:string,revision:number,pipe?:Pipe,resolve:(v:any)=>void,reject:(e:unknown)=>void};
 type Slot={worker:Worker,task?:Task,idle?:NodeJS.Timeout};
+const staging=new Map<string,CopyProgress>();
+export const stagingFor=(id:string)=>staging.get(id);
 const slots=new Set<Slot>(),pending:Task[]=[];
 let entry:URL|undefined;
 export function enableDeskIO(url:URL){
@@ -51,6 +56,11 @@ function createSlot(){
  worker.on('message',async msg=>{
   const task=slot.task;
   if(!task)return;
+  if(msg.progress){
+   if(task.work.op==='stage')staging.set(task.work.ref.id,msg.progress);
+   if(task.work.op==='run'||task.work.op==='action')void task.pipe?.({progress:msg.progress}).catch(()=>{});
+   return;
+  }
   if(msg.part){
    // Backpressure: the worker cannot open/read another block until the
    // isolated bridge has acknowledged this exact one.
@@ -92,8 +102,8 @@ function pump(){
 export function deskIO<T>(work:DeskWork,pipe?:Pipe):Promise<T>{
  if(!entry)fail('后台文件服务未就绪');
  if(pending.length>=16)fail('后台文件队列已满，请稍后再试');
- return new Promise((resolve,reject)=>{
+ return new Promise<T>((resolve,reject)=>{
   pending.push({work,pipe,resolve,reject,folder:dataRoot,revision:storageSettings().revision});
   pump();
- });
+ }).finally(()=>{if(work.op==='stage')staging.delete(work.ref.id)});
 }

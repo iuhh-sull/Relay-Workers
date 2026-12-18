@@ -16,7 +16,7 @@ import {running} from '../orchestration/leases.js';
 import {monitor} from '../diagnostics/monitor.js';
 
 const databases=['relay.sqlite','gateway-v2.sqlite','connection-monitor.sqlite'];
-const directories=['jobs','inbox','reviewed'];
+const directories=['jobs','inbox','reviewed','assets-v1'];
 const selection={
  expected_version:z.int().nonnegative(),folder:z.string().min(1).max(2048),distro:distroName
 };
@@ -136,7 +136,7 @@ async function moveTo(next:Location,move:boolean){
    for(const name of files){
     const a=path.join(dataRoot,name),b=path.join(folder,name);
     plain(a);
-    await fs.promises.copyFile(a,b,fs.constants.COPYFILE_EXCL);
+    await fs.promises.copyFile(a,b,fs.constants.COPYFILE_EXCL|fs.constants.COPYFILE_FICLONE);
     plain(b);
     if(await hash(a)!==await hash(b))fail('文件内容校验失败，未切换保存位置');
    }

@@ -1,6 +1,7 @@
 import {Agent,Runner,tool,webSearchTool,OpenAIResponsesModel,setTracingDisabled} from '@openai/agents';
 import {sdkContext} from './context/sdk.js';
 import {deliveryNote} from './runtime/delivery-note.js';
+import {finishCollection} from './application/collection.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {recordInteractions} from './context/index.js';
 import {z} from 'zod';
@@ -170,6 +171,7 @@ async function execute(r:RecordJob,files:Files,ctrl:AbortController,notify:(even
   if(!final)fail(error);
   const output=box?save(r.id,files,await box.collect(),j,tests):{};
   r.status='completed';r.result={answer:clean(final).slice(0,32000),...output,tests:tests.map(t=>({code:t.code,timeout:t.timeout}))};
+  finishCollection(r,files);
   await deliveryNote(r);
  }finally{clearTimeout(timer);clearInterval(watcher);try{await box?.close()}finally{release();r.pid=undefined}}
 }

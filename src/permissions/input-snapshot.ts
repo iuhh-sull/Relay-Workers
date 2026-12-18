@@ -1,3 +1,5 @@
+import {storeAsset,assetData} from './asset-store.js';
+import {copyProgress} from './copy-progress.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
@@ -12,7 +14,7 @@ const marker=Buffer.from('RWPACK02');
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const invalid='输入快照已变化';
 const overhead=28; // GCM IV and tag per block
-type Entry={name:string,length:number,sha256:string,text:boolean};
+type Entry={name:string,length:number,sha256:string,text:boolean,asset?:true};
 function writeAll(fd:number,buf:Buffer){
  let offset=0;
  while(offset<buf.length){
@@ -45,16 +47,19 @@ function visibleText(b:Content){
 }
 // Large snapshots have one encrypted index and independently authenticated
 // binary blocks in the same file. Publication still uses a single rename.
-export function writeSnapshot(file:string,id:string,files:Files,vault:Vault,forcePacked=false){
+export function writeSnapshot(file:string,id:string,files:Files,vault:Vault,forcePacked=false,shareAssets=false){
  const label='snapshot:'+id;
  let total=0;
- const packed=forcePacked||[...files.values()].some(b=>!Buffer.isBuffer(b)||(total+=b.length)>64*MiB);
+ const bytes=[...files.values()].reduce((sum,v)=>sum+v.length,0);
+ copyProgress('snapshot',0,0,files.size,bytes);
+ const packed=forcePacked||shareAssets&&[...files.values()].some(b=>b.length>=8*MiB)||[...files.values()].some(b=>!Buffer.isBuffer(b)||(total+=b.length)>64*MiB);
  if(!packed){
   const src=JSON.stringify([...files].map(([f,b])=>[f,b.toString('base64')]));
   fs.writeFileSync(file,JSON.stringify({v:1,body:vault.seal(label,src)}),{flag:'wx',flush:true,mode:0o600});
+  copyProgress('snapshot',files.size,bytes,files.size,bytes);
   return hash(src);
  }
- const entries:Entry[]=Array.from(files,([name,b])=>({name,length:b.length,sha256:contentHash(b),text:visibleText(b)}));
+ const entries:Entry[]=Array.from(files,([name,b])=>({name,length:b.length,sha256:contentHash(b),text:visibleText(b),...(shareAssets&&b.length>=8*MiB?{asset:true as const}:{})}));
  const staged=hash(JSON.stringify(entries));
  const prefix=label+':v2:'+staged;
  const index=vault.sealBytes(prefix,Buffer.from(JSON.stringify(entries)));
@@ -62,23 +67,33 @@ export function writeSnapshot(file:string,id:string,files:Files,vault:Vault,forc
  marker.copy(header);
  header.writeUInt32LE(index.length,8);
  const disk=fs.statfsSync(path.dirname(file));
- const needed=entries.reduce((sum,e)=>sum+e.length+Math.ceil(e.length/blockBytes)*overhead,index.length+12);
+ const needed=entries.reduce((sum,e)=>e.asset?sum:sum+e.length+Math.ceil(e.length/blockBytes)*overhead,index.length+12);
  if(disk.bavail*disk.bsize<needed+64*MiB)fail('副本磁盘空间不足，请调整保存位置或副本容量');
  const fd=fs.openSync(file,'wx',0o600);
  try{
   writeAll(fd,header);
   writeAll(fd,index);
+  let written=0,reused=0;
   for(const [i,entry] of entries.entries()){
+   const progress=(n:number)=>copyProgress('snapshot',i,written+n,files.size,bytes,reused);
+   if(entry.asset){
+    if(storeAsset(id,files.get(entry.name)!,vault,progress))reused+=entry.length;
+    written+=entry.length;
+    progress(0);
+    continue;
+   }
    const digest=createHash('sha256');
    let n=0;
    for(const chunk of blocks(files.get(entry.name)!)){
     if(chunk.length!==Math.min(blockBytes,entry.length-n))fail(invalid);
     digest.update(chunk);
     writeAll(fd,vault.sealBytes(prefix+':'+i+':'+n,chunk));
-    n+=chunk.length;
+    n+=chunk.length;progress(n);
    }
    if(n!==entry.length||digest.digest('hex')!==entry.sha256)fail('项目文件已变化，请重新导入');
+   written+=n;
   }
+  copyProgress('snapshot',files.size,written,files.size,bytes,reused);
   fs.fsyncSync(fd);
  }finally{fs.closeSync(fd)}
  return staged;
@@ -108,10 +123,15 @@ export function readSnapshot(file:string,id:string,staged:string,vault:Vault,opt
   if(!Array.isArray(entries)||entries.length>maxCapacity.files)fail(invalid);
   const files:Files=new Map();
   let pos=12+indexBytes,resident=0,total=0;
-  for(const [i,{name,length,sha256,text}] of entries.entries()){
+  for(const [i,{name,length,sha256,text,asset}] of entries.entries()){
    if(typeof name!=='string'||files.has(safeName(name))||!Number.isSafeInteger(length)||length<0||
       length>maxCapacity.file_mib*MiB||(total+=length)>maxCapacity.total_mib*MiB||
       typeof sha256!=='string'||!/^[a-f0-9]{64}$/.test(sha256)||typeof text!=='boolean')fail(invalid);
+   if(asset){
+    if(asset!==true||length<8*MiB)fail(invalid);
+    files.set(name,{length,sha256,text,chunks:assetData(vault,sha256,length)});
+    continue;
+   }
    const offset=pos;
    pos+=length+Math.ceil(length/blockBytes)*overhead;
    function* parts(input:number){

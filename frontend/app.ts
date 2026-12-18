@@ -1,3 +1,5 @@
+import {collectionFlow} from './components/collection.js'
+import {recoveryFlow} from './components/recovery-flow.js'
 import {mountScopeFiles,scopeFiles} from './components/scope-files.js'
 import {fileProgress} from './components/file-progress.js'
 import {instructionProfile} from './components/instruction-profile.js'
@@ -101,6 +103,9 @@ function warn(text:string) {
 const terminal=new ConsoleView($('xterm'),$('frames'),controls,warn)
 const findTerminal=terminalSearch(terminal)
 const surface=consoleLayout()
+const flowHost={dialog,current:()=>current,guard:assertCurrent,refresh,warn}
+const collection=collectionFlow(flowHost)
+const recovery=recoveryFlow(flowHost)
 const projectsFlow=workspaceFlow({form,dialog,working:()=>working,refresh,openJob,warn,current:()=>current,guard:assertCurrent,
   page:()=>metadata,assistant:()=>assigned||'default',provider:()=>preference('provider'),remember:value=>preference('provider',value)})
 function preference(key:string,write?:string) {
@@ -197,6 +202,7 @@ function controls() {
   if (!d) return
   const controlled=terminal.writable
   const native=d.native_terminal&&nativeConsole(d)
+  const canNativeAttach=!!native&&(d.live||d.can_native_attach===true)
   const external=native&&d.native_attached
   $('composer').classList.toggle('terminalOwned',!!(controlled||external))
   if(!external&&lastNotice==='已在系统终端接管，关闭窗口或按 Ctrl+] 归还。'){
@@ -206,18 +212,21 @@ function controls() {
   $('owner').textContent=t(controlled?'已接管 · 世代 '+terminal.control?.generation:external?'本地 CLI 已接管':'只读观察')
   for (const key of ['take','terminalTake']) {
     const el=button(key)
+    el.classList.toggle('primary',!!native&&!external&&!controlled)
     el.textContent=t(controlled?'归还':external?'本地 CLI 已接管':native?'接管到本地 CLI':'接管')
-    el.disabled=working || (!controlled && (!d.live || !!external || (!native&&!terminal.supported) || stale))
-    el.title=t(external?'关闭本地窗口或按 Ctrl+] 归还':native&&!controlled?'在系统终端打开当前 Codex CLI 会话':el.disabled?'需要在线终端与本地组件':'')
+    el.disabled=working || (!controlled && (!canNativeAttach&&(!d.live||!terminal.supported) || !!external || stale))
+    el.title=t(external?'关闭本地窗口或按 Ctrl+] 归还':native&&!controlled?(d.live?'在系统终端打开当前 Codex CLI 会话':'恢复原任务并在系统终端接管'):el.disabled?'需要在线终端与本地组件':'')
   }
-  button('takeInline').hidden=!native||controlled||!!external
+  button('takeInline').hidden=!native||!d.live||controlled||!!external
   button('takeInline').disabled=working||!terminal.supported||stale
   const blocked=working||stale||!!latestSubmission(d.job_id)?.busy
   receiptView(d)
   $('length').textContent=message.value.length+' / 8000'
   const schedule=afterReply(d,message.value,terminal.control)
   const steerLive=schedule&&d.can_steer_live===true
-  button('send').textContent=t(upgradeOnSend(d)?'切换到新版并发送':steerLive?'立即补充':schedule?'答复后发送':queue(d).length?'排队':restorable(d)||canContinue(d)?'唤醒并发送':direct(d)?'发送':'排队')
+  button('send').textContent=t(upgradeOnSend(d)?'切换到新版并发送':d.status==='interrupted'?'继续并发送':
+    steerLive?'立即补充':schedule?'答复后发送':queue(d).length?'排队':restorable(d)||canContinue(d)?'唤醒并发送':direct(d)?'发送':'排队')
+  button('send').classList.toggle('primary',!!message.value.trim()||!native||!!controlled)
   button('send').disabled=blocked || composing || !canSend(d) || !message.value.trim()
   button('queueOnly').hidden=!schedule
   button('queueOnly').disabled=button('send').disabled
@@ -827,7 +836,7 @@ async function newTask(chosen='default',sample=false,preset='',clone?:Detail) {
 function settings() {
   dialog('工作台设置',`<label>外观<select name="theme"><option value="system">跟随系统</option><option value="light">白色</option><option value="dark">黑色</option></select></label>
     <label>终端字号<input name="font" type="number" required min="10" max="26" value="${fontSize}"></label>
-    ${!metadata?.demo?'<div class="wrap">'+btn('storage','保存位置与 WSL')+btn('sandboxSettings','沙箱资源与测试')+btn('siteLimits','站点与限额')+btn('monitor','连接监测')+btn('environment','检查本机环境')+btn('shutdown','停止后台工作台','','danger')+'</div>':''}
+    ${!metadata?.demo?'<div class="wrap">'+btn('recoveryFlow','异常恢复策略','settings')+btn('storage','保存位置与 WSL')+btn('sandboxSettings','沙箱资源与测试')+btn('siteLimits','站点与限额')+btn('monitor','连接监测')+btn('environment','检查本机环境')+btn('shutdown','停止后台工作台','','danger')+'</div>':''}
     <p>Enter 发送或排队 · Shift + Enter 换行 · Ctrl K 搜索 · Esc 退出专注或全屏。会话草稿仅保存在此页面内存，刷新前请先排队。</p>`,'应用',v=>{
     theme(v.theme)
     setFont(Number(v.font))
@@ -923,6 +932,9 @@ async function copyText(text:string){
 async function handle(op:string,arg:string) {
   switch(op) {
     case 'workspace':return projectsFlow.handle(arg)
+    case 'collection':return collection(arg)
+    case 'recoveryFlow':return recovery(arg)
+    case 'addRequest':if(current){if(tab!=='chat')selectTab('chat');message.focus()}return
     case 'job':if(modal.open)dismiss();return openJob(arg)
     case 'theme':{
       const dark=document.documentElement.dataset.theme==='dark'||document.documentElement.dataset.theme==='system'&&matchMedia('(prefers-color-scheme: dark)').matches
@@ -1134,7 +1146,7 @@ async function handle(op:string,arg:string) {
       const m=queue(d)[0]
       if(m?.id!==arg||m.delivery_state!=='uncertain'||!m.delivery_id)throw Error('请先核对队首状态')
       return dialog('核对投递结果',pre(m.message)+`<p>请先核对终端和对话记录。无法确认时请返回，消息会留在队列中。</p>
-        <label>核对结论<select required name="outcome"><option value="">请选择</option><option value="accepted">已收到，移出队列</option><option value="rejected">确定未收到，保留并解除锁定</option></select></label>`,'记录核对结果',async v=>{
+        <label>核对结论<select required name="outcome"><option value="">请选择</option><option value="accepted">已收到，移出队列</option><option value="rejected">确定未收到，允许自动消息按策略重试</option></select></label>`,'记录核对结果',async v=>{
         assertCurrent(d)
         await action('local_delivery',{job_id,delivery_id:m.delivery_id,outcome:v.outcome})
         refresh()
@@ -1302,8 +1314,8 @@ async function handle(op:string,arg:string) {
         await acknowledge('attach',{id:d.job_id,revision:d.revision})
         if(current?.job_id===d.job_id){
           current.native_attached=true
-          warn('已在系统终端接管，关闭窗口或按 Ctrl+] 归还。')
           void refreshDetail()
+          warn('已在系统终端接管，关闭窗口或按 Ctrl+] 归还。')
         }
         return
       }

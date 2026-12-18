@@ -1,4 +1,7 @@
-import {sendWorkspaceLayer} from '../runtime/workspace-sync.js';
+import {prepareRun} from './run.js';
+import {collectResult} from './collection.js';
+import {trackCopy} from '../permissions/copy-progress.js';
+import {sendWorkspaceLayer,refreshForMessage} from '../runtime/workspace-sync.js';
 import {isMarkedAsUntransferable,parentPort,workerData} from 'node:worker_threads';
 import {dataRoot,refreshLocation,storageSettings} from '../config/paths.js';
 import {syncRegisteredSites} from '../config/registered.js';
@@ -19,6 +22,7 @@ import {exportedArtifact,exportedArchive,exportedPatch,followupCopy} from '../ar
 // Only disk-bound routes without in-memory lease or PTY ownership belong
 // here. The HTTP handler selects the operation, never the request body.
 export function diskAction(q:Record<string,any>){
+ if(q.action==='local_collection')return ['collect','inspect','resolve'].includes(q.op);
  if(q.action==='local_workspace')return ['preview','save','use'].includes(q.op);
  return ['local_workspace_sync','local_reopen','local_task_scope','local_recovery_files','local_rebuild_preview','local_acceptance',
   'local_compare','local_next_stage','local_peer_review','local_transfer','worker_review','worker_verify'].includes(q.action);
@@ -35,7 +39,10 @@ export function download(route:string,q:any){
 async function perform(work:DeskWork,pipe:Pipe){
  syncRegisteredSites();
  switch(work.op){
+  case 'run':return prepareRun(work.q);
+  case 'collect':return collectResult(work.q);
   case 'schedule':return dispatch();
+  case 'sync-authorized':return refreshForMessage(work.id,work.revision,work.mid);
   case 'sync':return sendWorkspaceLayer(work.id,work.layer,work.checkpoint,pipe);
   case 'action':
    if(!diskAction(work.q))fail('不支持的后台文件操作');
@@ -82,7 +89,7 @@ export function serveDeskIO(){
   try{
    refreshLocation();
    if(folder!==dataRoot||revision!==storageSettings().revision)fail('保存位置已变化，请刷新后重新核对');
-   const result=await perform(work,pipe);
+   const result=await trackCopy(progress=>port.postMessage({progress}),()=>perform(work,pipe));
    const data:Uint8Array[]=work.op==='download'?[result?.data]:work.op==='verify'?
     (result as VerifiedDelta).items.flatMap(([,b])=>b?[b]:[]):[];
    // A pool-backed Node Buffer may share unrelated bytes. Only transfer

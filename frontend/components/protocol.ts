@@ -32,8 +32,12 @@ export type RetryNotice={
   scope?:'request'|'site'|'model';retry_index?:number;retry_limit?:number
 }
 export type Detail = Omit<Job,'id'|'title'> & GatewayFlags & {
-  live_key?:string
-  native_terminal?:boolean;native_attached?:boolean
+  collection?:import('./collection.js').CollectionSummary
+  recovery?:{mode:'manual'|'safe'|'autonomous',saved:boolean,pending:number,uncertain:boolean,messages:number,can_recover:boolean,can_owner_resume?:boolean,blocked?:string,previous_error?:string,attempts:number,next_at?:number}
+  persistent?:{state:string,advances:number,stage:number,stages:number,limit:number,reason?:string,next_at?:number}
+  staging?:{files:number,bytes:number,total_bytes:number,reused_bytes:number,remaining_ms?:number}
+  created?:string;timing?:{prepare_ms?:number,total_ms?:number};live_key?:string
+  native_terminal?:boolean;can_native_attach?:boolean;native_attached?:boolean
   can_after_reply?:boolean;can_steer_live?:boolean;after_reply_id?:string
   can_reopen?:boolean;can_upgrade?:boolean
   reopen_blocked?:string
@@ -114,7 +118,7 @@ export function draft(d:Detail,text:string,lease?:Lease,messageId?:string) {
 }
 
 // Limit HTTP calls to the current panel instance. Never retry a write on transport failure.
-type Route='storage'|'shutdown'|'list'|'detail'|'confirm'|'new'|'bind'|'screen'|'keys'|'control'|'draft'|'close'|'cancel'|'action'|'effort'|'rebuild'|'attach'
+type Route='storage'|'shutdown'|'list'|'detail'|'confirm'|'new'|'bind'|'screen'|'keys'|'control'|'draft'|'close'|'cancel'|'action'|'effort'|'rebuild'|'recover'|'progress'|'attach'
 export async function post<T=Data>(route:Route, body:Data={}, upload?:Blob, cancel?:AbortSignal):Promise<T> {
   if(upload&&route!=='new'&&route!=='bind')throw Error('仅可提交任务副本')
   const raw=upload?'':JSON.stringify(body)
@@ -122,8 +126,9 @@ export async function post<T=Data>(route:Route, body:Data={}, upload?:Blob, canc
   const timeout=AbortSignal.timeout(
     upload?120000:route==='detail'?60000:
     route==='storage'?(body.op==='apply'?3600000:body.op==='pick'?190000:60000):
-    route==='action'&&(body.action==='local_workspace'||body.action==='local_workspace_sync')?(body.op==='pick'?190000:3600000):
-    route==='action'&&['local_rebuild_preview','local_reopen'].includes(String(body.action))||route==='rebuild'?3600000:
+    route==='action'&&(body.action==='local_workspace'||body.action==='local_workspace_sync'||body.action==='local_collection')?(body.op==='pick'?190000:3600000):
+    route==='action'&&['local_rebuild_preview','local_reopen'].includes(String(body.action))||route==='rebuild'||route==='recover'?3600000:
+    route==='attach'?180000:
     route==='action'&&['local_environment','local_site_catalog'].includes(String(body.action))?40000:15000)
   const response=await fetch('./'+route,{
     method:'POST', mode:'same-origin', credentials:'same-origin', redirect:'error',

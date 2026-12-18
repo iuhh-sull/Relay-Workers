@@ -172,7 +172,7 @@ export function workspaceIssue(w:Workspace,j:Job,provider?:Provider){
 }
 // New jobs and incremental syncs must use the same saved import policy.
 export function projectSourceOptions(w:Workspace){
- return {expectedIdentity:w.identity,notes:w.notes,ignore:w.ignore,capacity:w.capacity,
+ return {excludePrivate:true,expectedIdentity:w.identity,notes:w.notes,ignore:w.ignore,capacity:w.capacity,
   include_skills:w.include_skills??false,trust_instructions:w.trust_instructions};
 }
 export function projectFiles(w:Workspace,j:Job,provider?:Provider){

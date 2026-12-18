@@ -7,7 +7,9 @@ const key='relay.ui.locale'
 let current:Locale='zh'
 const originalText=new WeakMap<Text,string>()
 const originalAttr=new WeakMap<Element,Map<string,string>>()
-const words:Record<string,string>={...managementWords,...taskWords,...workspaceWords,...profileWords,...localSettingWords,'助手工作台':'Workbench',
+const words:Record<string,string>={...managementWords,...taskWords,...workspaceWords,...profileWords,...localSettingWords,
+'异常恢复策略':'Recovery policy','成果回收':'Collect changes','查看成果':'View results','核对回收':'Review changes','高级调试':'Advanced diagnostics','确定未收到，允许自动消息按策略重试':'Not received. Retry automatic messages according to policy','更多操作':'More actions','持久开发':'Persistent development','阶段与预算':'Stages and budget','阶段':'Stage','已用时':'Elapsed','追加要求':'Add instructions','进行中':'Working','已达成':'Complete','已达限额':'Limit reached','等待核对':'Review needed','已停止':'Stopped','个文件有变更':'files changed','请核对阶段和自动接续次数':'Check the stages and the automatic continuation limit','请核对 Token 预算':'Check the token budget','沿用项目设置':'Use project settings','最多自动接续次数':'Max automatic follow-ups','按工作区权限继续开发，遇到冲突、预算或权限限制时暂停。需要自动开始或逐条确认命令的工作区。':'Continues within workspace permissions. Pauses at conflicts and budget or permission limits. Requires automatic start or command review.','后续阶段':'Next stages','可选，每行一个阶段':'Optional, one stage per line','推理强度':'Reasoning effort',
+'助手工作台':'Workbench',
 '工作台':'Home',
 '任务看板':'Board',
 '调度队列':'Queue',
@@ -109,6 +111,7 @@ const words:Record<string,string>={...managementWords,...taskWords,...workspaceW
 '命令已结束，部分工具输出尚未由模型取回':'The command finished. The model has not read all the output.',
 '已收到补充要求，跳过尚未启动的工具':'New instruction received. Skipped unstarted tools',
 '唤醒并发送':'Wake and send',
+'继续并发送':'Continue and send',
 '切换到新版并发送':'Switch and send',
 '副本已保存，准备发送':'Copy saved. Preparing to send.',
 '自动切换已停止，消息保留在队列中':'Switch stopped. The message remains queued.',
@@ -154,6 +157,7 @@ const words:Record<string,string>={...managementWords,...taskWords,...workspaceW
 '本地 CLI 已接管':'Local CLI in control',
 '关闭本地窗口或按 Ctrl+] 归还':'Close the local window or press Ctrl+] to release control',
 '在系统终端打开当前 Codex CLI 会话':'Open this Codex CLI session in the system terminal',
+'恢复原任务并在系统终端接管':'Resume the saved task and open it in the system terminal',
 '已在系统终端接管，关闭窗口或按 Ctrl+] 归还。':'Connected in your system terminal. Close the window or press Ctrl+] to release control.',
 '本地终端未连接，请选择页内接管':'The local terminal did not connect. Choose Control here.',
 '终端尚未就绪，请稍后再试':'The terminal is starting. Try again shortly.',

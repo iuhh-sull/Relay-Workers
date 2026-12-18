@@ -11,17 +11,85 @@ type Route={target:string,schema:z.ZodType,unwrap?:(input:Input)=>Input};
 type Intent={description:string,key?:string,initial?:string,routes:Map<string,Route>};
 const asObject=(s:z.ZodType)=>s as z.ZodObject;
 const selector=(values:string[])=>z.enum(values as [string,...string[]]);
+const requireFields=(...required:string[])=>({required});
+const when=(key:string,value:string,...fields:string[])=>({
+ if:{required:[key],properties:{[key]:{const:value}}},then:requireFields(...fields)
+});
+const inspection=[when('op','record','operation_id','expected_version'),when('op','get','event')];
+const projectSources=[requireFields('bundle'),requireFields('folder','provider')];
+const enqueue=[
+ {required:['job'],properties:{expected_version:{const:0}},not:{anyOf:[requireFields('job_id'),requireFields('message')]}},
+ {required:['job_id','message'],propertyNames:{enum:['op','job_id','message','operation_id','expected_version']}}
+];
+const writePair={operation_id:['expected_version'],expected_version:['operation_id']};
+// A number of MCP clients use properties.*.type without traversing anyOf.
+// Publish a concrete type (or JSON Schema type list) as well as the exact
+// branch validators. Only truly polymorphic fields retain a type list.
+function typeHint(field:Input):string|string[]|undefined{
+ if(field.type)return field.type;
+ if(field.const!==undefined)return typeof field.const;
+ const types=[...new Set<string>((field.oneOf??field.anyOf??[]).flatMap((v:Input)=>typeHint(v)??[]))];
+ return types.length===1?types[0]:types.length?types:undefined;
+}
+function annotate(input:Input){
+ if(input.properties)for(const field of Object.values<Input>(input.properties))annotate(field);
+ if(input.items)annotate(input.items);
+ if(!input.type&&(input.anyOf||input.oneOf)){
+  const type=typeHint(input);
+  if(type)input.type=type;
+ }
+ if(input.type==='object'&&input.additionalProperties&&Object.keys(input.additionalProperties).length===0){
+  input.additionalProperties={type:['string','number','boolean','object','array','null']};
+  input.description='Codex 配置键值。用 capabilities 查询固定版字段、类型及允许值。';
+ }
+}
+
+function constrain(schema:Input,name:string){
+ switch(name){
+  case 'worker_project':schema.anyOf=projectSources;break;
+  case 'worker_run':
+   schema.anyOf=[requireFields('bundle'),requireFields('folder'),requireFields('inherit_from'),
+    {required:['provider','classification'],properties:{classification:{enum:['public','sanitized']}}}];
+   break;
+  case 'worker_enqueue':schema.oneOf=enqueue;break;
+  case 'worker_review':case 'worker_verify':schema.allOf=inspection;break;
+  case 'assistant_create':schema.properties.expected_version.const=0;break;
+  case 'worker_message':
+   schema.if={not:{required:['delivery'],properties:{delivery:{const:'auto'}}}};
+   schema.then={dependencies:writePair};
+   break;
+  case 'worker_components':
+   schema.allOf=[when('action','register','name','packages','commands'),when('action','install','name')];
+   break;
+  case 'worker_queue':
+   schema.allOf=[
+    {if:{not:{required:['op'],properties:{op:{const:'jobs'}}}},then:requireFields('job_id')},
+    when('op','receipt','operation_id'),
+    ...['edit','remove','clear','reorder'].map(op=>when('op',op,'operation_id','expected_version',
+     ...op==='edit'?['message','message_id']:op==='remove'?['message_id']:op==='reorder'?['ids']:[]))
+   ];
+   break;
+ }
+}
 
 // MCP requires an object at the root. Hoist repeated properties once and keep
 // each branch's required fields and exact field set in the schema.
-function describe(schema:z.ZodType,defaultOp?:string):Tool['inputSchema']{
+function describe(schema:z.ZodType,name:string):Tool['inputSchema']{
  const input=z.toJSONSchema(schema,{target:'draft-7',io:'input'}) as Input;
  delete input.$schema;
- if(input.properties?.params)input.properties.params=combine(input.properties.params);
+ const defaultOp=serviceDefaults.get(name);
+ const inner=input.properties?.params??input;
+ if(name==='assistant_config'){
+  for(const row of inner.oneOf??inner.anyOf??[])if(row.properties.values)
+   row.anyOf=[requireFields('values'),{required:['unset'],properties:{unset:{minItems:1}}}];
+ }
+ if(input.properties?.params)input.properties.params=combine(inner,defaultOp);
  const result=combine(input,defaultOp);
+ constrain(result.properties?.params??result,name);
  if(schema===memory){
   result.anyOf=['assistant_id','project_id','job_id'].map(key=>({required:[key]}));
  }
+ annotate(result);
  return result;
 }
 function combine(input:Input,defaultOp?:string):Tool['inputSchema']{
@@ -34,19 +102,39 @@ function combine(input:Input,defaultOp?:string):Tool['inputSchema']{
  }
  for(const key of different){
   const variants=options.map(s=>s.properties[key]).filter(Boolean);
+  const type=typeHint({anyOf:variants});
+  const common=Object.fromEntries(Object.entries(variants[0]).filter(([key,value])=>
+   variants.every(v=>JSON.stringify(v[key])===JSON.stringify(value))));
   properties[key]=variants.every(s=>s.const!==undefined)
-   ?{type:variants[0].type,enum:[...new Set(variants.map(s=>s.const))]}:{};
+   ?{type,enum:[...new Set(variants.map(s=>s.const))]}:{type,...common};
  }
  if(defaultOp&&properties.op)properties.op.default=defaultOp;
- const oneOf=options.map(s=>{
+ const required:string[]=(options[0].required??[]).filter((k:string)=>options.every(s=>s.required?.includes(k))&&!(k==='op'&&defaultOp));
+ const oneOf:Input[]=[],mergeable=new Map<string,Input>();
+ for(const s of options){
   const branch:Input={propertyNames:{enum:Object.keys(s.properties)}};
-  const props=Object.fromEntries(Object.entries(s.properties).filter(([name])=>different.has(name)));
+  for(const key of ['oneOf','anyOf','allOf','not','if','then','dependencies'])if(s[key])branch[key]=s[key];
+  const props:Input=Object.fromEntries(Object.entries(s.properties).filter(([name])=>different.has(name)));
   if(Object.keys(props).length)branch.properties=props;
-  const required=(s.required??[]).filter((k:string)=>!(k==='op'&&s.properties.op?.const===defaultOp&&defaultOp));
-  if(required.length)branch.required=required;
-  return branch;
- });
- return {type:'object',properties,additionalProperties:false,oneOf};
+  const own=(s.required??[]).filter((k:string)=>!required.includes(k)&&!(k==='op'&&s.properties.op?.const===defaultOp&&defaultOp));
+  if(own.length)branch.required=own;
+  // Empty selectors and default operations are distinct. Merge only
+  // mandatory selector branches with the same fields and validation.
+  const key=['op','view','action'].find(k=>props[k]?.const!==undefined&&
+   (required.includes(k)||own.includes(k)));
+  if(key){
+   const signature=JSON.stringify({...branch,properties:{...props,[key]:true}});
+   const existing=mergeable.get(signature);
+   if(existing){
+    const field=existing.properties[key];
+    existing.properties[key]={enum:[...(field.enum??[field.const]),props[key].const]};
+    continue;
+   }
+   mergeable.set(signature,branch);
+  }
+  oneOf.push(branch);
+ }
+ return {type:'object',properties,additionalProperties:false,oneOf,...(required.length?{required}:{})};
 }
 
 function intents(defs:Map<string,Definition>){
@@ -83,8 +171,8 @@ function intents(defs:Map<string,Definition>){
  const inspect=group('worker_inspect','按 view 查 status 状态、events 增量事件、result 成果、usage 用量、diagnostics 诊断、review 或 verify 核验。op=record 保存报告需版本和操作编号。','view','status');
  for(const view of ['status','events','result','usage','diagnostics','review','verify'])inspect(view,'worker_'+view);
 
- const msg=group('worker_message','op=send 追问。auto 或 commands 工作区优先传 delivery=auto，运行中直接补充，休眠或保存结束后在原任务继续。upgrade_pending=true 表示本轮答复后自动切换新版，请等回执。delivery=draft 只排队。op=receipt 用 job_id 和原 operation_id 查送达状态，accepted 才是已送达。list 查看队列，jobs 查调度队列，edit、remove、clear 或 reorder 调整队列。','op','send');
- msg('send','worker_message',{...shape('worker_message'),...write});
+ const msg=group('worker_message','自动追问传 job_id、message 和 delivery=auto 即可。自动排队、唤醒、核对回执。accepted 表示送达，queued 表示后台继续。delivery=draft 只排草稿。op=receipt 用返回的 operation_id 查投递，list 查看消息，jobs 查调度，edit、remove、clear 或 reorder 调整队列。','op','send');
+ msg('send','worker_message',shape('worker_message'));
  const q=shape('worker_queue'),job={job_id:shape('worker_status').job_id};
  for(const [op,fields] of Object.entries({list:job,receipt:{...job,operation_id:write.operation_id},jobs:{},edit:{...job,...write,message_id:q.message_id.unwrap(),message:q.message.unwrap()},
   remove:{...job,...write,message_id:q.message_id.unwrap()},clear:{...job,...write},reorder:{...job,...write,ids:q.ids.unwrap()}}))
@@ -111,27 +199,58 @@ function intents(defs:Map<string,Definition>){
   admin(area,target,{params},v=>v.params);
  }
  group('worker_memory','按 op 查询或维护私有记忆，指定 assistant_id、project_id 或 job_id。新增版本为 0，批量清理仅限本人工作台。')('memory','worker_memory');
+ for(const name of ['worker_run','worker_continue','worker_collect'])
+  group(name,defs.get(name)!.description)(name,name);
  return result;
 }
 
+// Keep only definitions, never request data. Resolve both public aliases
+// and internal handler names back to an advertised invocation for errors.
+type RepairShape={name:string,schema:z.ZodType,input:Input};
+const repairSchemas=new Map<boolean,(stage:string,raw:Input)=>RepairShape|undefined>();
+export function repairShape(stage:string,raw:Input,full:boolean){
+ return repairSchemas.get(full)?.(stage,raw);
+}
 export function registry(definitions:Map<string,Definition>,full:boolean){
  const groups=full?undefined:intents(definitions);
+ repairSchemas.set(full,(stage,raw)=>{
+  if(!groups){
+   const project=stage==='worker_project'||stage==='worker_spawn'&&raw.op==='project';
+   const schema=definitions.get(project?'worker_project':stage)?.schema;
+   if(!schema)return;
+   return {name:project?'worker_spawn':stage,schema:project?asObject(schema).extend({op:z.literal('project')}):schema,input:raw};
+  }
+  for(const [name,group] of groups){
+   const key=group.key,publicName=name===stage;
+   const routes=[...group.routes].filter(([,r])=>publicName||r.target===stage);
+   if(!routes.length)continue;
+   const selected=key?raw[key]:(raw.job_ids===undefined?'one':'any');
+   const [choice,route]=routes.find(([op])=>op===selected)??routes.find(([op])=>op===group.initial)??routes[0];
+   const input=!publicName&&name==='worker_admin'?{params:raw}:raw;
+   return {name,schema:route.schema,input:key?{...input,[key]:choice}:input};
+  }
+ });
  let tools:Tool[]|undefined;
  const build=():Tool[]=>{
   if(!groups)return [...definitions].filter(([name])=>name!=='worker_project').map(([name,d])=>{
-   const tool={name,description:d.description,inputSchema:describe(d.schema,serviceDefaults.get(name))};
-   // Keep the original 35 full-profile names. The workspace shortcut is a
+   const tool={name,description:d.description,inputSchema:describe(d.schema,name)};
+   // Keep the original full-profile names. The workspace shortcut is a
    // branch of worker_spawn in both profiles, with the same strict validator.
    if(name==='worker_spawn'){
     const project=definitions.get('worker_project')!;
     const branch=asObject(project.schema).extend({op:z.literal('project')});
-    tool.inputSchema=combine({oneOf:[tool.inputSchema,describe(branch)]});
+    tool.inputSchema=combine({oneOf:[tool.inputSchema,describe(branch,'worker_project')]});
     tool.description+=' op=project '+project.description;
    }
    return tool;
   });
   return [...groups].map(([name,d])=>{
-   const rows=[...d.routes.values()].map(r=>describe(r.schema,serviceDefaults.get(r.target)));
+   const rows=[...d.routes.values()].map(r=>{
+    // The public selector below already specifies the exact queue fields.
+    // Full-profile worker_queue instead publishes its own nested constraints.
+    const target=r.target==='worker_queue'||r.target==='worker_verify'||r.target==='worker_review'?'':r.target;
+    return describe(r.schema,target);
+   });
    const inputSchema=rows.length===1?rows[0]:combine({oneOf:rows});
    const props=inputSchema.properties as Input;
    if(name==='worker_spawn'){
@@ -142,19 +261,16 @@ export function registry(definitions:Map<string,Definition>,full:boolean){
      if(JSON.stringify(field)===JSON.stringify(props[key])&&JSON.stringify(field).length>70)
       props.job.properties[key]={$ref:'#/properties/'+key};
     }
-    const enqueue=(inputSchema.oneOf as Input[]).find(branch=>branch.properties.op.const==='enqueue')!;
-    enqueue.oneOf=[
-     {required:['job'],properties:{expected_version:{const:0}},not:{anyOf:[{required:['job_id']},{required:['message']}]}},
-     {required:['job_id','message'],not:{required:['job']}}
-    ];
    }
-   if(name==='worker_admin')props.params={type:'object'};
-   if(name==='worker_inspect'){
-    inputSchema.allOf=[
-     {if:{required:['op'],properties:{op:{const:'record'}}},then:{required:['operation_id','expected_version']}},
-     {if:{required:['op'],properties:{op:{const:'get'}}},then:{required:['event']}}
-    ];
+   if(name==='worker_admin'){
+    const fields:Input={};
+    for(const row of rows)for(const [key,field] of Object.entries<Input>((row.properties as Input).params.properties)){
+     const summary=fields[key]??={type:typeHint(field)};
+     if(field.enum)summary.enum=[...new Set([...(summary.enum??[]),...field.enum])];
+    }
+    props.params={type:'object',properties:fields,additionalProperties:false};
    }
+   if(name==='worker_inspect')inputSchema.allOf=inspection;
    if(d.key&&d.initial)(inputSchema.properties as Input)[d.key].default=d.initial;
    return {name,description:d.description,inputSchema};
   });
@@ -173,7 +289,9 @@ export function registry(definitions:Map<string,Definition>,full:boolean){
   const choice=key?z.object({[key]:selector([...group.routes.keys()])}).parse({[key]:raw[key]===undefined?group.initial:raw[key]})[key]:
     name==='worker_wait'?(raw.job_ids===undefined?'one':'any'):[...group.routes.keys()][0];
   const route=group.routes.get(choice)!;
-  const input=name==='worker_memory'&&raw.op===undefined?{...raw,op:'list'}:raw;
+  const defaultOp=serviceDefaults.get(route.target);
+  const input=defaultOp&&name==='worker_admin'&&raw.params&&typeof raw.params==='object'&&!Array.isArray(raw.params)&&raw.params.op===undefined?
+   {...raw,params:{...raw.params,op:defaultOp}}:name==='worker_memory'&&raw.op===undefined?{...raw,op:'list'}:raw;
   checkDiscriminator(route.target,input,name==='worker_admin');
   const parsed=route.schema.parse(input) as Input;
   return {target:route.target,args:route.unwrap?.(parsed)??parsed};

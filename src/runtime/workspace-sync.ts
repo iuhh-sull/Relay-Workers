@@ -23,7 +23,7 @@ import {canReopen} from '../application/reopen.js';
 import type {Box} from '../box.js';
 
 const request=z.strictObject({job_id:z.uuid(),revision:z.int().positive(),operation_id:z.uuid()});
-type Sync={operation:string,state:'queued'|'applying'|'done'|'failed',added:number,skipped:number,conflicts:string[],
+type Sync={mid?:string,operation:string,state:'queued'|'applying'|'done'|'failed',added:number,skipped:number,conflicts:string[],
  message?:string,layer?:WorkspaceLayer,revision:number,owner?:number,version:number,warnings?:number};
 const key=(id:string)=>'workspace:sync:'+id;
 const saved=(id:string,s=store())=>getLocal<Sync>(s,key(id));
@@ -100,7 +100,7 @@ export function syncAuthorizedProject(r:RecordJob,operation:string,expected:numb
 
 // The job selects the saved folder, never a submitted path. Seal just the
 // additions in a separate immutable file.
-export function syncWorkspace(input:unknown,agent?:{operation:string,expected:number}){
+export function syncWorkspace(input:unknown,agent?:{operation:string,expected:number,automatic?:boolean,mid?:string}){
  const q=request.parse(input),id=q.job_id,operation=q.operation_id;
  const payload=agent?['project.sync',agent.expected]:['workspace_sync',q.revision];
  const onceId=agent?.operation??operation;
@@ -111,8 +111,10 @@ export function syncWorkspace(input:unknown,agent?:{operation:string,expected:nu
  const before=saved(id);
  if(before&&active(before)&&sameOwner(r,before))fail('本任务已有同步请求');
  const base=snapshot(r,{lazy:true});
- const {files,skipped,warning_count}=readProjectSource(w.folder,{...projectSourceOptions(w),additionalTo:base});
- const occupied=reservedNames(r,base),conflicts:string[]=[];
+ const {files,skipped,warning_count}=readProjectSource(w.folder,{...projectSourceOptions(w),additionalTo:base,...(agent?.automatic?{excludePrivate:true}:{})});
+ // A turn with no new files must not mutate the task or read saved outputs.
+ if(agent?.automatic&&!files.size&&!skipped.limit&&!skipped.oversize&&!skipped.unsafe)return;
+ const occupied=files.size?reservedNames(r,base):new Set<string>(),conflicts:string[]=[];
  for(const name of files.keys())if(occupied.has(alias(name))){conflicts.push(name);files.delete(name)}
  const temp=path.join(dir(id),'.sync-'+randomUUID());
  try{
@@ -129,7 +131,7 @@ export function syncWorkspace(input:unknown,agent?:{operation:string,expected:nu
     else workspaceLayer(id,layer!,{lazy:true});
    }
    const queued=!!job.pid&&!!layer;
-   const item:Sync={operation,revision:job.revision,owner:job.pid,version:grant.version,state:queued?'queued':'done',
+   const item:Sync={mid:agent?.mid,operation,revision:job.revision,owner:job.pid,version:grant.version,state:queued?'queued':'done',
     added:queued?0:files.size,conflicts,skipped:skipped.limit+skipped.oversize+skipped.unsafe,warnings:warning_count};
    if(queued){
     setLocal(s,key(id),{...item,layer});
@@ -202,4 +204,68 @@ export async function applyWorkspaceSync(r:RecordJob,base:Files,box:Box){
    append(s,id,'workspace.sync_failed',{});
   });
  }
+}
+
+// Automatic refreshes run in the file worker. Re-read the grant and cursor
+// there so unrelated streaming events do not invalidate the queued message.
+export function refreshForMessage(id:string,revision:number,mid?:string){
+ const r=read(id);
+ if(r.revision!==revision||!workspaceSyncSummary(r)?.available)return;
+ const operation=randomUUID();
+ syncWorkspace({job_id:id,revision,operation_id:operation},{operation,expected:r.event!,automatic:true,mid});
+}
+
+export function messageSyncResult(id:string,mid?:string){
+ const item=saved(id);
+ if(!item||item.mid!==mid)return;
+ const {state,added,skipped,warnings}=item;
+ return {state,added,skipped,warnings,conflicts:item.conflicts.length,
+  ...(state==='failed'?{message:'新增文件同步失败，继续使用原副本'}:{})};
+}
+
+export async function refreshBeforeTurn(r:RecordJob,mid?:string){
+ if(!workspaceSyncSummary(r)?.available)return;
+ try{
+  if(hasDeskIO())await deskIO({op:'sync-authorized',id:r.id,revision:r.revision,mid});
+  else refreshForMessage(r.id,r.revision,mid);
+  return messageSyncResult(r.id,mid);
+ }catch{
+  // Leave the sealed copy usable if the local drive is unavailable. Never
+  // include a host path or a file name in the remote MCP receipt.
+  const message='新增文件同步失败，继续使用原副本';
+  mutate(r.id,s=>{
+   const item=saved(r.id,s);
+   if(active(item)&&sameOwner(current(s,r.id),item!))return;
+   setLocal(s,key(r.id),{mid,operation:randomUUID(),revision:r.revision,version:r.context!.workspaceVersion!,
+    owner:r.pid,state:'failed',added:0,skipped:0,conflicts:[],message} satisfies Sync);
+   append(s,r.id,'workspace.sync_failed',{});
+  });
+  return {state:'failed',message};
+ }
+}
+
+// Gate the existing FIFO consumer, not the MCP request. A message remains
+// durable and editable while directories are scanned and the PTY installs
+// new files. Retrying delivery must not scan the same project on every tick.
+export function messageSyncGate(){
+ type Pending={mid:string,revision:number,busy:boolean,expires:number};
+ const requests=new Map<string,Pending>();
+ return (r:RecordJob,mid:string)=>{
+  const now=Date.now();
+  for(const [id,v] of requests)if(!v.busy&&v.expires<now)requests.delete(id);
+  const prior=requests.get(r.id);
+  if(prior?.busy)return false;
+  const item=saved(r.id);
+  if(item&&active(item)&&sameOwner(r,item))return false;
+  if(!workspaceSyncSummary(r)?.available)return true;
+  if(item?.mid===mid&&item.revision===r.revision&&!active(item))return true;
+  if(prior?.mid===mid&&prior.revision===r.revision&&!(item?.mid===mid&&active(item)))return true;
+  const ticket:Pending={mid,revision:r.revision,busy:true,expires:0};
+  requests.set(r.id,ticket);
+  void refreshBeforeTurn(r,mid).catch(()=>process.emitWarning('工作区同步回执未保存')).finally(()=>{
+   ticket.busy=false;
+   ticket.expires=Date.now()+300000;
+  });
+  return false;
+ };
 }

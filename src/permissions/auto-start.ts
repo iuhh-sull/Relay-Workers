@@ -74,6 +74,15 @@ export function requestAutoStart(r:RecordJob,files:Map<string,Content>){
 export function pendingAutoStart(id:string){
  return !!getLocal<Ticket>(store(),queueKey(id));
 }
+// The approved task and its file grant are unchanged by a queued follow-up.
+// Move only this exact auto-start cursor, inside the message transaction.
+export function advanceAutoStart(s:Store,r:RecordJob,event:number){
+ if(r.status!=='awaiting_confirmation'||event!==Number(r.event)+1)return;
+ const key=queueKey(r.id),ticket=getLocal<Ticket>(s,key);
+ if(!ticket||ticket.permit.event!==r.event||ticket.permit.revision!==r.revision)return;
+ ticket.permit.event=event;
+ setLocal(s,key,ticket);
+}
 // No scan of historical job directories. Taking a ticket is an atomic,
 // single-use step across desks. On an interrupted launch keep the draft.
 export function takeAutoStarts(now=Date.now()){

@@ -1,3 +1,9 @@
+import {persistentInfo} from './persistent.js';
+import {recoveryInfo} from './recovery-auto.js';
+import {requestRecovery} from './recovery-auto.js';
+import {requestAgentMessage} from './agent-message.js';
+import {localRecoveryPolicy} from './recovery-policy.js';
+import {localCollection,collectionSummary} from './collection.js';
 import {workspaceSyncInfo,syncWorkspace} from '../runtime/workspace-sync.js';
 import {outcome} from '../sessions/tool-outcomes.js';
 import type {Interaction} from '../context/index.js';
@@ -42,11 +48,11 @@ import {localRetentionAction} from '../memory/retention.js';
 import {localMemoryAction} from '../memory/index.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {clean,config,fail,profileIssue,localExtensionAction,localPermissionAction,localConfigAction} from '../policy.js';
 import {action} from '../interfaces/actions.js';
 import {notifications} from '../interfaces/wait.js';
-import {messages,settleMessage,read,status,dir,readTerminalSnapshot,access,snapshot,instructions,factsSince,cancelled,type RecordJob} from '../state.js';
+import {messages,settleMessage,read,status,dir,readTerminalSnapshot,access,snapshot,instructions,factsSince,cancelled,UUID,type RecordJob} from '../state.js';
 import {deskRecords} from '../sessions/tasks.js';
 import {recordState} from '../storage/history.js';
 import {historyDelta,localHistory,pendingCleanup} from './history.js';
@@ -58,6 +64,7 @@ import {interruptJob,runtimeCapabilities,steerJob} from '../runtime/connections.
 import {store} from '../storage/database.js';
 import {acceptSteer} from '../sessions/steer.js';
 import {messageReceipt} from '../sessions/queue.js';
+import {setTimeout as delay} from 'node:timers/promises';
 import {reviewCommand} from './command-review.js';
 import {commandReview,liveKey} from './live-detail.js';
 import {effectiveContinuity} from '../config/runtime.js';
@@ -93,18 +100,18 @@ function verifiedPatch(r:RecordJob){
  }catch{return}
 }
 
-export function describe(id:string,live:boolean,r=read(id)){
+export function describe(id:string,live:boolean,r=read(id),includeInputs=false){
  const runtime=runtimeCapabilities(id);
  const recovery=!live&&recoverySource(r);
  const effective=!rehearsal&&r.backend==='codex'?scopedJob(r.job,allowedTools(r)):r.job;
- const staged=['awaiting_confirmation','queued'].includes(r.status)?snapshot(r,{lazy:true}):undefined;
+ const staged=includeInputs||['awaiting_confirmation','queued'].includes(r.status)?snapshot(r,{lazy:true}):undefined;
  const notesIssue=instructionIssue(r);
  let files=r.result?.artifacts,export_error=r.result?.export_error;
  if(r.result?.count>50){
   try{files=sealedArtifacts(r)}
   catch{files=undefined;export_error='无法核对完整成果清单，请检查本地存储'}
  }
- return {...status(r),...recordState(store(),id),live_key:liveKey(r,live),demo:rehearsal,command:undefined,assistant_id:r.assistant_id,task:r.job.task,role:r.job.role,tools:effective.tools,network:effective.network,
+ return {...status(r),recovery:r.status==='interrupted'?recoveryInfo(r):undefined,collection:collectionSummary(r),persistent:persistentInfo(r),...recordState(store(),id),live_key:liveKey(r,live),demo:rehearsal,command:undefined,assistant_id:r.assistant_id,task:r.job.task,role:r.job.role,tools:effective.tools,network:effective.network,
   ...(live?{can_reopen:false}:reopenInfo(r)),workspace_sync:workspaceSyncInfo(r),process_settings:processSummary(r),copy_report:r.context?.copyReport,
   project:projectOf(r),bundle:r.job.bundle,project_proposal:pendingProposal(r),can_bind:!rehearsal&&!live&&canBindDraft(r)&&staged?.size===0,dependencies:dependencySummary(r),instruction_files:r.context?.extensions?.resources,instruction_issue:notesIssue,
   scope_conflict:staged||r.pid||r.context?.restorable||recovery?siteIssue(r)??projectAccess(r).issue??scopeConflict(r.job,r.provider)??notesIssue:undefined,
@@ -127,11 +134,30 @@ export function describe(id:string,live:boolean,r=read(id)){
 
 export async function deskAction(q:any){
  const {action:name,...args}=q;
+ if(name==='local_continue'){
+  const input=validator.strictObject({job_id:validator.string().regex(UUID),
+   message:validator.string().trim().min(1).max(8000),operation_id:validator.string().regex(UUID).optional(),
+   expected_version:validator.number().int().nonnegative().optional(),wait_ms:validator.number().int().min(0).max(30000).default(30000)}).parse(args);
+  const prior=read(input.job_id);
+  if(input.expected_version!==undefined&&input.expected_version!==prior.event)fail('任务版本冲突，请刷新');
+  const queued=requestAgentMessage(prior,input.message,input.operation_id,input.expected_version,randomUUID());
+  const recovery=prior.status==='interrupted'?requestRecovery(prior.id,true):undefined;
+  let result=messageReceipt(prior.id,queued.operation_id);
+  const until=Date.now()+input.wait_ms;
+  while(recovery?.state!=='review'&&Date.now()<until&&(result.state==='queued'||result.state==='claimed')){
+   await delay(Math.min(200,until-Date.now()));
+   result=messageReceipt(prior.id,queued.operation_id);
+  }
+  return {...result,status:read(prior.id).status,workspace_notice:queued.workspace_notice,archived_messages:recovery?.archived_messages,
+   ...(recovery?.state==='review'?{action:'review',reason:recovery.reason}:{})};
+ }
  if(name==='local_site_catalog'){
   const q=validator.strictObject({provider:validator.string(),confirmed:validator.literal(true),expected_hash:validator.string()}).parse(args);
   if(q.expected_hash!==registryHash()||!Object.hasOwn(config.providers,q.provider))fail('站点已变化，请重新核对');
   return health(q.provider,AbortSignal.timeout(15000));
  }
+ if(name==='local_recovery_policy')return localRecoveryPolicy(args);
+ if(name==='local_collection')return localCollection(args);
  if(name==='local_reopen')return localReopen(args);
  if(name==='local_workspace_sync')return syncWorkspace(args);
  if(name==='local_workspace')return localWorkspace(args);

@@ -38,7 +38,7 @@ try{
  banner:{js:"import {createRequire} from 'node:module';import {fileURLToPath as toPath} from 'node:url';import {dirname as dirOf} from 'node:path';const require=createRequire(import.meta.url),__filename=toPath(import.meta.url),__dirname=dirOf(__filename);"}});
  await build({entryPoints:['frontend/app.ts'],outfile:folder+'/panel/app.js',platform:'browser',target:'es2022',bundle:true,format:'iife',minify:true});
  out('panel/index.html',read('frontend/index.html'));
- out('panel/style.css',read('node_modules/diff2html/bundles/css/diff2html.min.css')+'\n'+read('frontend/style.css'));
+ out('panel/style.css',read('node_modules/diff2html/bundles/css/diff2html.min.css')+'\n'+['frontend/style.css','frontend/components/collection.css','frontend/components/recovery-flow.css'].map(read).join('\n'));
  for(const [src,dest] of [['xterm/lib/xterm.js','terminal.js'],['addon-fit/lib/addon-fit.js','fit.js'],['xterm/css/xterm.css','terminal.css']])out('panel/'+dest,read('node_modules/@xterm/'+src));
  const panelProtocol=Number(/const protocol=(\d+);/.exec(read('src/panel.ts'))?.[1]);
  if(!Number.isSafeInteger(panelProtocol))throw Error('无法确认工作台协议');

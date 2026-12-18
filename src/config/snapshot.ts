@@ -70,7 +70,7 @@ export function resolveJobConfig(job:Job,provider:string){
  const ceiling=enforceCeiling(resolved,provider);
  const options=cliSettings(values);
  const cli:typeof options=cfg.backend==='codex'?options:{};
- const task={...job.continuity};
+ const task={...(job.persistent?{enabled:true,periodic:true}:{}),...job.continuity};
  if(!task.native&&overrides.model_auto_compact_token_limit){
   task.native='custom';task.native_tokens=overrides.model_auto_compact_token_limit;
  }

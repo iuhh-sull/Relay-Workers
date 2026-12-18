@@ -24,8 +24,17 @@ const digest=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest(
 
 // Project only the state of a *new* session. Nothing here mutates a live
 // guard, acknowledges an old tool, or makes an ordinary retry eligible.
+// Automatic rollover guards apply within a run. A deliberate offline
+// restart gets a fresh attempt while retaining the history and usage ledger.
+function restartContext(r:RecordJob){
+ const c:NonNullable<RecordJob['context']>={...r.context!,stalls:0};
+ delete c.lastHandoff;
+ delete c.recoveryId;
+ delete c.awaitingInput;
+ return c;
+}
 function freshContext(r:RecordJob){
- const c=r.context!;
+ const c=restartContext(r);
  return {...c,terminal:{...c.terminal,pending:[],uncertain:false,retryable:false,halted:false,dirty:false}};
 }
 export function rebuildBlock(r:RecordJob){
@@ -36,13 +45,13 @@ export function rebuildBlock(r:RecordJob){
  if(r.job.token_budget&&r.meter.used>=r.job.token_budget)return '原任务 Token 预算已用完';
  if(c.deadline&&Date.now()>=c.deadline)return '原任务已超过时限';
  if(r.retry&&r.retry.nextAt>Date.now())return '请先等待原站冷却结束';
- if(c.awaitingInput)return '原终端仍在等待输入，请先核对本轮状态';
+
  if(messages(r.id).some(m=>m.delivery_id))return '请先核对队首投递结果';
- if(!canRollover(info.review?{...r,context:freshContext(r)}:r))return '仍有未核对的操作或已达到连续恢复上限';
+ if(!canRollover({...r,context:info.review?freshContext(r):restartContext(r)}))return '仍有未核对的操作或已达到连续恢复上限';
 }
 
-// Only explicit local confirmation can re-create a lost PTY. Do not replay
-// an old HTTP body, terminal input, tool call or message from the FIFO.
+// Both the reviewed and automatic flows validate the exact local checkpoint.
+// Never replay an old HTTP body, terminal input, tool call or FIFO message.
 function check(r:RecordJob,q:z.infer<typeof preview>){
  const c=r.context;
  const info=recoverySource(r);
@@ -111,7 +120,10 @@ export function checkRebuildFiles(input:unknown):Checked|undefined{
  if(proof!==q.proof)fail('检查点或恢复内容已变化，请重新预览');
  return {proof,copy_report};
 }
-export function approveRebuild(input:unknown,checked?:Checked){
+// This control is never parsed from an HTTP body. The automatic caller must
+// still prove the same site, copy, queue and consent under the writer lock.
+type RecoveryControl={mode:'manual'|'safe'|'autonomous',check:(r:RecordJob)=>void};
+export function approveRebuild(input:unknown,checked?:Checked,recovery?:RecoveryControl){
  const q=confirm.parse(input);
  const payload=fingerprint(q);
  const prior=()=>operationResult<Receipt>(store(),q.id,q.operation_id,payload);
@@ -120,31 +132,43 @@ export function approveRebuild(input:unknown,checked?:Checked){
  if(checked&&checked.proof!==q.proof)fail('检查点或恢复内容已变化，请重新预览');
  const {r,detail,files,prompt,evidence}=plan(q,checked);
  if(q.proof!==detail.proof)fail('检查点或恢复内容已变化，请重新预览');
- if(detail.review&&!q.reviewed)fail('请先核对工具执行与副本，确认不重放旧命令');
+ if(detail.review&&!q.reviewed&&(!recovery||detail.uncertain||!['partial','checkpoint'].includes(detail.source)))
+  fail('请先核对工具执行与副本，确认不重放旧命令');
  const release=lease(q.id);
  try{
   const receipt=mutate(q.id,s=>once<Receipt>(s,q.id,q.operation_id,payload,()=>{
    head(s,q.id,q.expected_version);
    check(r,q);
+   recovery?.check(r);
    const now=Date.now();
+   r.context=restartContext(r);
    if(detail.review){
     const c=r.context!;
     const review={at:now,checkpoint:detail.checkpoint,source:detail.source,pending:c.terminal?.pending??[],
      uncertain:detail.uncertain,operation:q.operation_id,replayed:false};
-    r.context={...freshContext(r),recoveryReview:review};
+    r.context={...freshContext(r),...(!recovery?{recoveryReview:review}:{})};
     if(r.result?.partial&&r.result?.manifest_sha256)
      r.context.exportOffset=(r.result.storageTurn??((r.reply??0)+1))-(r.reply??0);
    }
+   if(recovery){
+    const c=r.context!;
+    c.recoveryAttempts=recovery.mode==='manual'?0:(c.recoveryAttempts??0)+1;
+    c.lastRecovery={mode:recovery.mode,attempt:c.recoveryAttempts,at:now,operation:q.operation_id,
+     checkpoint:detail.checkpoint,source:detail.source,provider:r.provider,replayed:false};
+   }
+   s.db.prepare("DELETE FROM meta WHERE key IN (?,?)").run('auto:recover:'+r.id,'recovery:review:'+r.id);
    r.status='running';r.pid=process.pid;r.retry=undefined;r.error=undefined;r.preview_text=undefined;
    const next=put(s,r,q.expected_version,now);
-   const version=append(s,q.id,'task.rebuilding',{checkpoint:detail.checkpoint,reviewed:detail.review,source:detail.source},now);
-   if(detail.review)writeFact(s,q.id,version,r.generation??0,{kind:'recovery',data:r.context!.recoveryReview});
-   writeFact(s,q.id,version,r.generation??0,{kind:'approval',data:{
-    action:'rebuild',operation:q.operation_id,checkpoint:detail.checkpoint,provider:r.provider,proof:q.proof}});
+   const version=append(s,q.id,'task.rebuilding',{checkpoint:detail.checkpoint,reviewed:!!q.reviewed,
+    source:detail.source,mode:recovery?.mode},now);
+   if(recovery||detail.review)writeFact(s,q.id,version,r.generation??0,
+    {kind:'recovery',data:recovery?r.context!.lastRecovery:r.context!.recoveryReview});
+   if(!recovery||recovery.mode==='manual')writeFact(s,q.id,version,r.generation??0,{kind:'approval',data:{
+     action:'rebuild',operation:q.operation_id,checkpoint:detail.checkpoint,provider:r.provider,proof:q.proof}});
    saveCheckpoint(s,next,version,'rebuild');
    Object.assign(r,next);
    return {ok:true,id:q.id,operation_id:q.operation_id,version};
   }));
-  return {receipt,launch:{r,files,prompt,evidence:detail.review?[]:evidence,release}};
+  return {receipt,launch:{r,files,prompt,evidence:detail.review&&!recovery?[]:evidence,release}};
  }catch(error){release();throw error}
 }

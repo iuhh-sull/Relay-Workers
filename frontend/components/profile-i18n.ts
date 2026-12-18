@@ -53,7 +53,7 @@ export const profileWords:Record<string,string>={
   '请先确认 Agent 提议的工作区或绑定其他项目副本':'Review the suggested workspace or attach a different project copy.',
   '工作区设置已更改或授权已撤销。可继续使用原副本，不再同步本机文件。':'Workspace settings changed or access was revoked. You can continue with the saved copy. Local file sync is off.',
   '工作区设置已更新。可继续使用原副本，本机文件同步已关闭。':'Workspace settings changed. Continue with the saved copy. Local file sync is off.',
-  '原工作区授权已撤销。可继续使用原副本，本机文件同步和自动追问已关闭。':'Access to the original workspace was revoked. You can still use the saved copy. Local sync and automatic follow-ups are off.',
+  '原工作区授权已撤销。可继续使用原副本，本机文件同步已关闭。':'Access to the original workspace was revoked. You can still use the saved copy. Local sync is off.',
   '自动追问授权已变化，消息已保留在队列中':'Follow-up permissions changed. The message is still in the queue.',
   '恢复条件已变化，消息已保留在队列中':'The task could not resume. The message is still in the queue.',
   '工作区授权已变化，原副本仍可使用，公开搜索已关闭。':'Workspace access changed. You can still use the saved copy with web search off.',

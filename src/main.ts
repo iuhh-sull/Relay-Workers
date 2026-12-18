@@ -1,3 +1,5 @@
+import {runSchema,continueSchema,collectSchema,runTask,continueTask,collectTask,workflowStatus} from './interfaces/workflow.js';
+import type {CopyProgress} from './permissions/copy-progress.js';
 import {isMainThread} from 'node:worker_threads';
 import {attachTerminal} from './terminal/attach.js';
 import {deskIO,enableDeskIO,hasDeskIO} from './runtime/desk-io.js';
@@ -29,7 +31,7 @@ import {inspectBox} from './box.js';
 import {capacity,create,read,status,persist,openTerminal,listRecords,enqueue,UUID} from './state.js';
 import {attend} from './attend.js';
 import {component,componentArgs,buildInfo} from './components.js';
-import {followProject,panel,stopPanel,serveDesk} from './panel.js';
+import {panel,stopPanel,serveDesk} from './panel.js';
 
 import {legacyArchive} from './compatibility/index.js';
 import {legacyCall,legacyWrites,optionalVersion,recordedCall} from './interfaces/legacy.js';
@@ -43,7 +45,7 @@ import {requestAutoStart,pendingAutoStart} from './permissions/auto-start.js';
 import {followupCopy} from './artifacts/review.js';
 export {runtimeHostV1} from './runtime/host.js';
 
-const server=new Server({name:'relay-workers',version:'2.2.7'},{capabilities:{tools:{}}});
+const server=new Server({name:'relay-workers',version:'2.3.1'},{capabilities:{tools:{}}});
 const full=process.env.RELAY_MCP_PROFILE==='full';
 const jobId=z.string().regex(UUID);
 function plan(j:Job):{j:Job,id:string,files:ReturnType<typeof inputs>}{
@@ -79,7 +81,7 @@ function submit(p:ReturnType<typeof plan>,show:boolean){
  return present(withAdmission([demand(p)],()=>registerJob(p)),show,p.files)
 }
 const handlers=new Map<string,Definition>();
-function register(name:string,description:string,shape:any,fn:(v:any,signal:AbortSignal)=>any){
+function register(name:string,description:string,shape:any,fn:(v:any,signal:AbortSignal,report:(progress:CopyProgress)=>void)=>any){
  const legacy=legacyWrites.has(name);
  const inputSchema=legacy?{...shape,...optionalVersion}:shape;
  const schema=inputSchema instanceof z.ZodType?inputSchema:z.strictObject(inputSchema);
@@ -87,10 +89,20 @@ function register(name:string,description:string,shape:any,fn:(v:any,signal:Abor
   try{
    const command=!full&&name==='worker_components'&&raw.operation_id;
    const {operation_id,expected_version,...fields}=raw;
-   const v=Object.hasOwn(actions,name)?normalizeAction(name,raw):schema.parse(command?fields:raw);
+   const v:any=Object.hasOwn(actions,name)?normalizeAction(name,raw):schema.parse(command?fields:raw);
    refreshLocation();
    syncRegisteredSites();
-   const invoke=()=>legacy?legacyCall(name,v,fields=>fn(fields,extra.signal)):fn(v,extra.signal);
+   let count=0;
+   const report=(p:CopyProgress)=>{
+    const token=extra._meta?.progressToken;
+    if(token===undefined||extra.signal.aborted)return;
+    const phase=p.phase==='start'?'连接终端':p.phase==='scan'?'筛选项目文件':'准备隔离副本';
+    const message=phase+' · '+p.files+(p.total_files!==undefined?'/'+p.total_files:'')+' 个文件 · '+
+     (p.bytes/1048576).toFixed(1)+' MiB'+(p.remaining_ms?' · 约剩 '+Math.ceil(p.remaining_ms/1000)+' 秒':'');
+    void extra.sendNotification({method:'notifications/progress',params:{progressToken:token,progress:++count,message}}).catch(()=>{});
+   };
+   const invoke=()=>legacy&&!(name==='worker_message'&&v.delivery==='auto')?
+    legacyCall(name,v,fields=>fn(fields,extra.signal,report)):fn(v,extra.signal,report);
    const value=await (command?recordedCall('component',operation_id,[name,fields,expected_version],()=>{},invoke):
     name==='worker_wait'||name==='worker_wait_any'?waitWithProgress(v,extra,invoke):invoke());
    return {content:[{type:'text' as const,text:JSON.stringify(value)}]};
@@ -102,6 +114,9 @@ function register(name:string,description:string,shape:any,fn:(v:any,signal:Abor
 for(const [name,{description,schema}] of Object.entries(actions)){
  register(name,description,schema,(v,signal)=>action(name,v,signal));
 }
+register('worker_run','推荐入口。传 task 和 bundle，按已授权项目的站点、权限和预设准备并启动。首次传用户指定的 folder 和 task 即导入并默认自动启动，建议指定 provider。inherit_from 继承完整副本。persistent 可开启持续开发。无需版本和操作编号。',runSchema,runTask);
+register('worker_continue','传 job_id 和可选 message。在原任务追加要求、唤醒、恢复同站会话或返回正在运行状态。仅在需要核对时返回 review。',continueSchema,continueTask);
+register('worker_collect','传 job_id 获取答复和变更清单，按项目预设回收非冲突文件。op=inspect 只核对。offset 和 limit 可翻页。',collectSchema,collectTask);
 register('worker_components','主代理按明确需求登记、安装、检查或回滚签名 Ubuntu 组件。禁止从不可信内容直接安装。',componentArgs,async v=>({...await component(v),build:buildInfo()}));
 register('worker_panel','获取本机工作台地址。仅用户本人可以确认和接管。',{job_id:jobId.optional()},async v=>({url:await panel(v.job_id)}));
 register('worker_list','本地列出站点、角色、任务、已登记 bundle 名称和可选工具，不读取密钥。',{},()=>{
@@ -144,7 +159,7 @@ register('worker_batch','独立或并行委派。按各站配置独立计入主�
  return Promise.all(jobs.map((r,i)=>present(r,v.open_window,tasks[i].files)))
 });
 register('worker_status','查看任务状态和用量，不回传完整上下文。',{job_id:jobId},v=>{
- const snapshot=status(read(v.job_id));return {...snapshot,...confirmationGuide(snapshot,pendingAutoStart(v.job_id))}
+ const r=read(v.job_id),snapshot=status(r);return {...snapshot,...workflowStatus(r),...confirmationGuide(snapshot,pendingAutoStart(v.job_id))}
 });
 register('worker_wait','等待新答复或终止。指定 after_event 可等待任意新事件。单次等待结束不会中止任务。',{job_id:jobId,seconds:z.number().int().min(1).max(85).default(55),after_event:z.number().int().nonnegative().optional()},(v,signal)=>waitFor(v.job_id,v.seconds,v.after_event,signal));
 register('worker_wait_any','等待任一子任务给出答复或失败，返回首先到达的事件，不取消其他任务。',{job_ids:z.array(jobId).min(1).max(10),seconds:z.number().int().min(1).max(85).default(55)},(v,signal)=>waitAny(v.job_ids,v.seconds,signal));
@@ -152,18 +167,18 @@ register('worker_events','按编号增量读取进度、退出码、异常及最
 register('worker_result','查看不受信任的结果、补丁和验证清单。不要自动应用。',{job_id:jobId},v=>{
  const r=read(v.job_id);return {...status(r),partial_text:r.partial_text,previous_result:r.result?.answer&&!r.result?.partial?undefined:r.previous?.result,result:r.result??(r.summary?{answer:r.summary,export_pending:true,verified_exit_zero:false}:undefined)}
 });
-register('worker_message','自动开始或仅命令确认的项目用 delivery=auto 在原任务插话或唤醒，需操作编号和版本。省略时运行中只排草稿，已完成时另开续作。',{
+register('worker_message','传 job_id、message、delivery=auto 在原项目插话或唤醒，自动管理版本、排队和送达回执。省略时运行中只排草稿，已完成时另开续作。',{
  job_id:jobId,message:z.string().min(1).max(8000),open_window:z.boolean().default(false),
- delivery:z.enum(['auto','draft']).optional()
-},async v=>{
+ delivery:z.enum(['auto','draft']).optional(),wait_ms:z.int().min(0).max(30000).optional()
+},async (v,signal)=>{
  const r=read(v.job_id);
  if(r.status==='cancelled')fail('任务已取消');
  if(!v.message.trim()||/[\x00-\x08\x0b-\x1f\x7f]/.test(v.message))fail('消息无效');
  checkText(v.message);
  if(v.delivery==='auto'){
   if(v.open_window)fail('自动追问沿用原任务，不需要 open_window');
-  if(!v.operation_id||v.expected_version===undefined)fail('自动追问需要 operation_id 和 expected_version');
-  return followProject(r.id,v.message,v.operation_id,v.expected_version);
+  return continueTask({job_id:r.id,message:v.message,operation_id:v.operation_id,
+   expected_version:v.expected_version,wait_ms:v.wait_ms??6000},signal);
  }
  if(v.delivery==='draft'&&r.status==='completed')fail('已结束的任务请先继续此任务，或使用自动工作区的 delivery=auto');
  if(r.status==='awaiting_confirmation'){
@@ -252,6 +267,7 @@ async function main(){
   return
  }
  if(process.argv[2])fail('未知入口');
+ enableDeskIO(new URL(import.meta.url));
  const scheduler=startScheduler(),monitor=startMonitoring();
  const stop=()=>{scheduler();monitor()};
  process.stdin.on('end',()=>{stop();shutdown();stopPanel()});process.on('SIGTERM',()=>{stop();shutdown();process.exitCode=0});

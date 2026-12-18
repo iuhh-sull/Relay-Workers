@@ -7,6 +7,7 @@ import {getLocal,setLocal} from '../permissions/live-tools.js';
 import {requested,setRequest} from '../runtime/process-settings.js';
 import {append,cancelled} from '../sessions/events.js';
 import {parkDraft,queue,restoreDraft} from '../sessions/queue.js';
+import {withdrawAutoInput} from '../sessions/automatic-input.js';
 import {current} from '../sessions/records.js';
 import type {RecordJob} from '../state.js';
 import {store,transaction,type Store} from '../storage/database.js';
@@ -89,6 +90,7 @@ export function takeUpgrades(instance:string,authorize:(s:Store,r:RecordJob,gran
    if(requested(r,s)?.operation===ticket.delivery)setRequest(s,id);
    if(restoreDraft(s,id)!==ticket.mid)return;
    if(state!=='ready'){
+    withdrawAutoInput(s,id,ticket.mid);
     append(s,id,'message.deferred',{message_id:ticket.mid});
     return;
    }

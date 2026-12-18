@@ -1,3 +1,6 @@
+import {stagingBanner} from './workflow-view.js'
+import {collectionPanel} from './collection.js'
+import {recoveryCard} from './recovery-flow.js'
 import {scopeFiles} from './scope-files.js'
 import {locale,t} from './i18n.js'
 import {patchIndex} from './patch-index.js'
@@ -154,7 +157,7 @@ export function taskSettings(d:Detail,scanning=false){
 const gateway=gatewayView({btn,e,pairs,tab,label,blank})
 export function identity(d:Detail) {
   const name=e(d.assistant_id && d.assistant_id!=='default'?d.assistant_id:label(d.role))
-  return `<h2><span class="assistantName" title="${name}">${name}</span> ${status(d.status,d.awaiting_input)}</h2><small>${d.bucket==='archive'?t('已归档')+' · ':d.bucket==='trash'?t('回收站')+' · ':''}${d.demo?t('本地演练')+' · 规则统计 · 未调用模型':e(label(d.provider))+' · '+e(d.model)+' · '+e(label(d.effort))} ${d.legacy?' · 旧版':''}</small>`
+  return `<h2><span class="assistantName" title="${name}">${name}</span> ${status(d.status,d.awaiting_input)}${persistentTag(d)}</h2><small>${d.bucket==='archive'?t('已归档')+' · ':d.bucket==='trash'?t('回收站')+' · ':''}${d.demo?t('本地演练')+' · 规则统计 · 未调用模型':e(label(d.provider))+' · '+e(d.model)+' · '+e(label(d.effort))} ${d.legacy?' · 旧版':''}</small>`
 }
 export function queueView(d:Detail,sentIds=new Set<string>()) {
   const entries=queue(d)
@@ -177,7 +180,7 @@ export function excludedNotice(x:Detail['excluded']){
 }
 export function banner(d:Detail,elapsed:number) {
   const notice=d.workspace_notice?`<div class="alert" role="status">${e(t(d.workspace_notice))}</div>`:''
-  return taskBanner(d,elapsed)+notice
+  return stagingBanner(d)+taskBanner(d,elapsed)+notice
 }
 function taskBanner(d:Detail,elapsed:number) {
   if(d.can_upgrade&&!queue(d).length&&!d.paused&&!d.scope_conflict)
@@ -194,6 +197,8 @@ function taskBanner(d:Detail,elapsed:number) {
     ${btn('rejectCommand','拒绝这条',d.command_review.pending.execution_id)}</div>`
   const copy=d.recovery_files?btn('recoverFiles','取回中断副本'):''
   if(d.excluded&&d.status==='answered')return excludedNotice(d.excluded)+tab('changes')
+  const recovery=recoveryCard(d)
+  if(recovery)return recovery
   if(d.rebuild?.review){
     const reason=d.scope_conflict??d.rebuild.blocked
     const text=d.rebuild.uncertain?'上次工具执行缺少回执。核对后可继续，旧命令不会自动重放。':'原终端已离线。核对保存的副本后可继续。'
@@ -232,7 +237,7 @@ export function insights(d:Detail) {
     d.paused||d.status==='paused'?'任务已暂停。':gateway.notice(d)||
     (d.after_reply_id&&queue(d)[0]?.id===d.after_reply_id?'答复后自动发送，接管期间等待归还。':queue(d).length?'答复后展开消息队列，发送队首消息。':
       d.demo&&d.status==='answered'?'输入数字继续统计，或接管终端手动输入。':'')
-  return `${status(d.status,d.awaiting_input)}<p>${e(date(d.updated))} 更新 · 事件 ${e(d.event)}</p>
+  return `${status(d.status,d.awaiting_input)}<p>${e(date(d.updated))} 更新</p>
     ${next?`<h3>下一步</h3><p>${next}</p><div class="wrap">${queue(d).length?btn('showQueue','查看队列'):d.error||d.retry?tab('recovery'):tab('chat')}${d.files?.length?tab('changes'):''}</div>`:''}
     <h3>交互项 <b>${e(count??'—')}${byCount?' / '+e(threshold):''}</b></h3>
     ${!byCount?'<small>'+(rules.enabled===false?'Relay 自动压缩已关闭':'按交互项压缩已关闭')+'</small>':''}
@@ -321,6 +326,20 @@ function dependencyLinks(d:Detail){
     }).join('')}
     ${d.status==='queued'?btn('schedule','查看等待原因'):''}</details>`
 }
+function persistentTag(d:Detail){
+  const plan=d.persistent
+  return plan?'<span class="persistent">'+t('持久开发')+' · '+t('阶段')+' '+plan.stage+'/'+plan.stages+
+    ' · '+t(({working:'进行中',complete:'已达成',limit:'已达限额',attention:'等待核对',stopped:'已停止'} as Record<string,string>)[plan.state]??'进行中')+'</span>':''
+}
+function taskFocus(d:Detail){
+  if(d.demo||d.legacy||['awaiting_confirmation','queued'].includes(d.status))return ''
+  const changed=d.collection?.changed??d.files?.length??0
+  const elapsed=d.created?Math.max(0,Math.floor(((d.status==='running'?Date.now():new Date(d.updated).getTime())-Date.parse(d.created))/60000)):0
+  const stats=[elapsed>0?t('已用时')+' '+elapsed+' '+t('分钟'):'',changed?changed+' '+t('个文件有变更'):''].filter(Boolean).join(' · ')
+  return '<div class="taskFocus">'+(stats?'<small>'+stats+'</small>':'')+
+   '<div class="wrap">'+(!ended(d.status)?btn('addRequest','追加要求'):'')+btn('tab','查看成果','changes')+
+   (d.collection?.pending?btn('collection','核对回收','inspect:0'):'')+'</div></div>'
+}
 function chat(d:Detail,lines:Line[]) {
   const log=lines.map((line,i)=>{
     const prev=lines[i-1]
@@ -332,9 +351,10 @@ function chat(d:Detail,lines:Line[]) {
   const summary=d.answer && !lines.some(line=>line.kind==='answer' && line.text===d.answer)?`<section class="response"><h3>${e(label(d.role))} · ${d.showing_previous?'上轮答复':'返回内容'}</h3>${answerText(d.answer,'answer')}</section>`:''
   return `${d.previous_stage?'<div class="wrap peerLinks"><small>前一步第 '+e(d.previous_stage.reply||1)+' 次答复</small>'+btn('job','返回前一步',d.previous_stage.id)+'</div>':''}
     ${d.review_of?'<div class="wrap peerLinks"><small>独立审查 · 原任务第 '+e(d.review_of.reply||1)+' 次答复</small>'+btn('job','返回原任务',d.review_of.id)+'</div>':''}
-    <div class="wrap taskShortcuts">${processButton(d)}${btn('copyJob','复制任务编号')}${!d.legacy&&!d.demo?btn('cloneJob','基于此单配置再建一单'):''}
+    ${taskFocus(d)}
+    <details class="technical taskMore"><summary>更多操作</summary><div class="wrap taskShortcuts">${processButton(d)}${btn('copyJob','复制任务编号')}${!d.legacy&&!d.demo?btn('cloneJob','基于此单配置再建一单'):''}
      ${d.tool_status&&!['queued','awaiting_confirmation'].includes(d.status)?btn('taskTools','工具 · '+d.tool_status.enabled.length+' 开启 · '+d.tool_status.pending.length+' 待生效'):''}
-     ${d.tool_status?.last_denial?'<small>最近拒绝 · '+e(d.tool_status.last_denial.message)+'</small>':''}</div>
+     ${d.tool_status?.last_denial?'<small>最近拒绝 · '+e(d.tool_status.last_denial.message)+'</small>':''}</div></details>
     ${d.tool_status?.terminal==='standalone'?'<p class="step">独立终端 · 请在原终端确认续作，工作台可调整权限和管理队列。</p>':''}
     ${d.tool_status?.command_running?'<p class="step">隔离命令正在运行，打开工具可单独中断。</p>':''}
     <section class="question"><h3>任务要求</h3>${pre(d.task)}</section>
@@ -398,15 +418,15 @@ export function pane(d:Detail,name:string,extra?:Data,error?:string,lines:Line[]
   const section=sectionTabs(name)+`<div class="row"><h2>${tabs[name]}</h2>${name==='changes'?btn('beside','并排对话'):''}${btn('read','刷新')}</div>`
   if(name==='usage')return section+gateway.usage(d,extra,error)
   if(name==='logs'||name==='recovery'||name==='execution'){
-    const diagnosis=name==='recovery'?gateway.diagnostics(d,extra,error):''
+    const diagnosis=name==='recovery'?'<details class="technical"><summary>'+t('高级调试')+'</summary>'+gateway.diagnostics(d,extra,error)+'</details>':''
     const waitingNow=waiting(d)
     const notice=waitingNow?'':gateway.notice(d)
     const heading=section+(notice?'<p>'+notice+'</p>':'')
     if(name==='logs')return heading+(d.legacy?'':btn('taskEvents','查看任务事件'))+
       (d.export_error?'<p>回收文件时出现问题，请在变更页核对。</p>':'')+diagnosis+
       milestones(d).map(t=>`<div class="entry">${pre(t)}</div>`).join('')
-    if(name==='execution')return heading+pairs([['任务编号',d.job_id],['版本',d.revision],['事件',d.event],['世代',d.generation],
-      ['终端',d.live?'在线':'离线'],['答复编号',d.reply]])+(d.tests?structured(d.tests):blank('尚无工具执行回执'))
+    if(name==='execution')return heading+'<details class="technical"><summary>'+t('高级调试')+'</summary>'+pairs([['任务编号',d.job_id],['版本',d.revision],['事件',d.event],['世代',d.generation],
+      ['终端',d.live?'在线':'离线'],['答复编号',d.reply]])+'</details>'+(d.tests?structured(d.tests):blank('尚无工具执行回执'))
     if(d.legacy)return heading+'<p>旧版归档 · 只读查看</p>'+diagnosis
     const canRetry=!d.retry&&!d.paused&&!d.scope_conflict&&d.status==='interrupted'&&
       d.capabilities?.retry!==false&&isRecord(extra?.capabilities)&&extra.capabilities.retry===true
@@ -428,7 +448,7 @@ export function pane(d:Detail,name:string,extra?:Data,error?:string,lines:Line[]
    '<p>在项目根目录核对下载的 changes.patch。先运行检查命令，确认内容后再应用。'+(d.patch_skipped?'补丁未覆盖全部变更。':'')+'</p>':''
   const u=d.usage
   switch (name) {
-    case 'changes':return section+decisionLine(d)+pre(d.export_error)+excludedNotice(d.excluded)+
+    case 'changes':return section+collectionPanel(d)+decisionLine(d)+pre(d.export_error)+excludedNotice(d.excluded)+
       (d.partial_manifest?'<p class="alert">中断时的工作副本，尚未完成或验收。请先检查再使用。</p>':'')+
       (d.manifest&&d.artifacts_enabled&&d.files?.length&&!d.export_error?
         '<div class="wrap">'+btn('downloadZip',d.partial_manifest?'下载中断变更 ZIP':'下载本轮变更 ZIP')+

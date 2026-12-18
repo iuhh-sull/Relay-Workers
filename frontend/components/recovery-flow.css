@@ -1,0 +1,31 @@
+/* Keep the primary action visible even in a narrow standalone pane. */
+#banner:has(.recoveryCard) {max-height:min(50dvh,290px)}
+.recoveryCard {container-type:inline-size;margin:8px 12px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--layer)}
+.recoveryHeading {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.recoveryHeading small {flex:1;min-width:80px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.recoveryHeading button {margin-left:auto;padding:2px 6px;background:transparent;color:var(--muted);border-color:transparent}
+.recoveryCard dl {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:7px 0}
+.recoveryCard dt,.recoveryCard dd {display:inline;font-size:12px}
+.recoveryCard dt {color:var(--muted);margin-inline-end:6px}
+.recoveryCard dd {font-weight:600;font-variant-numeric:tabular-nums}
+.recoveryCard p {font-size:12px;line-height:1.4;margin:7px 0}
+.recoveryCard button {max-width:100%;white-space:normal}
+.recoveryCard .wrap {gap:6px}
+.recoveryCard .wrap button {padding:4px 9px}
+@container (max-width:540px) {
+ .recoveryCard dl {grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 12px}
+ .recoveryHeading {gap:0 4px}
+ .recoveryHeading small {order:3;flex-basis:100%}
+}
+@container (max-width:330px) {
+ .recoveryCard dl {grid-template-columns:1fr}
+ .recoveryCard dl>div {display:flex;justify-content:space-between}
+}
+#recoverySettings fieldset {padding:0;margin:0;min-width:0;border:0}
+#fields #recoverySettings fieldset label {display:flex;gap:10px;align-items:baseline;cursor:pointer;margin:0 0 8px;padding:10px 12px;border-radius:10px;border:1px solid var(--line)}
+#recoverySettings fieldset label:has(:checked) {border-color:var(--accent);background:var(--layer)}
+#recoverySettings fieldset label:has(:focus-visible) {outline:2px solid var(--accent);outline-offset:1px}
+#recoverySettings fieldset input {margin:0}
+#recoverySettings small {display:block;margin-top:3px}
+#recoverySettings details {padding:8px 0}
+#recoverySettings details label:has(:disabled) {color:var(--muted)}

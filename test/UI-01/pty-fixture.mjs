@@ -139,6 +139,7 @@ export async function ptyFixture(t,review=false,respond,adapters=[],expectedStar
   for(const [file,bytes] of await assets())fs.writeFileSync(path.join(panel,file),bytes)
   const fixture=path.join(root,'api.mjs')
   await build({stdin:{resolveDir:process.cwd(),contents:[
+    "export {bindingFingerprint} from './src/runtime/idle.ts'",
     "export {submitDesk} from './src/application/submissions.ts'",
     "export {serveDesk,followProject} from './src/panel.ts'",
     "export {messageReceipt,removeMessage} from './src/sessions/queue.ts'",
@@ -261,8 +262,8 @@ export async function ptyFixture(t,review=false,respond,adapters=[],expectedStar
     await reload()
     return {name,page,context,seen,css,drop:()=>wires.get(browserName).destroy()}
   }
-  return {api,base,id,record,pid,errors,requests,open,work,track(next){
-    assert.equal(api.read(next).status,'awaiting_confirmation')
+  return {api,base,id,record,pid,errors,requests,open,work,track(next,expected=['awaiting_confirmation']){
+    assert.ok(expected.includes(api.read(next).status),api.read(next).status)
     id=next
   }}
 }
