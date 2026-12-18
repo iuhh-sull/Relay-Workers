@@ -11,7 +11,7 @@ export type StorageSummary={folder:string;fallback?:'occupied'|'space'|'unavaila
 export type WorkspaceAccess='read'|'write'|'exec'
 export type WorkspaceMode='auto'|'commands'|'confirm'
 type ProjectCapacity=import("../../shared/project-capacity.js").ProjectCapacity
-export type WorkspaceSummary={capacity?:ProjectCapacity,include_skills?:boolean,public_search?:boolean,files_only?:boolean,bundle:string,assistant_id:string,provider:string,access:WorkspaceAccess,mode:WorkspaceMode,version:number,count:number,bytes:number}
+export type WorkspaceSummary={capacity?:ProjectCapacity,include_skills?:boolean,trust_instructions?:boolean,public_search?:boolean,files_only?:boolean,bundle:string,assistant_id:string,provider:string,access:WorkspaceAccess,mode:WorkspaceMode,version:number,count:number,bytes:number}
 type CopyFinding={file:string,reason:string,line?:number,column?:number}
 export type CopyReport={warnings:CopyFinding[],restricted:CopyFinding[],warning_count:number,restricted_count:number}
 export type ProjectProposal={capacity?:ProjectCapacity,public_search?:boolean,selected_files?:{file:string}[],folder:string,bundle?:string,access:WorkspaceAccess,mode:WorkspaceMode}
@@ -53,6 +53,7 @@ export type Detail = Omit<Job,'id'|'title'> & GatewayFlags & {
   task_scope?:{access:string;fallback:boolean;approved_providers:string[];timeout?:number;token_budget?:number;max_turns?:number}
   backup?:string
   scope_conflict?:string
+  workspace_notice?:string
   instruction_files?:string[];instruction_issue?:string;extension_issues?:{id:string;reason:string}[]
   rebuild?:{at:number;changed:number;blocked?:string;review?:boolean;uncertain?:boolean;pending?:number;source?:string}
   recovery_files?:{at:number;point:string;changed:number;uncertain?:boolean;excluded?:Exclusions}

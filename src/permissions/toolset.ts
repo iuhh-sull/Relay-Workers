@@ -15,7 +15,7 @@ export const selection=z.strictObject({
 export type Selection=z.infer<typeof selection>;
 export type LiveTools={
  version:number,choice:Selection,available:Selection,declared:BoxName[],ready:boolean,
- installed:boolean,structured:boolean,connected:boolean,nativeExec?:boolean
+ installed:boolean,structured:boolean,connected:boolean,nativeExec?:boolean,dynamicSteps?:boolean
 };
 export const none=():Selection=>({list_files:false,read_file:false,write_file:false,run:'off',web_search:false});
 export function initialTools(j:Job):Selection{
@@ -64,14 +64,16 @@ export function codeToolNames(live:LiveTools,webDeclared:boolean){
  if(available.web_search&&choice.web_search&&webDeclared)names.push('web__run');
  return names;
 }
-export function describeTools(s:Selection,declared:readonly BoxName[]=boxNames,nativeExec=false){
+export function describeTools(s:Selection,declared:readonly BoxName[]=boxNames,nativeExec=false,dynamic=false){
  const local=boxDefinitions(s,declared).map(({name,parameters})=>'tools.mcp__box__'+name+'({'+
    Object.entries(parameters.properties).map(([key,t])=>key+(parameters.required.includes(key)?'':'?')+': '+(t.type==='array'?'string[]':t.type)).join(', ')+'})');
  return ['当前工具范围以这份清单为准，不得调用宿主命令。',local.length?
   (nativeExec&&s.run==='allow'&&declared.includes('run')?'优先使用 Codex 原生 tools.exec_command({cmd, workdir?, tty?, yield_time_ms?}) 与 tools.write_stdin({session_id, chars})。仅在 /work 内执行，不要提权。静态分组如 text(await Promise.all([tools.exec_command({cmd:"pwd"}),tools.exec_command({cmd:"ls"})])) 会逐条检查并按序执行，不保证并发。':'')+
   (declared.includes('apply_patch')&&s.read_file&&s.write_file?'可直接使用 tools.apply_patch(补丁字符串)，文件路径相对 /work。':'')+
   (declared.includes('view_image')&&s.read_file?'用 image(await tools.view_image({path})) 查看副本内图片，预览会发给所选模型。':'')+
-  '在 functions.exec 中用 text(ALL_TOOLS) 查看本次工具，或用 text(await tools.mcp__box__方法名({...}))，参数用静态对象，可用 const、字符串拼接和 for…of 遍历固定数组。工具结果不能直接作参数。可用的副本工具有 '+
+  '在 functions.exec 中用 text(ALL_TOOLS) 查看本次工具，或用 text(await tools.mcp__box__方法名({...}))。'+
+  (dynamic?'自动执行副本可在同一次调用里用上一步结果作为下一步本地工具参数，支持变量、条件、循环、数组和字符串处理。例：const r=await tools.exec_command({cmd:"ls"});text(r.output.trim())。静态写出 tools.方法名。搜索请单独使用公开关键词。失败前的步骤可能已完成，请勿重放。':
+   '参数用静态对象，可用 const、字符串拼接和 for…of 遍历固定数组。工具结果不能直接作参数。')+'可用的副本工具有 '+
   local.join('、')+'。路径相对 /work，行列从 1 起，end_line 含末行。'+
   (activeNames(s,declared).includes('edit_file')?'edit_file 只替换唯一匹配。':'')+
   (s.run!=='off'?'seconds 与 timeout 二选一。':''):

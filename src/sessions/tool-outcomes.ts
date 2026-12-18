@@ -15,7 +15,22 @@ export function recordOutcome(s:Store,job:string,data:any,linked?:string){
   if(typeof id!=='string'||!id)continue;
   const k=key(s,job,id),next:ToolOutcome=outcome(s,job,id)??{};
   if(skipped)next.skipped=true;
-  else if(!linked)next.received=true;
+  else if(!linked){
+   next.received=true;
+   const header=Array.isArray(data.output)?data.output[0]?.text:data.output;
+   if(typeof header==='string'&&/^Script failed\r?\nWall time:? [\d.]+ seconds?\r?\nOutput:/.test(header))
+    next.failed ||= 1;
+  }
+  else if(data.state==='resolved'){
+   const preview=next.resolved??={counts:[],steps:[]};
+   const step=data.preview.steps[0];
+   const count=preview.counts.find(x=>x.name===step.name);
+   if(count)count.count++;
+   else preview.counts.push({name:step.name,count:1});
+   if(preview.steps.length===24)preview.steps.pop();
+   preview.steps.push(step);
+   if(data.preview.denied)preview.denied=data.preview.denied;
+  }
   else if(data.state==='started')next.started=(next.started??0)+1;
   else if(data.state==='failed'||data.state==='finished'){
    next.finished=(next.finished??0)+1;

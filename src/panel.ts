@@ -35,7 +35,7 @@ import {serverFile,rehearsal} from './core/variant.js';
 const address=path.join(state,'desk.json');
 const sessions=new Map<string,DeskSession>();
 const delay=(ms:number)=>new Promise(r=>setTimeout(r,ms));
-const protocol=36;
+const protocol=37;
 const archive=(pid:number)=>path.join(state,'desk-'+pid+'.json');
 function discover(file=address){
  try{
@@ -295,11 +295,11 @@ export async function serveDesk(){
    if(!a.pid&&a.status==='answered'&&a.revision===view.revision){a.error=reason(e);persist(a,a.event)}
   }).finally(()=>{sessions.delete(id);closeView(view);view.finish('uncertain')}).catch(()=>process.emitWarning('恢复状态待核对'));
  }
- function startDesk(id:string,revision:number,expected?:number){
+ function startDesk(id:string,revision:number,expected?:number,automatic=false){
   const r=read(id);
   if(sessions.has(id)||r.status!=='awaiting_confirmation'||(expected!==undefined&&expected!==r.event)||
      !revision||revision!==r.revision||cancelled(id))fail('请重新核对任务');
-  requireActive(r);
+  requireActive(r,automatic?'workspace':'copy');
   requirePrerequisites(r);
   const view=new DeskSession(id,r.revision);
   sessions.set(id,view);
@@ -322,7 +322,7 @@ export async function serveDesk(){
     });
    }
    for(const job of takeAutoStarts()){
-    try{syncRegisteredSites();startDesk(job.id,job.revision,job.event)}
+    try{syncRegisteredSites();startDesk(job.id,job.revision,job.event,true)}
     catch(e){
      const latest=read(job.id);
      if(latest.status==='awaiting_confirmation'&&latest.event===job.event){

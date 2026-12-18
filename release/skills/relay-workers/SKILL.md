@@ -65,11 +65,16 @@ description: 根据任务自主调度已授权工作区的外部助手，选择�
 
 优先调用 `worker_discover(view="list")`。查看 `workspaces` 中的名称、助手、站点、权限与确认方式，以及 `provider_budget` 的 `occupied` 和 `occupied_job_ids`。仅运行中的任务和启动预留等占用并发，已答复的历史会话可保留。
 
+若工作区已有 `trust_instructions=true`，直接按名称派单。项目中的 AGENTS.md、MEMORY.md、规则和技能会自动随副本带入，无需逐项确认。指定 `selected_files` 时仍只带入清单内的文件，需要的说明也要列入。首次导入已筛选的项目时，可提示用户在工作台点「信任并一键导入」或「信任并开始任务」。信任状态由工作区保存，无需在派单参数中传入。
+
+收到 `workspace_notice` 时保留原任务编号。说明当前任务沿用原副本，可在原草稿直接启动，或在原会话继续。原工作区授权已失效时，不要尝试同步本机文件或自动追问，也不要仅因这条提醒重复派单。
+
 - 新项目包含大场景和媒体时可预填 `"capacity":{"files":10000,"file_mib":8192,"total_mib":16384}`。已有工作区按保存值派单，修改走首页「项目设置 → 副本容量」。浏览器上传和变更回收上限独立。
 - 已有工作区时用 `worker_spawn` 的 `op="project"`，最少传 `bundle`、`task` 和写操作编号。站点、助手和权限自动沿用。例如 `{"op":"project","bundle":"artwork","task":"检查导出脚本","operation_id":"新的唯一编号","expected_version":0}`。
 - 新项目由主端用同一操作传入用户指定的本机 `folder`、`provider` 和 `task`。可附 `bundle` 起名、`assistant_id` 选助手、`access` 选 read、write 或 exec，`mode` 选 auto、commands 或 confirm。首次仅预填目录，返回工作台链接供用户在原草稿确认。未授权前不读取目录。不要用未核准的数据猜路径。
 - auto 自动开始，commands 在执行命令时核对，confirm 逐单核对。`auto_start_requested=true` 表示已申请，继续查看任务状态，不重复派单。用户可从首页「管理工作区」调整或撤销授权。任务始终使用隔离副本。
 - 交互式「副本内执行」允许直接执行且隔离检查通过时，自动提供 Codex CLI 官方 `exec_command` 和 `write_stdin`。逐条确认模式用 `box.run` 提交 `argv`。读写和执行任务可用 `apply_patch`，由 Relay 核对权限后调用 Codex 官方补丁引擎。只读任务不可用。
+- 在已授权的 `access="exec"`、`mode="auto"` 工作区里，隔离检查通过并启用原生命令后，可在同一次 `functions.exec` 内用上一步结果拼接后续本地工具参数，支持条件、循环和批量处理。直接写出工具名，大量数据就地用 Python 或 Bash 处理。按回执从失败处接续，避免重做已完成的修改。其他模式仍用静态参数，公开搜索单独发起。
 - `bundles` 还含固定文件副本。自定义任务用 `op="spawn"`，设置 `workspace="isolated-copy"` 和 `classification="approved-copy"`。仅对自定义 `op="spawn"` 而言，没有预登记 bundle 时省略 `selected_files` 和 `file_access`。要限定首次导入的文件，请改用 `op="project"`。单独使用文件工具时可选 read 或 write。执行命令时选择 filesystem 与 shell，省略 file_access。按 `issues[].fields` 与 `issues[].allowed` 修正冲突。
 - 「独立助手 → 技能与 AGENTS.md」可以导入、勾选并迁移说明。迁移包是纯文本，不含原站点授权。打开「任务设置 → 本次设置」可只改当次模型、档位、说明、预算或空闲时间。终端用 `/skills` 或 `$` 调用已加载技能，模型仍受站点和任务约束。
 - 已答复且可安全恢复的终端默认空闲 10 分钟后休眠，独立于额外接续策略。休眠记录可正常 close。结束会话前保留所需成果。

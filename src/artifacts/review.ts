@@ -1,5 +1,6 @@
 import {type Content,contentHash,equalContent} from '../permissions/file-content.js';
 import {addWarning} from '../permissions/copy-report.js';
+import {projectAccess} from '../permissions/active.js';
 import {checkStoredContent} from '../permissions/bundle.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -313,8 +314,10 @@ export function review(r:RecordJob,commands:string[]=[],scope?:string[]){
  if(r.result?.patchSkipped)unverified.push('补丁未覆盖全部变更');
  // Browser uploads and explicit handoffs have no addressable source
  // directory. They can be compared only with the submitted snapshot.
- const comparison=r.job.bundle?'inbox':'snapshot';
- const current=r.job.bundle?inputs(r.job):base;
+ const detached=projectAccess(r).notice;
+ const comparison=r.job.bundle&&!detached?'inbox':'snapshot';
+ const current=comparison==='inbox'?inputs(r.job):base;
+ if(detached)unverified.push('工作区授权已变化，仅与原副本比较，未核对本机文件');
  const aliases=new Map([...current.keys()].map(file=>[key(file),file]));
  const conflicts=changes.filter(c=>{
   const alias=aliases.get(key(c.file));

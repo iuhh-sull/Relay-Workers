@@ -149,7 +149,7 @@ export function workspaceFlow(host:Host){
   }
   function revoke(w:Workspace){
     host.dialog('撤销工作区授权',`<p><strong data-user-content>${e(w.bundle)}</strong></p>
-      <p>停止通过这个工作区导入新任务。保留原目录、历史任务和已有成果。</p>`,'撤销授权',async()=>{
+      <p>停止新任务导入和本机文件同步。已有任务仍可使用原副本继续，原目录和成果保留。</p>`,'撤销授权',async()=>{
       const result=await rpc<{ok:boolean,bundle:string}>('revoke',{bundle:w.bundle,expected_version:w.version,operation_id:crypto.randomUUID()})
       if(!result.ok||result.bundle!==w.bundle)throw Error(t('工作区回执不完整，请刷新核对。'))
       if(selection===w.bundle)selection=''
@@ -190,6 +190,10 @@ export function workspaceFlow(host:Host){
     const site=()=>list.sites.find(s=>s.provider===select('workSite').value)
     const taskText=()=>field<HTMLTextAreaElement>('workRequest')?.value
     const ignore=()=>field<HTMLTextAreaElement>('workIgnore').value
+    const instructions=()=>({
+      trust_instructions:input('workTrust').checked,include_skills:input('workSkills').checked,
+      notes:input('workTrust').checked?[]:[...notes]
+    })
     const fileScope=()=>{
       if(proposedFiles)return proposedFiles
       if(!input('workLimitFiles').checked)return existing?.file_scope?null:undefined
@@ -221,8 +225,16 @@ export function workspaceFlow(host:Host){
         <label class="ack"><input type="checkbox" id="workSearch" aria-describedby="workSearchHint" ${search?'checked':''}>允许公开搜索</label>
         <small id="workSearchHint" role="status"></small>
         <p id="workHint"></p>
+        <section class="workTrust">
+          <div class="wrap">
+            <label><input id="workTrust" type="checkbox" aria-describedby="workTrustHint" ${existing?.trust_instructions?'checked':''}>
+              <strong>完全信任此工作区</strong></label>
+            <button type="button" id="workTrustImport" aria-describedby="workTrustHint">信任并一键导入</button>
+          </div>
+          <small id="workTrustHint">自动带入 AGENTS.md、MEMORY.md、规则和技能，今后新增的也会带入。仅限所选文件范围，遵守忽略规则。</small>
+        </section>
         ${capacityFields}
-        <label><input id="workSkills" type="checkbox" ${!existing||existing.include_skills===true?'checked':''}>
+        <label id="workManualSkills"><input id="workSkills" type="checkbox" ${!existing||existing.include_skills===true?'checked':''}>
           <span>带入项目技能 <code>.agents/skills</code></span></label>
         <details id="workOptions"${existing?.file_scope||proposal?.bundle&&!proposedFiles?' open':''}><summary>项目名称与忽略规则</summary>
           <label>项目名称<input id="workName" maxlength="64" value="${e(bundle)}" ${existing||draft?.project?'readonly':''} placeholder="留空自动命名"></label>
@@ -255,9 +267,9 @@ export function workspaceFlow(host:Host){
         throw Error(t('可使用英文、数字、短横线和下划线。'))
       }
       const request={capacity:capacity(),folder:input('workFolder').value.trim(),bundle:name||preview?.bundle,
-        include_skills:input('workSkills').checked,public_search:input('workSearch').checked,file_scope:fileScope(),
+        ...instructions(),public_search:input('workSearch').checked,file_scope:fileScope(),
         assistant_id:select('workAssistant').value,provider:target.provider,destination:target.destination,
-        access:select('workLevel').value,mode:select('workMode').value as WorkspaceMode,notes:[...notes],ignore:ignore(),
+        access:select('workLevel').value,mode:select('workMode').value as WorkspaceMode,ignore:ignore(),
         identity:existing?.identity??preview?.identity,expected_version:existing?.version??0,
         operation_id:crypto.randomUUID(),...(draft?{draft:stamp(draft)}:task?{task}:{})}
       if(!request.folder)throw Error(t('请选择或粘贴项目目录。'))
@@ -288,6 +300,7 @@ export function workspaceFlow(host:Host){
     const submit=field<HTMLButtonElement>('submit')
     const levelField=select('workLevel'),modeField=select('workMode')
     const full=field<HTMLButtonElement>('workFull'),searchField=input('workSearch')
+    const trust=input('workTrust'),trustImport=field<HTMLButtonElement>('workTrustImport')
     const request=field<HTMLTextAreaElement>('workRequest')
     const area=field('workFiles')
     const update=()=>{
@@ -317,11 +330,29 @@ export function workspaceFlow(host:Host){
       const limited=proposedFiles||(w?w.files_only:input('workLimitFiles')?.checked)
       field('workHint').textContent=t(maxed?'当前助手无法使用这个范围，请检查助手权限。':
         limited&&selectedMode==='auto'?'仅导入清单内的文件，主端可在原任务追问。':modeHint[selectedMode])
-      submit.textContent=t(draft||taskText()?.trim()?startLabel(selectedMode):'保存工作区')
+      const hasTask=!!draft||!!taskText()?.trim()
+      submit.textContent=t(hasTask?startLabel(selectedMode):'保存工作区')
       submit.disabled=busy||(!w&&!!maxed)
+      field('workManualSkills').hidden=trust.checked
+      trustImport.hidden=trust.checked
+      trustImport.disabled=submit.disabled||!!w
+      trustImport.textContent=t(!hasTask?'信任并一键导入':selectedMode==='confirm'?'信任并导入，稍后核对':'信任并开始任务')
     }
-    // Changing the recipient must not silently copy a prior search grant.
-    select('workAssistant').onchange=select('workSite').onchange=()=>{searchField.checked=false}
+    // A recipient change must not silently carry over either opt-in.
+    select('workAssistant').onchange=select('workSite').onchange=()=>{
+      searchField.checked=false
+      if(trust.checked){trust.checked=false;area.replaceChildren()}
+    }
+    // Use the normal validated save path, including any preview identity,
+    // draft revision, file restrictions and the chosen launch mode.
+    trustImport.onclick=()=>{
+      if(busy||host.working()||selected()||submit.disabled||!form.reportValidity())return
+      trust.checked=true
+      area.replaceChildren()
+      update()
+      submit.click()
+    }
+    trust.onchange=()=>area.replaceChildren()
     full.onclick=()=>{
       if(full.disabled)return
       levelField.value='exec'
@@ -330,7 +361,7 @@ export function workspaceFlow(host:Host){
       update()
     }
     const invalidate=(clear=false)=>{
-      if(clear)notes.clear()
+      if(clear){notes.clear();trust.checked=false;update()}
       preview=undefined
       area.replaceChildren()
     }
@@ -363,13 +394,13 @@ export function workspaceFlow(host:Host){
     const listContents=async()=>{
       const value=folder.value.trim()
       if(!value){folder.focus();throw Error(t('请选择或粘贴项目目录。'))}
-      const data={capacity:capacity(),folder:value,bundle:name.value.trim()||undefined,notes:[...notes],ignore:ignore(),include_skills:input('workSkills').checked,file_scope:fileScope()}
+      const data={capacity:capacity(),folder:value,bundle:name.value.trim()||undefined,...instructions(),ignore:ignore(),file_scope:fileScope()}
       const result=await rpc<ProjectPreview>('preview',data)
       if(!root.isConnected||value!==folder.value.trim()||data.bundle!==(name.value.trim()||undefined)||data.ignore!==ignore()||
-         data.include_skills!==input('workSkills').checked||!sameCapacity(data.capacity,capacity())||
+         data.trust_instructions!==trust.checked||data.include_skills!==input('workSkills').checked||!sameCapacity(data.capacity,capacity())||
          JSON.stringify(data.file_scope)!==JSON.stringify(fileScope()))return
       preview=result
-      area.innerHTML=localize(previewMarkup(result,notes))
+      area.innerHTML=localize(previewMarkup(result,notes,trust.checked))
       for(const toggle of area.querySelectorAll<HTMLInputElement>('[data-note]')){
         const file=result.notes[Number(toggle.dataset.note)].file
         toggle.onchange=()=>{if(toggle.checked)notes.add(file);else notes.delete(file)}

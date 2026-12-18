@@ -22,6 +22,7 @@ def error_code(exc):
                 'file too large':'file_too_large_32mb','regular file required':'outside_work_dir',
                 'tool journal full':'journal_full','missing write permission':'missing_write_permission',
                 'method disabled':'tool_disabled','invalid arguments':'invalid_arguments',
+                'step request too large':'step_too_large',
                 'invalid argv size':'invalid_argv_32k',
                 'image decoder unavailable':'image_decoder_unavailable',
                 'invalid image':'invalid_image',
@@ -763,12 +764,16 @@ def list_copy(path=None, maximum=2500, checkpoint=None):
         return {'files':files,'omitted':omitted,**markers}
 
 
+def journal_line(event):
+    return (json.dumps(event, ensure_ascii=False) + '\n').encode()
+
+
 def record(event_id, event):
     report = '/tmp/relay-events-' + uuid.UUID(event_id).hex + '.jsonl'
     fd = os.open(report, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
         fcntl.flock(fd,fcntl.LOCK_EX)
-        data = (json.dumps(event, ensure_ascii=False) + '\n').encode()
+        data = journal_line(event)
         limit = 204799 if event.get('tool') == 'command_policy' else 63999
         size = os.fstat(fd).st_size
         if len(data)>limit or size+len(data)>15728640:
@@ -787,6 +792,11 @@ def request_command(channel, event_id, execution_id, args):
 
 
 def authorize(channel, event_id, event, *, native=False):
+    step = event.get('tool') == 'tool_permit' and event.get('method') == 'relay_step'
+    # Escaping the JSON request again in the journal can increase its size.
+    # Do this check before connecting so a rejected step leaves no orphan socket.
+    if step and len(journal_line(event)) > 63999:
+        raise ValueError('step request too large')
     raw = json.dumps(event, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as peer:
         peer.settimeout(5)
@@ -808,18 +818,24 @@ def authorize(channel, event_id, event, *, native=False):
             raise TimeoutError('approval')
         if (not native and sys.stdin.fileno() in ready) or peer.fileno() not in ready:
             return False
-        reply=peer.recv(2)
+        reply=peer.recv(120002 if step else 2)
         if reply==b'B':
             raise BlockingIOError('busy')
         if reply==b'T':
             raise TimeoutError('approval')
+        if step:
+            if not reply.startswith(b'S') or not 1 < len(reply) <= 120001:
+                raise PermissionError()
+            return reply[1:].decode('utf-8')
         return reply == b'1'
 
 
-def mcp(access, event_id, channel=None, tool_socket=None):
+def mcp(access, event_id, channel=None, tool_socket=None, *, dynamic_steps=False):
     structured = bool(channel)
     if structured and (access != 'exec' or not channel):
         raise ValueError('invalid command mode')
+    if dynamic_steps and (access != 'exec' or structured or not tool_socket):
+        raise ValueError('dynamic steps require a gated execution copy')
     fields={'list_files':{'path':'string'}, 'view_image':{'path':'string'},
             'read_file':{'path':'string','start_line':'integer','end_line':'integer','start_column':'integer'}}
     required={'list_files':[], 'read_file':['path'], 'run':['argv' if structured else 'command']}
@@ -830,7 +846,10 @@ def mcp(access, event_id, channel=None, tool_socket=None):
     if access=='exec':
         fields['run']={'argv':'array'} if structured else {'command':'string'}
         fields['run'].update(seconds='integer',timeout='integer',cwd='string')
+    if dynamic_steps:
+        fields['relay_step']={'request':'string'}
     description = {
+        'relay_step':'Internal Relay argument validation. Does not execute tools.',
         'run': ('Request approval to run an executable. Supply literal argv including the program name. '
                 'No shell interpretation. ' if structured else 'Run a Linux command inside the isolated copy. ') +
                'cwd is relative to /work. Set either seconds or timeout in seconds, default 0 (no limit).',
@@ -913,6 +932,16 @@ def mcp(access, event_id, channel=None, tool_socket=None):
                 if f=='read_file' and a.get('start_line',1)>a.get('end_line',33554433):
                     raise ValueError('invalid range')
                 execution_id = uuid.uuid4().hex
+                if f == 'relay_step':
+                    # The owner validates the ticket, sequence and computed
+                    # arguments. A separate call must pass the execution gate.
+                    reply = authorize(tool_socket, event_id, dict(tool='tool_permit', state='requested',
+                                      method=f, execution_id=execution_id, request=a['request']))
+                    if not isinstance(reply, str):
+                        raise PermissionError()
+                    response['result'] = {'content':[{'type':'text', 'text':reply}]}
+                    print(json.dumps(response, separators=(',', ':')), flush=True)
+                    continue
                 if f == 'run' and structured:
                     check_argv(a['argv'])
                     if not request_command(channel, event_id, execution_id, a):
@@ -1004,6 +1033,7 @@ def mcp(access, event_id, channel=None, tool_socket=None):
                         'invalid_image':'Use a valid PNG, JPEG, WebP or GIF in the approved copy.',
                         'image_too_large':'Use a preview of at most 25 megapixels and 32768 pixels per side.',
                         'invalid_arguments':'Use the argument names and types in tools/list.',
+                        'step_too_large':'This step did not run. Send smaller arguments. Earlier steps may have run.',
                         'journal_full_result_unknown':'Check receipts before continuing. Do not repeat this action.'}
                 result = {'isError':True,'content':[{'type':'text','text':reason+'. '+hint.get(reason,'Continue with the permitted tools. Do not retry this action unchanged.')}]}
         elif method=='ping':result={}
@@ -1019,9 +1049,12 @@ def main():
         if sys.argv[-1:] == ['--private-loopback']:
             PRIVATE_LOOPBACK = True
             sys.argv.pop()
+        dynamic_steps = sys.argv[-1:] == ['--dynamic-steps']
+        if dynamic_steps:
+            sys.argv.pop()
         if len(sys.argv) not in (4,5,6):
             raise ValueError('invalid MCP arguments')
-        mcp(*sys.argv[2:])
+        mcp(*sys.argv[2:], dynamic_steps=dynamic_steps)
         return
     last_id = last_reply = None
     try:

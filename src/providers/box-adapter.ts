@@ -8,6 +8,7 @@ import {fail} from '../core/errors.js';
 import {isNativeCommand,nativeCommand} from './native-tools.js';
 import {codeName,codeTarget,declared} from './declarations.js';
 import {describeCall} from './tool-preview.js';
+import {compileSteps} from '../permissions/dynamic-code.js';
 export {codeMode,declared} from './declarations.js';
 
 export type Permit={name:BoxName,digest:string,version:number,callId?:string};
@@ -98,6 +99,21 @@ function permit(name:BoxName,args:object,version:number):Permit{
  const wire=JSON.stringify(args,Object.keys(args).sort());
  return {name,digest:createHash('sha256').update(wire).digest('hex'),version};
 }
+// Resolve the original arguments only after the CLI has computed them.
+// Neither tool names nor command launcher arguments come back unchecked.
+export function resolveStep(name:string,value:unknown,live:LiveTools){
+ if(!live.dynamicSteps||!live.nativeExec||live.structured||live.available.run!=='allow'||
+    !codeToolNames(live,false).includes(name))throw new CapabilityDenied('unavailable','disabled','policy',name);
+ if(isNativeCommand(name)){
+  const {args,run}=nativeCommand(name,value,live,'custom_tool_call');
+  return {name,args,permit:run?permit('run',run,live.version):undefined};
+ }
+ const key=name==='apply_patch'||name==='view_image'?name:prefixed(name);
+ if(!isBox(key))throw new CapabilityDenied('unavailable','identity','mapping',name);
+ const input=name==='apply_patch'&&typeof value==='string'?{patch:value}:value;
+ const args=canonical(key,input,live,'custom_tool_call');
+ return {name:'mcp__box__'+key,args,permit:permit(key,args,live.version)};
+}
 function generated(name:string,args:object,index=0){
  if(name==='mcp__box__view_image'){
   const v='preview'+index;
@@ -112,7 +128,7 @@ function generated(name:string,args:object,index=0){
 export function failureCall(item:any,tools:any[],denial:ToolDenial){
  const {code,executed,tool,reason,message,alternative}=denial;
  const error=JSON.stringify({code,executed,tool,reason,message,alternative,
-  ...(tool==='functions.exec'&&reason==='format'?{guidance:denial.guidance}:{})});
+  ...(tool==='functions.exec'&&(reason==='format'||reason==='expression')?{guidance:denial.guidance}:{})});
  const ids={id:item.id,status:item.status,call_id:item.call_id??item.id};
  const exec=codeTarget(tools,'exec');
  if(exec)return describeCall({...ids,...exec,input:'throw new Error('+JSON.stringify(error)+')'},[{name:tool}],message);
@@ -159,7 +175,12 @@ export function adaptCall(item:any,tools:any[],live:LiveTools):Adapted{
     execOptions(item.input);
     return {item:describeCall(localCall(catalog),[{name:'ALL_TOOLS'}]),permits};
    }
-   const calls=codeModeCalls(item.input);
+   let calls;
+   try{calls=codeModeCalls(item.input)}
+   catch(e){
+    if(!live.dynamicSteps||!(e instanceof CapabilityDenied)||e.reason!=='format')throw e;
+    return {item:compileSteps(localCall(item.input),live),permits:[]};
+   }
    if(!calls.length)throw new CapabilityDenied('format');
    const input=calls.map(({name,args},index)=>{
     if(name==='web__run'){

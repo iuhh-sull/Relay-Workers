@@ -146,6 +146,8 @@ export async function ptyFixture(t,review=false,respond,adapters=[],expectedStar
     "export {selectProfile} from './src/extensions/instruction-profile.ts'",
     "export {localWorkspace} from './src/application/workspaces.ts'",
     "export {projectIntent} from './src/application/project-intent.ts'",
+    "export {automaticExecution} from './src/permissions/live-tools.ts'",
+    "export {deskAction} from './src/application/workbench.ts'",
     "export {pendingAutoStart,requestAutoStart} from './src/permissions/auto-start.ts'",
     "export {state,jobInput,inputs} from './src/policy.ts'"
   ].join('\n')},outfile:fixture,bundle:true,format:'esm',platform:'node',packages:'external',plugins:[plugin,...adapters]})

@@ -7,6 +7,7 @@ import {fail,type Job} from '../policy.js';
 import {Failure} from '../limits.js';
 import {codeName,declared} from './declarations.js';
 import {isNativeCommand} from './native-tools.js';
+import {dynamicProgram} from '../permissions/dynamic-code.js';
 
 export function incomplete(reason:string):never{
  throw new Failure('stream',true,0,false,0,'响应中断 · '+reason)
@@ -56,6 +57,9 @@ export function checkCapabilities(job:Job,tools:any,auxiliary:boolean){
 function authorize(job:Job,item:any,nativeExec=false):void{
  const {name,namespace}=item;
  if(codeName(item)==='exec'){
+  // Only a compiler-owned object with its exact generated body can enter
+  // the per-step resolver. A copied string on the wire has no such identity.
+  if(nativeExec&&access(job)==='exec'&&!job.command_review&&dynamicProgram(item))return;
   // Validate every operation before releasing any part of the response.
   for(const {name,args} of codeModeCalls(item.input)){
    authorize(job,{type:'function_call',name,arguments:JSON.stringify(args)},nativeExec);

@@ -9,7 +9,7 @@ export const amount=(bytes:number)=>bytes<1024?bytes+' B':bytes<1048576?Math.cei
 export function summary(w:WorkspaceSummary){
   return [w.assistant_id==='default'?t('默认助手'):w.assistant_id,w.provider,t(accessLabels[w.access]),
     t(modeLabels[w.mode]),...(w.files_only?[t('仅指定文件')+' ('+w.count+')']:[]),
-    t(w.public_search?'公开搜索已开启':'公开搜索已关闭')].join(' · ')
+    ...(w.trust_instructions?[t('自动导入说明和技能')]:[]),t(w.public_search?'公开搜索已开启':'公开搜索已关闭')].join(' · ')
 }
 export function option(value:string,label:string,selected=false){
   return `<option value="${e(value)}"${selected?' selected':''} data-user-content>${e(label)}</option>`
@@ -32,13 +32,13 @@ export function workspaceHome(items:WorkspaceSummary[]){
 }
 export type ProjectNotes={file:string,text:string,truncated:boolean}
 export type ProjectSkip={ignored:number,limit:number,oversize:number,unsafe:number}
-export type ProjectPreview=Partial<CopyReport>&{bundle:string,version:number,identity:string,count:number,bytes:number,notes:ProjectNotes[],skipped:ProjectSkip,suggestions:string,files:string[],copy_report?:CopyReport}
+export type ProjectPreview=Partial<CopyReport>&{bundle:string,version:number,identity:string,count:number,bytes:number,notes:ProjectNotes[],note_count?:number,skipped:ProjectSkip,suggestions:string,files:string[],copy_report?:CopyReport}
 export function skippedNotice(s?:ProjectSkip){
   if(!s)return ''
   const names={ignored:'忽略规则',oversize:'文件过大',limit:'超过容量',unsafe:'受限文件'}
   return (Object.keys(names) as (keyof ProjectSkip)[]).filter(k=>s[k]).map(k=>t(names[k])+' '+s[k]).join(' · ')
 }
-export function previewMarkup(p:ProjectPreview,selected:Set<string>){
+export function previewMarkup(p:ProjectPreview,selected:Set<string>,trusted=false){
   const skills=p.files.filter(file=>/(?:^|\/)SKILL\.md$/i.test(file)).length
   const report=p.copy_report??{
     warnings:p.warnings??[],warning_count:p.warning_count??p.warnings?.length??0,
@@ -51,7 +51,11 @@ export function previewMarkup(p:ProjectPreview,selected:Set<string>){
     ${p.skipped.oversize||p.skipped.limit?`<p class="alert">已跳过超限文件。若模型或素材过大，助手将无法使用这些文件。</p><button type="button" id="workExpand">切换大工程并重新预览</button>`:''}
     ${p.suggestions?`<details><summary>查看建议的忽略规则</summary><pre>${e(p.suggestions)}</pre>
       <button type="button" id="workSuggest">加入本项目的忽略规则</button></details>`:''}
-    ${p.notes.length?`<section class="workNotes"><strong>选择项目说明</strong><p>勾选后会随副本交给助手。</p>
+    ${trusted&&p.notes.length?`<details class="workNotes"><summary>${e(t('已带入项目说明'))} · ${p.note_count??p.notes.length}</summary>
+      ${p.notes.map(note=>`<details><summary><code>${e(note.file)}</code></summary>
+        <pre>${e(note.text)}</pre>${note.truncated?'<small>仅显示开头部分</small>':''}</details>`).join('')}
+      ${(p.note_count??0)>p.notes.length?'<small>仅预览前 500 份说明，完整列表见文件清单。</small>':''}</details>`:
+     p.notes.length?`<section class="workNotes"><strong>选择项目说明</strong><p>勾选后会随副本交给助手。</p>
       ${p.notes.map((note,i)=>`<div><label><input type="checkbox" data-note="${i}" ${selected.has(note.file)?'checked':''}><code>${e(note.file)}</code></label>
         <details><summary>查看内容</summary><pre>${e(note.text)}</pre>${note.truncated?'<small>仅显示开头部分</small>':''}</details></div>`).join('')}</section>`:''}
     <details><summary>查看文件清单</summary><pre>${e(p.files.join('\n'))}</pre></details>`

@@ -11,7 +11,7 @@ import {saveCheckpoint} from '../sessions/checkpoints.js';
 import {once,operationResult,store,type Store} from '../storage/database.js';
 import {getLocal,setLocal} from '../permissions/live-tools.js';
 import {projectIssue,requireActive} from '../permissions/active.js';
-import {lookupWorkspace,workspace} from '../permissions/workspaces.js';
+import {lookupWorkspace,projectSourceOptions,workspace} from '../permissions/workspaces.js';
 import {writeSnapshot} from '../permissions/input-snapshot.js';
 import {readProjectSource} from '../permissions/project-source.js';
 import {blocks,contentHash,smallContent,blockBytes} from '../permissions/file-content.js';
@@ -44,7 +44,7 @@ export function workspaceSyncInfo(r:RecordJob){
 
 function authorize(r:RecordJob,revision:number){
  if(!eligible(r)||r.revision!==revision||!r.job.bundle)fail('请在已授权的整份工作区任务中同步，或刷新任务状态');
- requireActive(r);
+ requireActive(r,'workspace');
  const w=workspace(r.job.bundle);
  if(!w||!config.providers[r.provider])fail('项目授权已变化');
  return w;
@@ -111,8 +111,7 @@ export function syncWorkspace(input:unknown,agent?:{operation:string,expected:nu
  const before=saved(id);
  if(before&&active(before)&&sameOwner(r,before))fail('本任务已有同步请求');
  const base=snapshot(r,{lazy:true});
- const {files,skipped,warning_count}=readProjectSource(w.folder,{expectedIdentity:w.identity,additionalTo:base,
-  ignore:w.ignore,notes:w.notes,capacity:w.capacity,include_skills:w.include_skills??false});
+ const {files,skipped,warning_count}=readProjectSource(w.folder,{...projectSourceOptions(w),additionalTo:base});
  const occupied=reservedNames(r,base),conflicts:string[]=[];
  for(const name of files.keys())if(occupied.has(alias(name))){conflicts.push(name);files.delete(name)}
  const temp=path.join(dir(id),'.sync-'+randomUUID());
@@ -182,7 +181,7 @@ export async function applyWorkspaceSync(r:RecordJob,base:Files,box:Box){
    setLocal(s,key(id),{...item,state:'applying'});
    append(s,id,'workspace.syncing',{});
   });
-  const pipe:Pipe=q=>{requireActive(r);if(cancelled(id))fail('任务已结束');return box.ask(q)};
+  const pipe:Pipe=q=>{requireActive(r,'workspace');if(cancelled(id))fail('任务已结束');return box.ask(q)};
   const work={op:'sync' as const,id,layer:item.layer,checkpoint:box.syncCheckpoint};
   const conflicts=hasDeskIO()?await deskIO<string[]>(work,pipe):await sendWorkspaceLayer(id,item.layer,work.checkpoint,pipe);
   const layer={...item.layer,omit:conflicts},inputs=workspaceLayer(id,layer,{lazy:true});

@@ -6,6 +6,7 @@ export type ToolPreview={
  denied?:string
 }
 export type ToolOutcome={
+ resolved?:ToolPreview
  received?:boolean
  skipped?:boolean
  started?:number

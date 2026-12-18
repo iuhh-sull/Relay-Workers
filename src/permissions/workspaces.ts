@@ -22,6 +22,7 @@ export const projectCapacity=z.strictObject({
 export const projectOptions={
  capacity:projectCapacity.optional(),
  include_skills:z.boolean().optional(),
+ trust_instructions:z.boolean().optional(),
  public_search:z.boolean().optional(),
  assistant_id:assistantId,provider:z.string().regex(/^[a-z][a-z0-9_-]{1,30}$/),
  access:z.enum(accessLevels),mode:z.enum(reviewModes),
@@ -70,8 +71,9 @@ export function allWorkspaces(s=store()){
   .sort((a,b)=>b.updated-a.updated);
 }
 // The MCP inventory is intentionally smaller than the local workbench view.
-export function publicWorkspace({bundle,provider,assistant_id,access,mode,count,bytes,version,capacity,public_search,file_scope}:Workspace){
- return {bundle,provider,assistant_id,access,mode,public_search:public_search===true,files_only:!!file_scope,count,bytes,version,capacity:capacity??standardCapacity};
+export function publicWorkspace({bundle,provider,assistant_id,access,mode,count,bytes,version,capacity,public_search,file_scope,trust_instructions}:Workspace){
+ return {bundle,provider,assistant_id,access,mode,public_search:public_search===true,trust_instructions:trust_instructions===true,
+  files_only:!!file_scope,count,bytes,version,capacity:capacity??standardCapacity};
 }
 export function inboxBundles(){
  const inbox=path.join(dataRoot,'inbox');
@@ -106,10 +108,12 @@ export function writeWorkspace(s:Store,item:Item,expected:number){
    fail('该项目名已绑定其他目录，请改用新名称或先移除原授权');
  }
  if(prior&&!('revoked' in prior)&&!('revoked' in item)){
-  // Re-indexing the same folder or raising the capacity does not revoke a
-  // live grant. A revoke, destination, filtering or authority change does.
+  // Enabling automatic inclusion is additive for the same folder and scope.
+  // Turning it off must invalidate older tasks, including pending syncs.
+  const trusted=item.trust_instructions;
   const grant=(w:Workspace)=>JSON.stringify([w.identity,w.destination,w.provider,w.assistant_id,
-   w.mode,w.access,w.ignore,w.notes,!!w.include_skills,!!w.public_search,w.file_scope]);
+   w.mode,w.access,w.ignore,!!w.public_search,w.file_scope,
+   trusted?null:[w.notes,!!w.include_skills,!!w.trust_instructions]]);
   const noReduction=accessLevels.indexOf(prior.access)<=accessLevels.indexOf(item.access)&&
    (prior.mode===item.mode||item.mode==='auto')&&(!prior.public_search||item.public_search);
   if(noReduction&&grant({...prior,access:item.access,mode:item.mode,public_search:item.public_search})===grant(item))
@@ -139,11 +143,15 @@ export function workspaceIssue(w:Workspace,j:Job,provider?:Provider){
  if(w.mode==='commands'&&level==='exec'&&!j.command_review)return '此项目执行命令前需核对，请启用 command_review';
  return fileScopeIssue(w.file_scope,j.selected_files);
 }
+// New jobs and incremental syncs must use the same saved import policy.
+export function projectSourceOptions(w:Workspace){
+ return {expectedIdentity:w.identity,notes:w.notes,ignore:w.ignore,capacity:w.capacity,
+  include_skills:w.include_skills??false,trust_instructions:w.trust_instructions};
+}
 export function projectFiles(w:Workspace,j:Job,provider?:Provider){
  const issue=workspaceIssue(w,j,provider);
  if(issue)fail(issue);
- const {files}=readProjectSource(w.folder,{expectedIdentity:w.identity,notes:w.notes,ignore:w.ignore,selected:j.selected_files,
-  capacity:w.capacity,include_skills:w.include_skills??false});
+ const {files}=readProjectSource(w.folder,{...projectSourceOptions(w),selected:j.selected_files});
  if(!files.size)fail('未找到可交付的项目文件，请检查忽略规则或在工作台重新导入');
  return files;
 }

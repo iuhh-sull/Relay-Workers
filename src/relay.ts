@@ -16,6 +16,7 @@ import type {Permit} from './providers/box-adapter.js';
 import {codeEntries,declared} from './providers/declarations.js';
 import {activeNames,describeTools,scopedJob,type LiveTools} from './permissions/toolset.js';
 import {CapabilityDenied,type ToolDenial} from './permissions/denial.js';
+import {dynamicProgram} from './permissions/dynamic-code.js';
 import {attemptFor} from './transport/accounting.js';
 import {recover,openResponse,runtime,type RetryNotice,type Runtime} from './transport/retry.js';
 import {observeTurnFeedback} from './providers/turn-limits.js';
@@ -37,6 +38,10 @@ type Meter=RecordJob['meter']&{
  cli_effort?:string,sent_effort?:string,effort_conflict?:boolean,native_persistent?:boolean,native_ultra?:boolean
 };
 const delivered=new WeakMap<RecordJob,Set<string>>();
+// Keep the local resolver and its single-cell ticket out of provider history.
+// Match exact generated inputs, never a model supplied comment or identifier.
+const programs=new WeakMap<RecordJob,Map<string,{digest:string,source:string}>>();
+const programDigest=(s:string)=>createHash('sha256').update(s).digest('hex');
 // Only the live PTY owns this identity. It is never accepted from the wire,
 // persisted, or reused after a changed prompt, successful response or handoff.
 const ongoing=new WeakMap<object,{fingerprint:string,turn:number,closed:boolean,provider:string}>();
@@ -71,6 +76,17 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
   const v=JSON.parse(body.toString());
   if(v?.model!==model||v.stream!==true||!Array.isArray(v.input)||v.store!=null&&v.store!==false||v.background)fail('模型或请求不符合确认范围');
   const compact=nativeRequest(v),auxiliary=!compact&&titleRequest(v);
+  const history=programs.get(record);
+  const retained=new Set<string>();
+  for(const item of v.input){
+   if(item?.type!=='custom_tool_call'||typeof item.input!=='string')continue;
+   const original=history?.get(item.call_id);
+   if(original&&programDigest(item.input)===original.digest){
+    retained.add(item.call_id);
+    item.input=original.source;
+   }
+   else if(item.input.includes('// relay-steps-v1\n'))fail('本地编排记录无法匹配，请核对原会话');
+  }
   if(live&&(!live.available.web_search||auxiliary||compact)){
    // The CLI may retain a search declaration from before local revocation.
    for(const part of [v,...v.input.filter((t:any)=>t?.type==='additional_tools'&&t.role==='developer')])
@@ -82,7 +98,7 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
    const direct=!code&&tools.some(t=>t.type==='function'||t.type==='namespace'&&['box','mcp__box'].includes(t.name));
    hooks.inventory?.(code?'code':direct?'direct':'none',entries);
    if(code&&live.declared.length){
-    const text=describeTools(live.available,live.declared,live.nativeExec).replace('functions.exec',entries[0].name)+
+    const text=describeTools(live.available,live.declared,live.nativeExec,live.dynamicSteps).replace('functions.exec',entries[0].name)+
      (entries[1]?' 如果返回 cell ID，用 '+entries[1].name+'({cell_id}) 续等，不要重跑命令。':'');
     v.input.push({role:'developer',content:[{type:'input_text',text}]});
    }else if(direct&&live.version>0){
@@ -270,6 +286,16 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
     const size=usage?.total_tokens??(usage?.input_tokens+usage?.output_tokens);
     if(Number.isSafeInteger(size)&&size>0)(r.context??={}).tokens=size;
     await hooks.committed?.(v.input,output,result.permits??[],result.denials);
+    // Only a committed full CLI history can retire old compacted cells.
+    if(history&&!v.previous_response_id&&!v.conversation)
+     for(const id of history.keys())if(!retained.has(id))history.delete(id);
+    for(const item of calls){
+     const program=dynamicProgram(item);
+     if(!program)continue;
+     const cache=programs.get(record)??new Map();
+     cache.set(item.call_id,{digest:programDigest(program.input),source:program.source});
+     programs.set(record,cache);
+    }
     active.throwIfAborted();current();
     m.tools+=calls.length-result.denials.length+output.filter(it=>it.type==='web_search_call').length;
     r.summary=summary;r.partial_text=undefined;

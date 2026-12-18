@@ -15,13 +15,14 @@ import {blockBytes,type Content,type StreamFile} from './file-content.js';
 const skill=/(?:^|\/)\.agents\/skills\/[^/]+\/(?:[^/]+\/)*SKILL\.md$/i;
 const source=/\.(?:[cm]?[jt]sx?|pyi?|ps1|rs|go|java|kt|c(?:pp|xx|s)?|h(?:pp)?|swift|lua|sh|rb|php|html?|css|vue|svelte|sql|glsl|wgsl|gd|json|toml|ya?ml|md|txt)$/i;
 const note=/(?:^|\/)(?:AGENTS\.md|MEMORY\.md|RULES\.md|SKILL\.md|rules\/(?:[^/]+\/)*[^/]+\.md)$/i;
+export const isProjectInstruction=(file:string)=>note.test(file);
 const digest=(value:string|Buffer)=>createHash('sha256').update(value).digest('hex');
 const changed='项目文件已变化，请重新导入';
 const unavailable='请选择本机普通项目文件夹，避开盘符根目录、链接及 Relay 安装和数据目录';
 type Selection={file:string,sha256?:string};
 export type ProjectSourceOptions={
  selected?:readonly Selection[],notes?:readonly string[],ignore?:string,expectedIdentity?:string,capacity?:ProjectCapacity,
- additionalTo?:ReadonlyMap<string,Content>,include_skills?:boolean,preview?:boolean
+ additionalTo?:ReadonlyMap<string,Content>,include_skills?:boolean,trust_instructions?:boolean,preview?:boolean
 };
 type Preview={file:string,text:string,truncated:boolean};
 
@@ -107,7 +108,11 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
   occupied.add(file.normalize('NFC').toLowerCase());
   priorBytes+=data.length;
  }
- const enabled=new Set(options.notes??[]);
+ // Trust is a workspace policy, not a list of filenames captured at preview.
+ // It applies only to candidates inside the current file and ignore scopes.
+ const trusted=options.trust_instructions===true;
+ const includeSkills=trusted||options.include_skills!==false;
+ const enabled=new Set(trusted?[]:options.notes??[]);
  if(enabled.size>maxCount||[...enabled].some(file=>!note.test(safeName(file))))fail('请核对项目说明清单');
  if(ignore.length>131072||ignore.includes('\0'))fail('请核对本次忽略规则');
  const policy=new CopyIgnore(ignore),loaded=new Set<string>();
@@ -123,7 +128,7 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
   }
   addRestricted(files,{file,reason});
  }
- let bytes=0,resident=0,previewBytes=0,suggestions='';
+ let bytes=0,resident=0,previewBytes=0,suggestions='',note_count=0;
  const candidates:(Selection&{rank:number})[]=[];
  function skip(file:string,reason:'oversize'|'limit'){
   if(selected||enabled.has(file))fail(reason==='limit'?'已选文件超过 '+maxCount+' 个或 '+capacity.total_mib+' MiB，请调整项目设置':'已选文件超过 '+capacity.file_mib+' MiB，请调整项目设置');
@@ -155,7 +160,7 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
   if(occupied.has(key))return;
   if(names.has(key))fail('项目文件名重复或大小写冲突');
   names.add(key);
-  candidates.push({file,sha256,rank:enabled.has(file)?0:source.test(file)?1:isBinaryAsset(file)?3:2});
+  candidates.push({file,sha256,rank:enabled.has(file)||trusted&&note.test(file)?0:source.test(file)?1:isBinaryAsset(file)?3:2});
  }
  function walk(sub:string){
   rules(sub);
@@ -165,7 +170,7 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
    const rule=ruleFile(name);
    if(rule&&rule!==name&&!fs.existsSync(path.join(dir,rule)))fail('项目中的忽略文件名请使用小写');
    if(file.includes('\\')){restrict(file,'path');continue}
-   if(name==='.agents'&&options.include_skills===false){skipped.ignored++;continue}
+   if(name==='.agents'&&!includeSkills){skipped.ignored++;continue}
    if(policy.excludes(file,item.isDirectory())){skipped.ignored++;continue}
    try{safeName(file,item.isDirectory())}catch{restrict(file,'path');continue}
    if(item.isDirectory())walk(file+'/');
@@ -178,8 +183,8 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
   // files and exclusion rules along their parent directories.
   for(const item of selected){
    const file=safeName(item.file);
-   if(options.include_skills===false&&file.split('/').includes('.agents'))fail('该工作区没有开启项目技能');
-   if(!options.preview&&note.test(file)&&!skill.test(file)&&!enabled.has(file))fail('请先勾选指定的项目说明');
+   if(!includeSkills&&file.split('/').includes('.agents'))fail('该工作区没有开启项目技能');
+   if(!trusted&&!options.preview&&note.test(file)&&!skill.test(file)&&!enabled.has(file))fail('请先勾选指定的项目说明');
    let sub='';
    rules(sub);
    for(const part of file.split('/').slice(0,-1)){
@@ -195,7 +200,7 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
   candidates.sort((a,b)=>a.rank-b.rank||(a.file<b.file?-1:a.file>b.file?1:0));
  }
  for(const {file,sha256} of candidates){
-  const isNote=note.test(file)&&!skill.test(file),previewOnly=isNote&&!enabled.has(file);
+  const isNote=note.test(file)&&!skill.test(file),previewOnly=isNote&&!trusted&&!enabled.has(file);
   const filename=path.join(folder,file);
   try{
    const st=ordinary(filename);
@@ -214,13 +219,18 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
     bytes+=size;
     continue;
    }
-   if(isNote&&!previewOnly&&(previewBytes+=size)>64*MiB)fail('项目说明总量超过 64 MiB');
+   if(isNote&&!previewOnly&&previewBytes+size>64*MiB){
+    if(!trusted||selected)fail('项目说明总量超过 64 MiB');
+    skip(file,'limit');continue;
+   }
    const buf=readBytes(filename,st);
    if(sha256!==undefined&&digest(buf)!==sha256)fail(changed);
    const text=textFile(buf);
    if(text===undefined&&(isNote||!isBinaryAsset(file)))throw new BinaryFinding('unsupported');
    if(!previewOnly)recordInput(files,file,text===undefined?checkBinary(buf,file):textWarning(text,file));
-   if(isNote&&text!==undefined)notes.push({file,text:text.slice(0,4096),truncated:text.length>4096});
+   if(isNote&&!previewOnly){previewBytes+=size;note_count++}
+   if(isNote&&text!==undefined&&(!trusted||options.preview&&notes.length<500))
+    notes.push({file,text:text.slice(0,4096),truncated:text.length>4096});
    if(!previewOnly){files.set(file,buf);bytes+=size;resident+=size}
   }catch(error){
    if(selected||enabled.has(file)){
@@ -233,5 +243,5 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
  }
  if(!selected&&[...enabled].some(file=>!files.has(file)&&!existing?.has(file)))fail('项目说明已变化或被忽略，请重新选择');
  if(identity(folder)!==id)fail(changed);
- return {files,skipped,...(files.copy_report??emptyCopyReport()),notes,bytes,ignore:suggestions,identity:id};
+ return {files,skipped,...(files.copy_report??emptyCopyReport()),notes,note_count,bytes,ignore:suggestions,identity:id};
 }

@@ -20,7 +20,7 @@ function title(name:string){
 }
 function state(line:Line){
   const r=line.outcome
-  if(line.preview?.denied)return text('未执行','Denied')
+  if(line.preview?.denied)return r?.started?text('部分未执行','Partly denied'):text('未执行','Denied')
   if(r?.skipped)return text('已跳过','Skipped')
   if(r?.uncertain)return text('结果待核对','Uncertain')
   if(r?.timeout)return text('超时','Timed out')

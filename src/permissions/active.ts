@@ -31,17 +31,31 @@ export function siteIssue(r:RecordJob){
  const issue=destinationIssue(r);
  return issue?siteMessages[issue]:undefined;
 }
+// An imported task owns an immutable copy. A later change to the directory
+// grant can detach that copy, but cannot attach it to a new grant by name.
+export function projectAccess(r:RecordJob):{issue?:string,notice?:string}{
+ const j=r.job,version=r.context?.workspaceVersion;
+ if(r.context?.projectProposal&&!j.bundle)return {issue:'请先确认 Agent 提议的工作区或绑定其他项目副本'};
+ if(!j.bundle||version===undefined)return {};
+ const w=boundWorkspace(j.bundle,version);
+ if(w)return {issue:workspaceIssue(w,j,config.providers[r.provider])};
+ if(r.backend==='codex'&&j.workspace==='isolated-copy'&&j.classification==='approved-copy'&&
+    Number.isSafeInteger(version)&&version>0&&/^[a-f0-9]{64}$/.test(r.staged)&&
+    !j.fallback&&j.provider===r.provider&&j.approved_providers.length===1&&j.approved_providers[0]===r.provider)
+  return {notice:'工作区设置已更改或授权已撤销。可继续使用原副本，不再同步本机文件。'};
+ return {issue:'项目授权已变化，请核对工作区和任务副本'};
+}
 export function projectIssue(r:RecordJob){
- if(r.context?.projectProposal&&!r.job.bundle)return '请先确认 Agent 提议的工作区或绑定其他项目副本';
- if(!r.job.bundle||r.context?.workspaceVersion===undefined)return;
- const w=boundWorkspace(r.job.bundle,r.context.workspaceVersion);
- if(!w)return '项目授权已移除或更改，请使用最新设置重新派单';
- return workspaceIssue(w,r.job,config.providers[r.provider]);
+ const {issue,notice}=projectAccess(r);
+ return issue??notice;
 }
-export function activeIssue(r:RecordJob){
- return siteIssue(r)??projectIssue(r)??scopeConflict(r.job,r.provider)??instructionIssue(r);
+// New imports, automatic delegation and any further host reads require
+// the live grant. An explicit start or follow-up can use a sealed copy.
+type Use='copy'|'workspace';
+export function activeIssue(r:RecordJob,use:Use='copy'){
+ return siteIssue(r)??(use==='workspace'?projectIssue(r):projectAccess(r).issue)??scopeConflict(r.job,r.provider)??instructionIssue(r);
 }
-export function requireActive(r:RecordJob){
- const reason=activeIssue(r);
+export function requireActive(r:RecordJob,use:Use='copy'){
+ const reason=activeIssue(r,use);
  if(reason)fail(reason);
 }

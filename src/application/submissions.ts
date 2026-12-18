@@ -61,7 +61,7 @@ export function commitSubmission<T>(entry:Scheduled,files:Files,
    if(prior())fail('任务已创建');
    return once<T>(s,domain,operation_id,payload,()=>{
     before?.(s);
-    requireActive(entry);
+    requireActive(entry,'workspace');
     requireCurrentConfig(entry.assistant_id??'default',entry.context!.configSnapshot);
     if(schedule){
      for(const dep of schedule.depends_on)head(s,dep);

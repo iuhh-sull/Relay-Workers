@@ -5,7 +5,6 @@ import {reopenInfo,localReopen} from './reopen.js';
 import {localWorkspace} from './workspaces.js';
 import {pendingProposal} from './project-intent.js';
 import {allWorkspaces,publicWorkspace} from '../permissions/workspaces.js';
-import {projectIssue} from '../permissions/active.js';
 import {localInstructionProfile} from './instruction-profile.js';
 import {localProcessSettings,processSummary} from './process-settings.js';
 import {automaticDestinations} from '../runtime/direct-route.js';
@@ -19,7 +18,7 @@ import {scopedJob} from '../permissions/toolset.js';
 import {dependencySummary} from '../orchestration/dependencies.js';
 import {readBudgetAt} from '../config/budget.js';
 import {state,dataRoot,storageSettings} from '../config/paths.js';
-import {instructionIssue,projectOf,siteIssue} from '../permissions/active.js';
+import {instructionIssue,projectAccess,projectOf,siteIssue} from '../permissions/active.js';
 import {scopeConflict} from '../permissions/assistant.js';
 import {localEnvironment} from './environment.js';
 import {localMonitor} from '../diagnostics/monitor.js';
@@ -108,7 +107,7 @@ export function describe(id:string,live:boolean,r=read(id)){
  return {...status(r),...recordState(store(),id),live_key:liveKey(r,live),demo:rehearsal,command:undefined,assistant_id:r.assistant_id,task:r.job.task,role:r.job.role,tools:effective.tools,network:effective.network,
   ...(live?{can_reopen:false}:reopenInfo(r)),workspace_sync:workspaceSyncInfo(r),process_settings:processSummary(r),copy_report:r.context?.copyReport,
   project:projectOf(r),bundle:r.job.bundle,project_proposal:pendingProposal(r),can_bind:!rehearsal&&!live&&canBindDraft(r)&&staged?.size===0,dependencies:dependencySummary(r),instruction_files:r.context?.extensions?.resources,instruction_issue:notesIssue,
-  scope_conflict:staged||r.pid||r.context?.restorable||recovery?siteIssue(r)??projectIssue(r)??scopeConflict(r.job,r.provider)??notesIssue:undefined,
+  scope_conflict:staged||r.pid||r.context?.restorable||recovery?siteIssue(r)??projectAccess(r).issue??scopeConflict(r.job,r.provider)??notesIssue:undefined,
   recovery_files:!live?recoveryFilesInfo(r):undefined,
   rebuild:recovery?{...recovery,blocked:rebuildBlock(r)}:undefined,
   command_review:commandReview(r,effective.command_review,!!staged),
@@ -193,8 +192,10 @@ export async function deskAction(q:any){
   const s=store();
   return {items:rows.map(({cursor,data,generation})=>{
    const item=data as Interaction;
-   return {cursor,generation,...item,...(item.kind==='tool'&&item.call_id?
-    {outcome:outcome(s,args.job_id,item.call_id)}:{})};
+   const result=item.kind==='tool'&&item.call_id?outcome(s,args.job_id,item.call_id):undefined;
+   if(!result)return {cursor,generation,...item};
+   const {resolved,...status}=result;
+   return {cursor,generation,...item,preview:resolved??item.preview,outcome:status};
   }),more:rows.length===80};
  }
  return action(name,q);

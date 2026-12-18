@@ -21,7 +21,8 @@ import {pickFolder} from './storage.js';
 const source={
  folder:workspaceSchema.shape.folder,bundle:projectId.optional(),
  file_scope:workspaceSchema.shape.file_scope.nullable(),
- notes:projectOptions.notes,ignore:projectOptions.ignore,capacity:projectOptions.capacity,include_skills:projectOptions.include_skills
+ notes:projectOptions.notes,ignore:projectOptions.ignore,capacity:projectOptions.capacity,
+ include_skills:projectOptions.include_skills,trust_instructions:projectOptions.trust_instructions
 };
 const change={expected_version:z.int().nonnegative(),operation_id:z.uuid()};
 const start={task:jobInput.shape.task.optional(),draft:z.strictObject({
@@ -63,9 +64,9 @@ export function localWorkspace(input:unknown){
  if(q.op==='preview'){
   const bundle=alias(q),prior=lookupWorkspace(bundle),version=prior?.version??0;
   const scope=q.file_scope===undefined&&prior&&!('revoked' in prior)?prior.file_scope:q.file_scope;
-  const {files,bytes,skipped,restricted,warnings,warning_count,identity,notes,ignore}=readProjectSource(q.folder,
+  const {files,bytes,skipped,restricted,warnings,warning_count,identity,notes,note_count,ignore}=readProjectSource(q.folder,
    {...q,selected:scope?.map(file=>({file})),preview:true});
-  return {bundle,version,identity,count:files.size,bytes,skipped,restricted,warnings,warning_count,notes,suggestions:ignore,files:[...files.keys()]};
+  return {bundle,version,identity,count:files.size,bytes,skipped,restricted,warnings,warning_count,notes,note_count,suggestions:ignore,files:[...files.keys()]};
  }
  const {operation_id,expected_version}=q;
  const previous=operationResult(store(),domain,operation_id,q);
@@ -78,7 +79,9 @@ export function localWorkspace(input:unknown){
  if(q.task&&q.draft||q.op==='use'&&!q.task&&!q.draft)fail('请填写新任务，或选择一份未绑定的草稿');
  const source=q.op==='save'?q:existing(q.bundle,expected_version);
  requireSite(source);
- const {folder,assistant_id,provider,access,mode,notes,ignore,capacity,destination:target}=source;
+ const {folder,assistant_id,provider,access,mode,ignore,capacity,destination:target}=source;
+ const trust_instructions=source.trust_instructions===true;
+ const notes=trust_instructions?[]:source.notes;
  const bundle=alias(source);
  const draft=q.draft&&read(q.draft.job_id);
  if(draft&&(!canBindDraft(draft)||draft.provider!==provider||(draft.assistant_id??'default')!==assistant_id||
@@ -98,12 +101,13 @@ export function localWorkspace(input:unknown){
  const conflict=fileScopeIssue(scope,selected_files);
  if(conflict)fail(conflict);
  const {files,identity,bytes,skipped}=readProjectSource(folder,
-  {expectedIdentity:source.identity,notes,ignore,capacity,include_skills,selected:selected_files});
+  {expectedIdentity:source.identity,notes,ignore,capacity,include_skills,trust_instructions,selected:selected_files});
  if(!files.size)fail('没有可导入的文件，请检查忽略规则或选择其他目录');
  const version=expected_version+Number(q.op==='save');
  const w=workspaceSchema.parse({folder:path.resolve(folder),bundle,assistant_id,provider,destination:target,file_scope,
   identity,access,mode,public_search:source.public_search??(retained?.assistant_id===assistant_id&&retained?.provider===provider&&
-   retained?.destination===target&&retained?.public_search===true),notes,ignore,capacity,include_skills,version,updated:Date.now(),count:files.size,bytes});
+   retained?.destination===target&&retained?.public_search===true),notes,ignore,capacity,include_skills,trust_instructions,
+  version,updated:Date.now(),count:files.size,bytes});
  const receipt={ok:true,bundle,version,count:files.size,bytes,skipped,warning_count:files.copy_report?.warning_count??0};
  const approval=(s:Store)=>{
   // A site may have been edited while the scan ran on the disk worker.

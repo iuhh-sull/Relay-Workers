@@ -36,11 +36,11 @@ with (home/'calls.jsonl').open('a') as f: print(json.dumps(args),file=f)
 slot='relay-workers@relay-local-v2'
 market='relay-local-v2'
 catalog=Path(os.environ['LOCALAPPDATA'])/'CodexWorkersV2'/market
-dest=home/'plugins/cache'/market/'relay-workers/2.2.2'
+dest=home/'plugins/cache'/market/'relay-workers/2.2.3'
 if args==['plugin','list','--marketplace',market,'--json']:
  if os.getenv('LIST_FAILURE'): sys.exit(2)
  source=catalog if not os.getenv('OTHER_MARKET') else home/'foreign'
- row=dict(pluginId=slot,installed=True,enabled=True,version='2.2.2',
+ row=dict(pluginId=slot,installed=True,enabled=True,version='2.2.3',
      source=dict(source='local',path=str(source/'plugins/relay-workers')),
      marketplaceSource=dict(sourceType='local',source=str(source)))
  print(json.dumps({'installed':[row] if dest.is_dir() else []}))
@@ -52,7 +52,7 @@ elif args==['plugin','marketplace','add',str(catalog),'--json']:
 elif args==['plugin','add',slot,'--json']:
  assert (home/'market').exists()
  shutil.copytree(catalog/'plugins/relay-workers',dest)
- print(json.dumps({'pluginId':slot,'version':'2.2.2','installedPath':str(dest)}))
+ print(json.dumps({'pluginId':slot,'version':'2.2.3','installedPath':str(dest)}))
 elif args==['plugin','remove',slot]:
  assert (home/'.fixture').exists()
  (home/'disabled').touch()
@@ -125,7 +125,7 @@ class WindowsDeployment(unittest.TestCase):
         (self.package/'marketplace.json').rename(catalog/'marketplace.json')
         self.plugin = self.package/'plugins/relay-workers'
         (self.plugin/'.codex-plugin').mkdir(parents=True)
-        (self.plugin/'.codex-plugin/plugin.json').write_text('{"name":"relay-workers","version":"2.2.2"}')
+        (self.plugin/'.codex-plugin/plugin.json').write_text('{"name":"relay-workers","version":"2.2.3"}')
         (self.plugin/'.mcp.json').write_text('{"mcpServers":{"relay-workers-v2":{"command":"node"}}}')
         (self.plugin/'profiles.json').write_text('{"fixture":1}')
         (self.plugin/'server.mjs').write_text(f'console.log("{URL}" + (process.argv[3] ? "#"+process.argv[3] : ""))')
@@ -138,7 +138,7 @@ class WindowsDeployment(unittest.TestCase):
         (self.bin/'node.exe').symlink_to(NODE)
         write_exe(self.bin/'codex.exe', FAKE_CODEX)
         write_exe(self.bin/'wsl.exe', FAKE_WSL)
-        self.dest = self.cli_home/'plugins/cache/relay-local-v2/relay-workers/2.2.2'
+        self.dest = self.cli_home/'plugins/cache/relay-local-v2/relay-workers/2.2.3'
         self.market = self.store/'relay-local-v2'
         self.source = self.market/'plugins/relay-workers'
         self.env = dict(HOME=str(self.home), USERPROFILE=str(self.home), LOCALAPPDATA=str(self.local),
@@ -257,7 +257,7 @@ foreach($bad in @('  ', 'test key', "test`tkey", "test`nkey")){
         self.invoke('-Action','Install')
         legacy.unlink()
         reg['tool_timeout_sec']=150
-        (self.plugin/'.codex-plugin/plugin.json').write_text('{"name":"relay-workers","version":"2.2.2","description":"新版文字"}')
+        (self.plugin/'.codex-plugin/plugin.json').write_text('{"name":"relay-workers","version":"2.2.3","description":"新版文字"}')
         set_registration()
         self.invoke('-Action','Update')
         backup=next(self.store.glob('runtime-backup-*'))
@@ -352,7 +352,7 @@ foreach($bad in @('  ', 'test key', "test`tkey", "test`nkey")){
 
     def test_live_workbench_and_management(self):
         if os.getenv('RELAY_TEST_RELEASE_ZIP') == '1':
-            archive = ROOT/'dist/Relay-Workers-2.2.2.zip'
+            archive = ROOT/'dist/Relay-Workers-2.2.3.zip'
             checks = (archive.parent/'SHA256SUMS').read_text().splitlines()
             expected = {name:digest for digest,name in (line.split('  ',1) for line in checks)}
             self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(),expected[archive.name])

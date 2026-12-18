@@ -6,7 +6,7 @@ import {paused} from '../orchestration/scheduler.js';
 import {rehearsal} from '../core/variant.js';
 import {allowedTools,toolSummary,inventory} from '../permissions/live-tools.js';
 import {scopedJob} from '../permissions/toolset.js';
-import {activeIssue} from '../permissions/active.js';
+import {activeIssue,projectAccess} from '../permissions/active.js';
 import {windowCount,threshold} from '../context/index.js';
 import {choice,commandDigest} from '../runtime/command-review.js';
 import {processSummary} from './process-settings.js';
@@ -40,7 +40,7 @@ export function liveDetail(r:RecordJob,live:boolean,key:unknown,after:unknown){
  const fields={
   ...recordState(s,id),event:r.event,updated:r.updated,usage:r.meter,activity:r.activity.slice(-4),history:r.activity,
   interactions:r.interactions??0,preview_text:r.preview_text,retry:r.retry,limit:r.limit,error:r.error,
-  partial_text:r.partial_text,permission_notice:r.context?.permissionNotice,scope_conflict:activeIssue(r),
+  partial_text:r.partial_text,permission_notice:r.context?.permissionNotice,scope_conflict:activeIssue(r),workspace_notice:projectAccess(r).notice,
   tool_status:rehearsal?undefined:toolSummary(r),workspace_sync:workspaceSyncInfo(r),process_settings:processSummary(r),
   command_review:commandReview(r,effective.command_review),tools:effective.tools,network:effective.network,level:access(effective),
   paused:paused(id),capabilities:caps,turnId:caps.turnId,window:windowCount(r),threshold:threshold(r),reminder:r.context?.reminder,

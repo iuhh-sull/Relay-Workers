@@ -115,7 +115,7 @@ export function commitDraft<T>(r:RecordJob,q:Pick<Payload,'expected_version'|'re
    if(workspaceVersion!==undefined)next.context!.extensions=loadInstructions(instructionScope(next),files);
    if(prior.schedule)next.schedule={...prior.schedule,input_bytes:size};
    const result=publish(s,next);
-   requireActive(next);
+   requireActive(next,'workspace');
    if(exists(target))fail('已有同名快照，请核对原任务');
    fs.renameSync(temp,target);sealed=true;
    const entry=put(s,next,q.expected_version,now);

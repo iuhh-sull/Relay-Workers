@@ -6,11 +6,12 @@ import {applyLiveSettings,needsRestart,prepareRestart,requested as requestedSett
 import {destinationNotice} from '../shared/gateway.js';
 import {sandboxSettings} from './application/sandbox.js';
 import {CapabilityDenied,deniedOperation} from './permissions/denial.js';
-import {allowedTools,availableFrom,inventory,liveTools,toolInventory,toolPolicy,maximum} from './permissions/live-tools.js';
+import {allowedTools,automaticExecution,availableFrom,inventory,liveTools,toolInventory,toolPolicy,maximum} from './permissions/live-tools.js';
+import {DynamicSteps} from './runtime/dynamic-steps.js';
 import {activeNames,isBox,level,describeTools,scopedJob} from './permissions/toolset.js';
 import type {Permit} from './providers/box-adapter.js';
 import {deliveryNote} from './runtime/delivery-note.js';
-import {activeIssue,requireActive} from './permissions/active.js';
+import {activeIssue,projectAccess,requireActive} from './permissions/active.js';
 import {tryTurn} from './orchestration/leases.js';
 import fs from 'node:fs';
 import {rehearsal} from './core/variant.js';
@@ -47,10 +48,12 @@ export function preview(r:RecordJob){
  const files=snapshot(r,{lazy:true});
  const resources=!rehearsal?sandboxSettings():undefined;
  const automatic=automaticDestinations(r);
+ const notice=projectAccess(r).notice;
  if(!rehearsal)r={...r,job:scopedJob(r.job,allowedTools(r))};
  return safe(['\n     Codex   /   外部任务确认\n',rehearsal?'本地演练 · 不访问站点，不运行命令':'站点   '+new URL(config.providers[r.provider].baseURL).host+'     '+r.model+'    effort '+(r.job.effort??'default'),
  rehearsal?'':destinationNotice(r.context?.configSnapshot??config.providers[r.provider],!!files.size)?.text??'',
  rehearsal?'':cliEffortNotice(r.job.effort),
+ ...(notice?[notice]:[]),
  '角色   '+r.job.role+'     任务 '+r.id,
  r.context?.copyReport?.warning_count?'副本   已带入 '+r.context.copyReport.warning_count+' 项建议检查的文件，详情见工作台「本次范围」':'','外发   '+r.job.classification+'    搜索 '+r.job.network,
  '权限   '+(access(r.job)==='exec'?'隔离容器内命令执行，可访问镜像中全部工具':access(r.job)||'纯文本')+'   '+r.job.tools.join(', '),
@@ -157,6 +160,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
  const compactInput=new CompactInput(),options=settings(r);
  let settingsRetryAt=0;
  const keys=new KeyBuffer(),guard=new ExecutionGuard();
+ const steps=new DynamicSteps();
  const journalCalls=new Map<string,string>();
  const evidence:any[]=[...(wake?.evidence??[])];
  let switching=false,stage='隔离环境初始化',box:Box|undefined;
@@ -310,7 +314,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
   const nativeExec=(choice:typeof desired,report:typeof info)=>
    !rehearsal&&choice.run==='allow'&&choice.read_file&&choice.list_files&&choice.write_file&&
    report.command_isolation===true&&report.native_exec===1;
-  const launch={native_exec:nativeExec(desired,info),structured:desired.run==='confirm',tool_gate:!rehearsal,initial:!wake,model:r.model,effort:r.job.effort,cli:r.context?.configSnapshot?.cli,
+  const launch={native_exec:nativeExec(desired,info),dynamic_steps:nativeExec(desired,info)&&automaticExecution(r),structured:desired.run==='confirm',tool_gate:!rehearsal,initial:!wake,model:r.model,effort:r.job.effort,cli:r.context?.configSnapshot?.cli,
    native_skills:rehearsal?undefined:nativeTaskSkills(r,files),
    search:desired.web_search,access:declaredAccess(desired,info),confirmedPrompt:wake?.prompt??instructions(rehearsal?r:{...r,job:scopedJob(r.job,desired)},files)};
   if(!rehearsal){
@@ -322,6 +326,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    const inv=inventory(r);
    if(!inv||!Array.isArray(methods))return;
    const names=availableFrom(methods);
+   inv.dynamicSteps=launch.dynamic_steps&&methods.includes('relay_step');
    if(inv.ready&&JSON.stringify(names)===JSON.stringify(inv.declared))return;
    inv.ready=true;inv.declared=names;
    note(r,'box 已连接 · '+names.join('、'));
@@ -415,6 +420,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      }
      firstTransfer=false;
      guard.commit(out,checks);x.committed=true;
+     steps.commit(out);
      // A yielded cell can still reach its next already-authorized operation.
      permits=permits.filter(p=>guard.awaiting(p)).concat(checks);
      retireWork(r);
@@ -470,7 +476,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     if(!r.context?.workPoint)fail('未生成可恢复的工作副本');
     persist(r);checkpointJob(id,undefined,request.operation);
     const target=allowedTools(r);
-    const confirmedPrompt=handoffText({...r,job:scopedJob(r.job,target)},5000)+'\n'+describeTools(target)+
+    const confirmedPrompt=handoffText({...r,job:scopedJob(r.job,target)},5000)+'\n'+describeTools(target,undefined,false,target.run==='allow'&&automaticExecution(r))+
      '\n用户已确认重载本任务。保留原进度，不重放任何已完成操作。'+
      (r.context.awaitingInput?'仅继续尚未执行的步骤。':'只确认接续，等待用户下一条指令。');
     const fresh={...launch,initial:false,structured:target.run==='confirm',search:target.web_search,access:level(target),confirmedPrompt};
@@ -478,6 +484,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     const report=await candidate.info(target.run!=='off');
     fresh.access=declaredAccess(target,report);
     fresh.native_exec=nativeExec(target,report);
+    fresh.dynamic_steps=fresh.native_exec&&automaticExecution(r);
     if(!['codex','codex-code-mode-host'].every(n=>report.available.includes(n))||fresh.structured&&report.structured_commands!==1)
      fail('新镜像缺少必需的执行组件');
     await candidate.stage(copies,{r,base:files});
@@ -491,7 +498,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      completeRollover(next,confirmedPrompt);
      next.context!.lastHandoff.reason='tools';
      next.context!.toolRuntime={...toolInventory(report,fresh.structured,!!view),workspaceSync:1,nativeExec:fresh.native_exec,declared,ready:true,
-      applied:version,reload:{operation:request.operation,state:'applied'}};
+      dynamicSteps:fresh.dynamic_steps&&!!ready.methods?.includes('relay_step'),applied:version,reload:{operation:request.operation,state:'applied'}};
      next.context!.terminal={...next.context!.terminal,switching:false};
      delete next.context!.awaitingInput;delete next.context!.permissionNotice;
      if(next.result)next.previous={reply:next.reply??0,result:next.result};
@@ -714,7 +721,16 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    const ended=batch.at(-1)?.end;
    let event;
    const extra:Record<string,unknown>=approvalExpired?{approval_timeout:true}:{};
-   if(permit){
+   if(permit?.method==='relay_step'){
+    const decision=steps.decide(permit.request,liveTools(r),
+     !hold&&!paused()&&!cancelled(id)&&!ctrl.signal.aborted&&!restricted()&&!guard.conflicted&&read(id).revision===r.revision);
+    extra.permit={execution_id:permit.execution_id,allow:decision.allow};
+    extra.step_reply=decision.reply;
+    if(decision.permit)permits.push(decision.permit);
+    if(decision.callId&&decision.preview)persist(r,undefined,[{kind:'execution',linkedCall:decision.callId,
+     data:{state:'resolved',preview:decision.preview}}]);
+    permit=undefined;
+   }else if(permit){
     const {method,execution_id,arguments_sha256}=permit;
     const latest=liveTools(r);
     const index=permits.findIndex(a=>a.name===method&&a.digest===arguments_sha256);
@@ -814,7 +830,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    if(!current&&r.summary&&r.status==='running'&&!permit&&!review&&guard.finishIdleCells()){
     // A terminal answer ends the batch. Revoke any unused gates before
     // exporting. A later CLI wait may still read its own cell output.
-    permits=[];state();
+     permits=[];steps.retain(()=>false);state();
     note(r,'命令已结束，部分工具输出尚未由模型取回');
    }
    if(!current&&r.summary&&r.status==='running'&&!guard.uncertain){
@@ -904,6 +920,8 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      }
     }
     const results=guard.reconcile(body.input);
+    steps.retain(id=>guard.activeCell(id));
+    permits=permits.filter(p=>guard.awaiting(p));
     if(saveFailed)fail('请先核对未保存的成果');
     if(compact){
      if(r.context?.nativeCompact?.boundary===boundary(r)&&!results.length){

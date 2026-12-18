@@ -636,6 +636,10 @@ button.jobMore {position:absolute;right:4px;top:3px;height:34px;width:34px;paddi
 #workEditor .workProposal,#workHint {color:var(--ink)}
 #workFiles pre {max-height:190px;overflow:auto;padding:8px;font-size:13px}
 #workEditor input[type=checkbox] {width:auto;flex:none}
+.workTrust {margin-block:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--layer)}
+.workTrust>.wrap {justify-content:space-between;margin:0}
+.workTrust:has(input:checked) {border-color:var(--accent)}
+#fields .workTrust small {margin:4px 0 0}
 .copyReport {min-width:0;overflow-wrap:anywhere}
 .copyReport ul {list-style:none;padding:0 6px;margin:4px 0;max-height:14rem;overflow:auto}
 .copyReport li {display:flex;flex-wrap:wrap;gap:3px 12px;align-items:baseline;padding:7px 0;border-top:1px solid var(--line)}

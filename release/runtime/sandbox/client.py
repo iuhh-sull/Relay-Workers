@@ -120,6 +120,9 @@ def arguments(q, port, event_id, command_socket=None, tool_socket=None):
     native = q.get('native_exec', False)
     if type(native) is not bool or native and (q.get('access') != 'exec' or structured or not tool_socket):
         raise ValueError('native execution requires a gated execution copy')
+    dynamic = q.get('dynamic_steps', False)
+    if type(dynamic) is not bool or dynamic and not native:
+        raise ValueError('dynamic steps require gated native execution')
     settings={
         'model_provider':'relay','model_providers.relay.name':'Relay',
         'model_providers.relay.base_url':'http://127.0.0.1:%s/v1'%port,
@@ -160,6 +163,8 @@ def arguments(q, port, event_id, command_socket=None, tool_socket=None):
             settings['mcp_servers.box.args'].append(command_socket or '')
         if tool_socket:
             settings['mcp_servers.box.args'].append(tool_socket)
+        if dynamic:
+            settings['mcp_servers.box.args'].append('--dynamic-steps')
         if os.environ.get('RELAY_PRIVATE_LOOPBACK') == '1':
             settings['mcp_servers.box.args'].append('--private-loopback')
         settings['mcp_servers.box.tool_timeout_sec']=86400
@@ -170,6 +175,7 @@ def arguments(q, port, event_id, command_socket=None, tool_socket=None):
         allowed=['list_files','read_file','view_image']
         if q['access'] in ('write','exec'):allowed.extend(['write_file','edit_file','apply_patch'])
         if q['access']=='exec':allowed.append('run')
+        if dynamic:allowed.append('relay_step')
         for tool in allowed:settings['mcp_servers.box.tools.'+tool+'.approval_mode']='approve'
     args=['/usr/local/bin/codex','--sandbox','danger-full-access' if native else 'read-only',
           '--model',q['model'],'--cd','/work','--ask-for-approval','never' if native else 'on-request']
@@ -264,12 +270,28 @@ class CommandGate:
             raise ValueError('invalid command decision')
         return decision['allow']
 
-    def answer(self, allow, expired=False):
+    def step_packet(self, q):
+        # Bind the preflight return value to the same authenticated request.
+        # A normal execution permit can only receive a one-byte decision.
+        if self.pending.get('method') != 'relay_step':
+            if 'step_reply' in q:
+                raise ValueError('unexpected step reply')
+            return None
+        reply = q.get('step_reply')
+        if not isinstance(reply, str) or not 0 < len(reply.encode()) <= 120000:
+            raise ValueError('invalid step reply')
+        data = json.loads(reply)
+        fields = {'name', 'args'} if q['permit']['allow'] else {'error'}
+        if not isinstance(data, dict) or set(data) != fields:
+            raise ValueError('step reply does not match decision')
+        return b'S' + reply.encode()
+
+    def answer(self, allow, expired=False, *, step=None):
         peer = self.peer
         self.peer = self.pending = self.checked = None
         with peer:
             try:
-                peer.sendall(b'T' if expired else b'1' if allow else b'0')
+                peer.sendall(step if step is not None else b'T' if expired else b'1' if allow else b'0')
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
@@ -449,6 +471,9 @@ class Terminal:
                 raise ValueError('no tool gate')
             permits.checked = True
             permits.validate(permit)
+            step = permits.step_packet(q)
+        elif 'step_reply' in q:
+            raise ValueError('step reply without a permit request')
         interrupt = q.get('interrupt')
         if interrupt and permits and interrupt in self.running:
             pathlib.Path(self.home.name, 'stop-' + interrupt).touch(mode=0o600)
@@ -518,7 +543,8 @@ class Terminal:
                     else:
                         self.running.discard(event['execution_id'])
             if permit is not None:
-                permits.answer(permit['allow'] and not self.server.disconnected.is_set())
+                connected = not self.server.disconnected.is_set()
+                permits.answer(permit['allow'] and connected, step=step if connected else None)
             results = [e for e in results if e.get('tool') != 'box_catalog']
         return dict(request=request, events=results, box_methods=getattr(self, 'catalog', None),
                     terminal=base64.b64encode(out).decode(),

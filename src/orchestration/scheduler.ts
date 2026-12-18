@@ -1,5 +1,5 @@
 import {equalContent} from '../permissions/file-content.js';
-import {instructionIssue,destinationIssue} from '../permissions/active.js';
+import {instructionIssue,destinationIssue,projectAccess} from '../permissions/active.js';
 import {enforceCeiling,scopeConflict} from '../permissions/assistant.js';
 import {randomUUID} from 'node:crypto';
 import fs from 'node:fs';
@@ -296,7 +296,7 @@ export function dispatch(now=Date.now(),resources:Resources={}){
   try{
    validate(r.job);
    const files=snapshot(r);
-   if(r.job.bundle){
+   if(r.job.bundle&&!projectAccess(r).notice){
     const current=inputs(r.job);
     if(current.size!==files.size||[...files].some(([k,v])=>!equalContent(current.get(k),v)))fail('输入已变化');
    }

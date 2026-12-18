@@ -82,6 +82,7 @@ export const taskWords:Record<string,string>={
  '当前客户端未声明该工具':'This client did not declare the tool.',
  '工具名称或命名空间不匹配':'The tool name or namespace does not match.',
  '参数与当前工具格式不兼容':'The arguments do not match this tool’s format.',
+ '此表达式暂不支持，请使用具名本地工具，或在副本内用 Python 或 Bash 处理数据':'Unsupported expression. Call a local tool by name or process data with Python or Bash in the copy.',
  '隔离区缺少工具或依赖':'A tool or dependency is missing from the sandbox.',
  '本次授权已关闭':'Permission is off for this task.',
  '当前模式不支持该工具':'This mode does not support the tool.',

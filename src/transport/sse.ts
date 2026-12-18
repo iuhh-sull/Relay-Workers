@@ -146,7 +146,7 @@ export async function readEvents(res:Response,opts:Options):Promise<Completed>{
     return change.item;
    }catch(e){
     if(!(e instanceof CapabilityDenied)||!opts.job||e.reason==='uncertain'||e.reason==='changed')throw e;
-    const denial=deniedOperation(opts.job,e.kind(it.type),live.available,live.version,live.declared,live.nativeExec,codeMode(tools));
+    const denial=deniedOperation(opts.job,e.kind(it.type),live.available,live.version,live.declared,live.nativeExec,codeMode(tools),live.dynamicSteps);
     const failed=failureCall(it,tools,denial);
     changes.set(it,failed);
     denials.push(denial);

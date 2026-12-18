@@ -176,6 +176,10 @@ export function excludedNotice(x:Detail['excluded']){
   return x?`<p class="alert">部分文件未回收。受限 ${e(x.restricted)} 项，超出容量或数量 ${e(x.limits)} 项，读取失败 ${e(x.unreadable)} 项。未确认删除项。可先下载可用成果，终端在线时可让助手整理后重新提交。</p>`:''
 }
 export function banner(d:Detail,elapsed:number) {
+  const notice=d.workspace_notice?`<div class="alert" role="status">${e(t(d.workspace_notice))}</div>`:''
+  return taskBanner(d,elapsed)+notice
+}
+function taskBanner(d:Detail,elapsed:number) {
   if(d.can_reopen&&d.status==='completed'&&!d.live&&(!d.bucket||d.bucket==='main'))
     return `<div class="alert" role="status">${t('已保存答复和副本。发送下一条消息时才会唤醒助手。')} ${btn('reopen','继续此任务','','primary')}</div>`
   if(d.reopen_blocked&&d.status==='completed'&&!d.live&&(!d.bucket||d.bucket==='main')){

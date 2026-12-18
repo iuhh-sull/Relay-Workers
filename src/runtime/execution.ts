@@ -47,6 +47,7 @@ export class ExecutionGuard {
   return true;
  }
  awaiting(permit:Permit){return !!permit.callId&&this.cells.has(permit.callId)}
+ activeCell(callId:string){return this.cells.has(callId)}
  /** Link a one-use permit to its authenticated bridge request. */
  grant(executionId:string,permit:Permit){
   if(permit.callId)this.unissued.delete(permit.callId);

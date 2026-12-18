@@ -5,6 +5,41 @@ import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {ptyFixture,until} from './pty-fixture.mjs'
 
+test('修改设置后可启动原草稿，撤销后原会话能继续但不能读回本机目录',{timeout:32000},async t=>{
+  const f=await ptyFixture(t)
+  const folder=fs.mkdtempSync(path.join(import.meta.dirname,'project-detached-'))
+  t.after(()=>fs.rmSync(folder,{recursive:true,force:true}))
+  const provider='fixture',bundle='detached'
+  const {destination}=f.api.localWorkspace({op:'list'}).sites.find(s=>s.provider===provider)
+  const save=(expected_version,extra)=>f.api.localWorkspace({op:'save',provider,bundle,folder,destination,
+    mode:'confirm',access:'read',expected_version,operation_id:randomUUID(),...extra})
+  fs.writeFileSync(path.join(folder,'draft.txt'),'SNAPSHOT')
+  fs.writeFileSync(path.join(folder,'AGENTS.md'),'Read project rules')
+  const draft=save(0,{task:'Review the original copy'})
+  f.track(draft.job_id)
+  fs.writeFileSync(path.join(folder,'draft.txt'),'HOST EDIT')
+  save(1,{ignore:'draft.txt',trust_instructions:true})
+  const {page}=await f.open('项目已调整')
+  await page.locator('#banner').filter({hasText:'可继续使用原副本'}).waitFor()
+  assert.equal(f.requests.length,0)
+  assert.equal(await page.locator('[data-do=syncWorkspace]').count(),0)
+  await page.click('#content [data-do=confirm]')
+  await page.click('#submit')
+  await until(()=>f.record().status==='answered',10000)
+  assert.equal(fs.readFileSync(path.join(f.work,'draft.txt'),'utf8'),'SNAPSHOT')
+  assert.ok(!fs.existsSync(path.join(f.work,'AGENTS.md')))
+  f.api.localWorkspace({op:'revoke',bundle,expected_version:2,operation_id:randomUUID()})
+  await page.click('#tabs [data-arg=chat]')
+  await page.locator('#send').filter({hasText:'发送'}).waitFor()
+  await page.fill('#message','Continue with this copy')
+  await page.press('#message','Enter')
+  await until(()=>f.record().reply===2,10000)
+  assert.equal(f.record().id,draft.job_id)
+  assert.equal(f.requests.length,2)
+  assert.equal(fs.readFileSync(path.join(folder,'draft.txt'),'utf8'),'HOST EDIT')
+  assert.deepEqual(f.errors,[])
+})
+
 test('一次点击导入并开始，直接进入原任务官方 CLI，无需第二次确认',{timeout:36000},async t=>{
   const f=await ptyFixture(t)
   const folder=fs.mkdtempSync(path.join(import.meta.dirname,'project-pty-'))
