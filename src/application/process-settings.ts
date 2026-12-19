@@ -2,7 +2,9 @@ import {computeSchema,computeProfile} from '../config/compute.js';
 import {recoverySource} from './recovery-source.js';
 import {reopenInfo,usedLimit} from './reopen.js';
 import {z} from 'zod';
+import {randomUUID} from 'node:crypto';
 import {effortSchema,modelSchema} from '../config/fields.js';
+import {retryFields} from '../config/runtime.js';
 import {sitePolicy} from '../config/site-access.js';
 import {rehearsal} from '../core/variant.js';
 import {fail} from '../core/errors.js';
@@ -18,12 +20,15 @@ const write={job_id:z.uuid(),operation_id:z.uuid(),revision:z.int().positive(),e
  settings_token:z.string().regex(/^[a-f0-9]{64}$/)};
 const schema=z.discriminatedUnion('op',[
  z.strictObject({op:z.literal('get'),job_id:z.uuid()}),
+ z.strictObject({op:z.literal('retry_mode'),job_id:z.uuid(),...retryFields,
+  expected_version:z.int().nonnegative().optional(),operation_id:z.string().trim().min(1).max(128).default(randomUUID)}),
  z.strictObject({...write,op:z.literal('raise_limits'),limits:z.strictObject({
   timeout:z.int().positive().optional(),max_turns:z.int().positive().optional(),token_budget:z.int().positive().optional()
  })}),
  z.strictObject({...write,op:z.literal('discard')}),
  z.strictObject({...write,op:z.literal('set'),compute:computeSchema.optional(),model:modelSchema,effort:effortSchema.nullable(),
   timeout:jobInput.shape.timeout,max_turns:jobInput.shape.max_turns,token_budget:jobInput.shape.token_budget,
+  ...retryFields,retry_mode:retryFields.retry_mode.optional(),
   idle:z.boolean(),idle_minutes:z.int().min(1).max(10000),
   instructions:z.union([z.literal('keep'),z.literal('off'),portableSchema,
     z.strictObject({assistant_version:z.int().nonnegative()})]).default('keep')})
@@ -38,7 +43,7 @@ function editable(r:RecordJob){
 export function processSummary(r:RecordJob){
  if(!editable(r))return;
  const pending=requested(r);
- return {pending:Object.keys(pending?.changes??{}),restart:!!pending&&needsRestart(pending.changes)};
+ return {pending:Object.keys(pending?.changes??{}),restart:!!pending&&(!!pending.upgrade||needsRestart(pending.changes))};
 }
 function form(r:RecordJob){
  if(r.status==='completed'){
@@ -62,7 +67,11 @@ export function localProcessSettings(input:unknown){
  if(q.op==='get')return form(read(id));
  return mutate(id,s=>once(s,id,q.operation_id,['process_settings',q],()=>{
   const r=read(id),pending=requested(r,s);
-  if(r.revision!==q.revision||q.settings_token!==settingsToken(r,pending))
+  if(q.op==='retry_mode'){
+   head(s,id,q.expected_version);
+   if(pending?.upgrade)fail('正在切换工作台版本，请稍后再调整重试方式');
+   if(q.retry_mode!=='limited'&&q.retry_limit!==undefined)fail('仅有限重试可指定 retry_limit');
+  }else if(r.revision!==q.revision||q.settings_token!==settingsToken(r,pending))
    fail('本次设置或任务已变化，请刷新核对');
   if(q.op==='raise_limits'){
    head(s,id,q.expected_version);
@@ -90,9 +99,11 @@ export function localProcessSettings(input:unknown){
    return {ok:true,operation_id:q.operation_id,version,state:'discarded'};
   };
   if(q.op==='discard')return discard();
-  const {model,effort,timeout,max_turns,token_budget,idle,idle_minutes,instructions}=q;
-  if(effort==='disabled')fail('请选择推理档位或跟随客户端');
   const before=activeSettings(r);
+  // A narrow command-line edit must preserve all unrelated pending edits.
+  const {model,effort,timeout,max_turns,token_budget,idle,idle_minutes,instructions}=q.op==='retry_mode'?
+   {...before,...pending?.changes,instructions:'keep' as const}:q;
+  if(q.op!=='retry_mode'&&effort==='disabled')fail('请选择推理档位或跟随客户端');
   let profile=Object.hasOwn(pending?.changes??{},'profile')?pending!.changes.profile??null:before.profile;
   if(instructions==='off')profile=null;
   else if(instructions!=='keep'){
@@ -103,8 +114,10 @@ export function localProcessSettings(input:unknown){
     profile=selected;
    }else profile=selectProfile(instructions,0)??null;
   }
-  const compute=q.compute?computeProfile(q.compute):pending?.changes.compute??before.compute;
- const changes=differences(before,{compute,model,effort,timeout,max_turns,token_budget,idle,idle_minutes,profile});
+  const compute=q.op==='set'&&q.compute?computeProfile(q.compute):pending?.changes.compute??before.compute;
+  const retry_mode=q.retry_mode??pending?.changes.retry_mode??before.retry_mode;
+  const retry_limit=q.retry_limit??pending?.changes.retry_limit??before.retry_limit;
+  const changes=differences(before,{compute,model,effort,timeout,max_turns,token_budget,idle,idle_minutes,profile,retry_mode,retry_limit});
   if(!Object.keys(changes).length){
    if(pending)return discard();
    return {ok:true,operation_id:q.operation_id,version:r.event,state:'unchanged'};

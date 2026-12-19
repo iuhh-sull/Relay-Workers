@@ -1,4 +1,4 @@
-# Relay Workers 2.4.0
+# Relay Workers 2.4.1
 
 把项目目录和目标告诉主 Agent。Relay 会筛选文件，在独立副本里分工、修改和测试，保留原项目。成果默认留在任务库，只有事先选择「自动合并到本机项目」才会按授权写回无冲突的文件。
 
@@ -6,7 +6,7 @@
 
 | 你的情况 | 下一步 |
 |---|---|
-| 已装 2.3.1 | 保存任务，正常退出旧工作台后台和使用插件的 Codex。解压到新目录，双击 [一键升级.cmd](windows/一键升级.cmd)，完成后重新打开 Codex。如需恢复，用 [一键回退.cmd](windows/一键回退.cmd)。[查看备份与限制](MIGRATION.md) |
+| 已装 2.4.0 或 2.3.1 | 保存任务，正常退出旧工作台后台和使用插件的 Codex。解压到新目录，双击 [一键升级.cmd](windows/一键升级.cmd)，完成后重新打开 Codex。如需恢复，用 [一键回退.cmd](windows/一键回退.cmd)。[查看备份与限制](MIGRATION.md) |
 | 已有站点和沙箱 | 告诉主 Agent「在 D:/Projects/demo 里检查导出脚本，运行测试，列出改动」。也可直接在首页写任务，点「导入工作区」，选目录和权限后开始 |
 | 首次安装 | 准备好下表中的 Node.js、PowerShell、Codex CLI 和 Ubuntu WSL2 后，解压到新目录，双击 [一键安装.cmd](windows/一键安装.cmd)。脚本检查基础镜像，缺少时下载并验证，注册主端插件后打开工作台。首次登记站点，请用「设置 → 站点与限额」。重新打开 Codex 即可派单 |
 | 先看界面 | 有 Node.js 24+ 和 PowerShell 7 即可双击 **启动本目录新版.cmd**，暂不安装插件和镜像 |
@@ -19,7 +19,39 @@
 
 **配置一次即可**　在工作区展开「子代理、算力与工具镜像」，可更换[工具镜像](IMAGES.md)、调整[并发和资源](COMPUTE.md)，或分开设置[命令行 GPU 与 Blender 渲染](RENDER.md)。任务首次启动会锁定镜像修订版。主端已有工作区只需引用项目名。
 
-**继续和恢复**　工作台使用协议 42。兼容的旧终端会先完成当前答复、保存并核对副本，再由新版按原任务编号继续。遇到未核实的投递或执行，先查看回执。原终端中的未保存状态无法随进程迁移。
+## 主端命令行
+
+已配置站点和隔离环境时，主 Agent 可直接使用 MCP，也可以在解压目录运行以下命令。两种入口共用任务和授权，后台自动启动，无需打开浏览器。已有工作区用 `--bundle demo` 代替 `--folder` 和路径。
+
+```powershell
+$job = node .\relay.mjs run "检查导出脚本并运行测试" --folder "D:/Projects/demo" | ConvertFrom-Json
+$id = $job.job_id
+node .\relay.mjs wait $id
+node .\relay.mjs ask $id "在原副本中修复第一个失败用例"
+node .\relay.mjs wait $id
+node .\relay.mjs collect $id
+```
+
+- 运行 `node relay.mjs list` 查看工作区和站点。多站点时按已授权的范围添加 `--provider 站点编号`。命令退出或等待超时后，任务仍由本机后台管理。收到 `queued` 或 `claimed` 时，先查送达状态，避免重复派单。
+- `wait` 默认等 55 秒。答复预览最多 240 字。用 `node relay.mjs result $id --reply 1 --offset 240 --limit 600` 按需续读，请将示例中的 1 和 240 替换为回执 `answer_page.reply` 和 `answer_page.next_offset`。只有部分内容时查看 `partial_preview`，可用 `result` 加 `--source partial` 分段读取。只关心进展可用 `events` 和 `--after-event`，事件里不附正文。
+- `collect` 默认查看变更。显式加 `--apply` 才请求按项目设置回收。所有命令输出 JSON。运行 `node relay.mjs help` 查看用法。在已安装插件目录也可用 `node server.mjs cli` 加同样的命令。
+- 上游工具片段冲突时优先使用完整终帧，差异仅作诊断。读不到工作区外的文件时，错误会反馈给原会话，可以直接继续追问。
+
+### 持续重试
+
+告诉主 Agent「这个任务断流后一直重试，每轮 5 次」即可。主端用 `worker_run({bundle:"demo",task:"运行测试",retry_mode:"continuous"})`，或在上面的 run 命令加 `--retry continuous`。也可在站点、新建任务或「本次设置」里选择「自动重试 → 持续重试 · 每轮 5 次」。
+
+| 要做什么 | 已有任务的命令 |
+|---|---|
+| 持续重试 | `node relay.mjs retry-mode $id continuous` |
+| 查看轮次和倒计时 | `node relay.mjs status $id` |
+| 只停当前重试，保留终端 | `node relay.mjs stop-retry $id` |
+| 改为最多重试 3 次 | `node relay.mjs retry-mode $id limited --retry-limit 3` |
+| 关闭后续自动重试 | `node relay.mjs retry-mode $id off` |
+
+首发单独计数。每轮 5 次仍遇到断流、503 等临时故障时，会按退避和站点等待要求再开一轮。每次尝试都可能计费。已发送的回复继续接收。模式变更从下一次模型请求生效。身份验证失败、明确额度耗尽、站点禁止重试时保留原因，等待处理。详见[故障处理](TROUBLESHOOTING.md#自动重试与手动恢复)。
+
+**继续和恢复**　工作台使用协议 43。兼容的旧终端会先完成当前答复、保存并核对副本，再由新版按原任务编号继续。遇到未核实的投递或执行，先查看回执。原终端中的未保存状态无法随进程迁移。
 
 ## 常用入口
 
@@ -80,7 +112,7 @@ node.exe --check .\plugins\relay-workers\client.mjs
 
 双击解压根目录的 [打开子代理工作台.cmd](windows/打开子代理工作台.cmd)。启动器优先用 PowerShell 7，找不到时会尝试系统自带的 Windows PowerShell，沿用本机脚本执行策略。管理命令请用 PowerShell 7。仅查看工作台和起草任务可先跳过插件和 WSL。工作台地址只供本机使用。
 
-启动器优先打开已安装的 2.4.0 或 2.3.1 缓存。想直接从这次新解压的目录启动，可运行带 `-Local` 参数的启动器，核对控制台输出的版本和入口路径。
+启动器优先打开已安装的 2.4.1、2.4.0 或 2.3.1 缓存。想直接从这次新解压的目录启动，可运行带 `-Local` 参数的启动器，核对控制台输出的版本和入口路径。
 
 ```powershell
 .\Open-Workbench.ps1 -Local
@@ -137,7 +169,7 @@ node.exe --check .\plugins\relay-workers\client.mjs
 | 任务库、副本、本地记忆与监测记录 | 首次优先 `D:\CodexWorkersV2`，不适用时回到 `%LOCALAPPDATA%\CodexWorkersV2` | 可在「设置 → 保存位置与 WSL」迁到独立空目录。WSL 虚拟磁盘另行管理 |
 | 本机设置、客户端授权和存储位置记录 | `%LOCALAPPDATA%\CodexWorkersV2` | 随 Windows 用户保留 |
 | Windows DPAPI 密钥库 | `%LOCALAPPDATA%\CodexWorkerVaultV2` | 由 Windows DPAPI 按当前用户加密保存（`.dpapi` 与 `.bak`），不随任务目录迁移 |
-| 旧版 1.1.0 数据 | `%LOCALAPPDATA%\CodexWorkers` | 与 2.4.0 完全分开，互不覆盖 |
+| 旧版 1.1.0 数据 | `%LOCALAPPDATA%\CodexWorkers` | 与 2.4.1 完全分开，互不覆盖 |
 
 ## 文档导航
 
@@ -145,7 +177,7 @@ node.exe --check .\plugins\relay-workers\client.mjs
 - 沙箱、调度与排查：[沙箱与材料](SANDBOX.md) · [调度与用量](SCHEDULING.md) · [故障排查](TROUBLESHOOTING.md)
 - 本机网关接入：[本机回环网关与 Magpie](LOCAL-GATEWAY.md) · [Magpie 轮次适配与开源许可](MAGPIE.md)
 - 记忆、扩展与兼容：[本地记忆](MEMORY.md) · [扩展与规则](EXTENSIONS.md) · [配置兼容清单（106 项）](../src/config/COMPATIBILITY.md)
-- 多端接入与运维：[受限客户端指南](clients/README.md) · [架构与接口](ARCHITECTURE.md) · [模块维护](MAINTENANCE.md) · [升级与回退](MIGRATION.md) · [第三方声明](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.4.0)
+- 多端接入与运维：[受限客户端指南](clients/README.md) · [架构与接口](ARCHITECTURE.md) · [模块维护](MAINTENANCE.md) · [升级与回退](MIGRATION.md) · [第三方声明](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.4.1)
 
 ## 已验证范围与限制
 

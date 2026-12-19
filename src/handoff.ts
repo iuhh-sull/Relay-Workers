@@ -30,7 +30,7 @@ function checkTransfer(r:RecordJob,files:Files){
  const source=read(r.from.id);
  if(source.provider!==r.from.provider||source.handoff?.id!==r.id||source.handoff.provider!==r.provider||
     source.event!==proof.source_event||source.status==='cancelled'||cancelled(source.id)||!transferSites(source).includes(r.provider)||
-    source.context?.deadline&&(source.context.deadline!==r.context?.deadline||source.context.deadline<=Date.now()))
+    source.context?.deadline!==r.context?.deadline)
   fail('原任务已变化或接力已撤销，请重新核对');
  const selected=transferFiles(source,[...files.keys()]);
  if([...files].some(([file,b])=>!equalContent(selected.files.get(file),b)))fail('接力文件已变化，请重新预览');

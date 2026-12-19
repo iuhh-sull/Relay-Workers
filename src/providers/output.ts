@@ -14,7 +14,7 @@ export function incomplete(reason:string):never{
  throw new Failure('stream',true,0,false,0,'响应中断 · '+reason)
 }
 export const clientTool=(item:any)=>['custom_tool_call','function_call'].includes(item?.type);
-const identifier=(id:unknown)=>typeof id==='string'&&/^[^\s\x00-\x1f\x7f]{1,256}$/.test(id);
+export const identifier=(id:unknown)=>typeof id==='string'&&/^[^\s\x00-\x1f\x7f]{1,256}$/.test(id);
 const search=(job:Job)=>job.network==='public-search'&&job.tools.includes('research');
 
 // Codex 0.177.4 also carries declarations in structured developer input.

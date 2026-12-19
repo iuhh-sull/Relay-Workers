@@ -1,4 +1,4 @@
-"""Exercise the 2.3.1 upgrade without touching the user's installation or tasks."""
+"""Exercise the 2.4.0 upgrade without touching the user's installation or tasks."""
 import hashlib
 import json
 import os
@@ -8,9 +8,9 @@ import unittest
 import zipfile
 import test_windows as common
 
-OLD = '2.3.1'
+OLD = '2.4.0'
 OLD_PACKAGE = common.ROOT/'dist'/f'Relay-Workers-{OLD}.zip'
-OLD_DIGEST = 'd799f055ceaf26b8a66f75933bd4e2115e16c7e09ce6748bddcfbc0e7ef4b43b'
+OLD_DIGEST = 'e79107b097877be6f11ceb52147f35f8648e03f6a332e78fb3ded19106420b66'
 CLI = common.ROOT/'development/tools/cli-rehearsal/usr/local/bin/codex'
 
 
@@ -57,7 +57,7 @@ class VersionSwitch(unittest.TestCase):
         f.invoke('-Action','Upgrade')
         self.assert_version(common.VERSION)
         f.invoke('-Action','Check')
-        backups=list(f.store.glob('version-backup-2.3.1-*'))
+        backups=list(f.store.glob('version-backup-2.4.0-*'))
         self.assertEqual(len(backups),1)
         for tag in ('cache','source'):
             self.assertEqual((backups[0]/tag/'SHA256SUMS').read_bytes(),
@@ -65,7 +65,7 @@ class VersionSwitch(unittest.TestCase):
         f.invoke('-Action','Rollback')
         self.assert_version(OLD)
         f.invoke('-Action','Check',script=str(self.old/'manage.ps1'))
-        self.assertEqual(len(list(f.store.glob('version-backup-2.4.0-*'))),1)
+        self.assertEqual(len(list(f.store.glob(f'version-backup-{common.VERSION}-*'))),1)
 
     def test_failed_activation_restores_market_and_cli_cache(self):
         f=self.fix
@@ -88,7 +88,7 @@ class VersionSwitch(unittest.TestCase):
         self.assertFalse(list(f.store.glob('version-backup-*')))
         f.invoke('-Action','Upgrade')
         self.assert_version(common.VERSION)
-        backup=next(f.store.glob('version-backup-2.3.1-*'))
+        backup=next(f.store.glob('version-backup-2.4.0-*'))
         (backup/'cache/client.mjs').write_text('damaged')
         f.invoke('-Action','Rollback',fail=True)
         self.assert_version(common.VERSION)

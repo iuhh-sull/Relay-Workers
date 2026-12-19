@@ -41,9 +41,6 @@ export function rebuildBlock(r:RecordJob){
  const c=r.context,info=recoverySource(r);
  if(!c||!info)return;
  if(info.excluded)return '有未回收文件，只能取回已保存的副本';
- if(r.job.max_turns&&r.meter.turns>=r.job.max_turns)return '原任务轮数已用完';
- if(r.job.token_budget&&r.meter.used>=r.job.token_budget)return '原任务 Token 预算已用完';
- if(c.deadline&&Date.now()>=c.deadline)return '原任务已超过时限';
  if(r.retry&&r.retry.nextAt>Date.now())return '请先等待原站冷却结束';
 
  if(messages(r.id).some(m=>m.delivery_id))return '请先核对队首投递结果';

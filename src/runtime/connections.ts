@@ -38,7 +38,7 @@ const bound=new Map<string,Binding>();
 
 function allowed(job:RecordJob,b:Binding,stopping=false){
  const c=job.context;
- return (stopping||!activeIssue(job))&&(!c?.deadline||Date.now()<c.deadline)&&
+ return (stopping||!activeIssue(job))&&
   job.provider===b.provider&&job.model===b.model&&job.job.effort===b.effort&&
   !['started','uncertain'].includes(c?.sdkExecution?.state)&&!job.result?.partial&&
   !b.abort.signal.aborted&&job.backend==='codex'&&job.job.approved_providers.includes(job.provider)&&

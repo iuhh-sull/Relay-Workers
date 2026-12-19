@@ -18,7 +18,7 @@ import {once,operationResult,store,transaction,type Store} from '../storage/data
 import {read,prepareJob} from '../state.js';
 import {commitSubmission} from './submissions.js';
 import {canBindDraft,commitDraft} from './draft-bundle.js';
-import {pendingProposal,projectJob} from './project-intent.js';
+import {jobRetry,pendingProposal,projectJob,projectRequest} from './project-intent.js';
 import {pickFolder} from './storage.js';
 
 const source={
@@ -28,7 +28,7 @@ const source={
  include_skills:projectOptions.include_skills,trust_instructions:projectOptions.trust_instructions
 };
 const change={expected_version:z.int().nonnegative(),operation_id:z.uuid()};
-const start={persistent:jobInput.shape.persistent,model:jobInput.shape.model,effort:jobInput.shape.effort,
+const start={persistent:jobInput.shape.persistent,retry_mode:projectRequest.retry_mode,model:jobInput.shape.model,effort:jobInput.shape.effort,
  role:jobInput.shape.role,timeout:jobInput.shape.timeout,max_turns:jobInput.shape.max_turns,
  token_budget:jobInput.shape.token_budget.optional(),task:jobInput.shape.task.optional(),draft:z.strictObject({
  job_id:z.uuid(),revision:z.int().positive(),expected_version:z.int().positive()
@@ -139,7 +139,7 @@ export function localWorkspace(input:unknown,run?:{domain:string,operation_id:st
    fail('工作区仅支持单站点任务');
   const tools=projectTools(access,mode,w.public_search===true);
   const keepReview=!(q.op==='save'&&mode==='auto')&&draft.job.command_review;
-  const job=jobInput.parse({...draft.job,...tools,persistent:draft.job.persistent??(access==='exec'&&mode==='auto'&&w.persistent_default||undefined),compute:w.compute,bundle,classification:'approved-copy',provider,selected_files,
+  const job=jobInput.parse({...draft.job,...jobRetry(q,draft.job.continuity),...tools,persistent:draft.job.persistent??(access==='exec'&&mode==='auto'&&w.persistent_default||undefined),compute:w.compute,bundle,classification:'approved-copy',provider,selected_files,
    command_review:access==='exec'&&(keepReview||tools.command_review)||undefined});
   validate(job);
   const issue=workspaceIssue(w,job,config.providers[provider]);
@@ -151,7 +151,7 @@ export function localWorkspace(input:unknown,run?:{domain:string,operation_id:st
   const auto_start_requested=requestAutoStart(read(draft.id),files)||pendingAutoStart(draft.id);
   return {...result,auto_start_requested};
  }
- const job=projectJob(w,{selected_files,task:q.task??'检查项目权限',persistent:q.persistent,model:q.model,effort:q.effort,
+ const job=projectJob(w,{selected_files,task:q.task??'检查项目权限',persistent:q.persistent,retry_mode:q.retry_mode,model:q.model,effort:q.effort,
   role:q.role,timeout:q.timeout,max_turns:q.max_turns,token_budget:q.token_budget});
  enforceCeiling(job,provider);
  if(!q.task)return transaction(s=>once(s,domain,operation_id,q,()=>{

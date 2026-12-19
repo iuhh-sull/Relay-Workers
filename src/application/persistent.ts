@@ -27,7 +27,7 @@ export function persistentInfo(r:RecordJob){
   ...(stopped&&value.state!=='complete'?{state:'stopped'}:{}),next_at:due?.at};
 }
 function processReply(id:string,ticket:Ticket,instance:string){
- const s=store(),r=read(id),now=Date.now(),{reply}=ticket;
+ const s=store(),r=read(id),{reply}=ticket;
  const {limit,stages}=planFor(r.job);
  const prior=getLocal<PlanState>(s,record(id))??initial();
  const finish=(state:PlanState['state'],note?:string,move=0,advance=false)=>{
@@ -58,9 +58,9 @@ function processReply(id:string,ticket:Ticket,instance:string){
   r.context?.approval||r.context?.terminal?.pending?.length||r.context?.terminal?.uncertain)return finish('attention','review');
  if(done&&!next)return finish('complete');
  if(!done&&marker!=='[RELAY_CONTINUE]')return finish('attention',marker==='[RELAY_BLOCKED]'?'decision':'progress');
- if(r.limit||r.retry||r.context?.deadline&&now>=r.context.deadline||
-   r.job.max_turns&&r.meter.turns>=r.job.max_turns||r.job.token_budget&&r.meter.used>=r.job.token_budget||
-   prior.advances>=limit)return finish('limit','budget');
+ // Only a real provider limit or the requested stage count holds a new
+ // automatic advance. Per-task reminders do not stop the conversation.
+ if(r.limit||r.retry||prior.advances>=limit)return finish('limit','budget');
  if(activeIssue(r,'workspace'))return finish('attention','permission');
  const zh=/[\u4e00-\u9fff]/.test(r.job.task);
  const prompt=next?(zh?'继续执行下一阶段。\n':'Continue with the next approved stage.\n')+next:

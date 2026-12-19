@@ -114,7 +114,7 @@ export function canRollover(r:RecordJob){
   !c.requirementsOverflow&&['running','answered','interrupted'].includes(r.status)&&!c.terminal?.controlled&&!c.approval&&!c.terminal?.approval&&!c.handoffBlocked&&
   !c.terminal?.uncertain&&!c.terminal?.pending?.length&&
   !c.terminal?.retryable&&!c.paused&&!c.revoked&&!r.result?.export_error&&(c.stalls??0)<2&&
-  (!r.job.max_turns||r.meter.turns<r.job.max_turns)&&(!r.job.token_budget||r.meter.used<r.job.token_budget);
+  (r.backend==='codex'||(!r.job.max_turns||r.meter.turns<r.job.max_turns)&&(!r.job.token_budget||r.meter.used<r.job.token_budget));
 }
 
 export function handoffText(r:RecordJob,reserveBytes=0){

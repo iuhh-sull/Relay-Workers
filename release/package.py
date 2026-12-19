@@ -164,7 +164,7 @@ def main():
     data = {'plugins/relay-workers/' + path: blob for path,blob in current.items()}
     data['LICENSE'] = (root / 'LICENSE').read_bytes()
     data['.agents/plugins/marketplace.json'] = (windows / 'marketplace.json').read_bytes()
-    for name in ('manage.ps1','Install-Relay.ps1','一键安装.cmd','Switch-RelayVersion.ps1','一键升级.cmd','一键回退.cmd','Open-Workbench.ps1','打开子代理工作台.cmd','Maintain-Module.ps1','module-manager.mjs'):
+    for name in ('manage.ps1','relay.mjs','Install-Relay.ps1','一键安装.cmd','Switch-RelayVersion.ps1','一键升级.cmd','一键回退.cmd','Open-Workbench.ps1','打开子代理工作台.cmd','Maintain-Module.ps1','module-manager.mjs'):
         data[name] = (windows / name).read_bytes()
     # Keep the installed-plugin shortcut and the extracted-copy shortcut in sync.
     launcher = data['打开子代理工作台.cmd']

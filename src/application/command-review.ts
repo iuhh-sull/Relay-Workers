@@ -31,7 +31,7 @@ export function reviewCommand(input:unknown){
   }
   if(q.allow){
    requireActive(r);
-   if(paused(id)||r.context?.deadline&&Date.now()>=r.context.deadline)fail('当前任务已暂停或超时，不能批准执行');
+   if(paused(id))fail('当前任务已暂停，不能批准执行');
   }
   return once<Choice>(s,reviewScope(id),q.digest,q,()=>{
    const remembered=q.prefix_length?{prefix_length:q.prefix_length}:{};

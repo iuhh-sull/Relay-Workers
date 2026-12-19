@@ -22,10 +22,10 @@ export class Frames {
  }
  // Finish only the CLI's local exchange. The notice is never committed as
  // model output, a task result, token usage or an execution receipt.
- notice(model:string,text:string){
+ notice(model:string,text:string,label='本机权限提示'){
   this.discardAttempt();
   const item={id:'msg_local_'+randomUUID(),type:'message',role:'assistant',status:'completed',
-   content:[{type:'output_text',text:'【本机权限提示】'+text,annotations:[]}]};
+   content:[{type:'output_text',text:'【'+label+'】'+text,annotations:[]}]};
   const response={id:'resp_local_'+randomUUID(),model,object:'response',created_at:Math.floor(Date.now()/1000)};
   const events=[
    {type:'response.created',response:{...response,status:'in_progress',output:[]}},

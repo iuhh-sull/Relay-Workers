@@ -1,62 +1,64 @@
 import {createParser} from 'eventsource-parser';
 import {classify,Failure,failureEnvelope,withRetryHeaders} from '../limits.js';
 import {fail,type Job} from '../policy.js';
-import {checkItem,checkEnvelope,checkSequence,checkToolIdentity,clientTool,incomplete} from '../providers/output.js';
+import {identifier,checkItem,checkEnvelope,checkSequence,checkToolIdentity,clientTool,incomplete} from '../providers/output.js';
 import {FrameBuffer} from './buffer.js';
-import {adaptCall,adaptedFrames,failureCall,type Permit} from '../providers/box-adapter.js';
-import {codeMode,codeName,codeTarget} from '../providers/declarations.js';
+import {adaptCall,failureCall,type Permit} from '../providers/box-adapter.js';
+import {codeMode} from '../providers/declarations.js';
 import type {LiveTools} from '../permissions/toolset.js';
 import {CapabilityDenied,deniedOperation,type ToolDenial} from '../permissions/denial.js';
-import {isDeepStrictEqual} from 'node:util';
+import {StreamItems,completedFrames,type StreamWarning} from './stream-items.js';
 import type {ResponsePhase} from '../../shared/execution-phase.js';
 
-type Options={diagnostic?:(message:string)=>void,signal:AbortSignal,now:()=>number,job?:Job,tools?:any[],live?:LiveTools,first?:()=>void,preview?:(text:string)=>void,
+type Options={warning?:(issue:StreamWarning)=>void,delivered?:(id:string)=>boolean,diagnostic?:(message:string)=>void,signal:AbortSignal,now:()=>number,job?:Job,tools?:any[],live?:LiveTools,first?:()=>void,preview?:(text:string)=>void,
  feedback?:(body:unknown)=>void,usage?:(usage:any)=>void,signalPhase?:(phase:ResponsePhase)=>void};
 const bytesLimit=12000000;
 export type Completed={frames:string,response:any,permits?:Permit[],denials:ToolDenial[]};
-type Fragment={text:string,done?:string,index?:number,kind:string};
-const messageText=(it:any)=>it.content.map((p:any)=>p.text??p.refusal).join('');
-// Some relays reserialize JSON between argument deltas and the completed
-// call. Compare parsed objects only for JSON arguments, never for code.
-function sameArguments(a:unknown,b:unknown){
- if(a===b)return true;
- try{
-  const left=typeof a==='string'?JSON.parse(a):a,right=typeof b==='string'?JSON.parse(b):b;
-  return !!left&&typeof left==='object'&&!Array.isArray(left)&&isDeepStrictEqual(left,right);
- }catch{return false}
-}
-
 export async function readEvents(res:Response,opts:Options):Promise<Completed>{
  const reader=res.body?.getReader();
  if(!reader)throw withRetryHeaders(new Failure('stream',true,0,false,0,'响应中断 · 站点未返回响应体'),res,opts.now());
  const decoder=new TextDecoder('utf-8',{fatal:true});
- const frames=new FrameBuffer(),finished:any[]=[],pending:any[]=[];
+ const frames=new FrameBuffer(),items=new StreamItems(opts.warning);
  const localCall=(item:any)=>clientTool(item)||!!opts.live&&item?.type==='mcp_call';
- const fragments=new Map<string|number,Fragment>();
- let bytes=0,partial='',id:string|undefined,count=0,deltaText='';
+ let bytes=0,partial='',id:string|undefined,count=0;
  const warnings=new Set<string>();
  function warn(text:string){
   if(!warnings.has(text)){warnings.add(text);opts.diagnostic?.(text)}
  }
- function frame(piece:string,name?:string,plain=false):Completed|undefined{
+ // A gateway can put the only assistant text in an incomplete final
+ // envelope or in output_item.done. Keep that text as a preview only.
+ function previewItems(output:any){
+  if(!opts.job||!opts.preview||!Array.isArray(output))return;
+  const text=output.filter(it=>it?.type==='message'&&(it.role==null||it.role==='assistant')&&Array.isArray(it.content))
+   .flatMap(it=>it.content).map(p=>p?.type==='refusal'?p.refusal:p?.type==='output_text'||p?.type==null?p?.text:undefined)
+   .filter(s=>typeof s==='string').join('');
+  if(text){
+   partial=text.slice(-64000);
+   opts.preview(partial);
+  }
+ }
+ function frame(piece:string,name?:string,plain=false,more=false):Completed|undefined{
   piece=piece.trim();
   if(!piece)return;
   if(piece==='[DONE]')incomplete('未收到完成事件');
   let ev;
   try{ev=JSON.parse(piece)}catch{
+   if(more)return;
    // SSE permits text data. Only an explicit error event may supply a
    // plaintext diagnostic, never a text delta or an untyped broken frame.
    const failure=failureEnvelope(piece,name);
    if(failure)throw classify(0,failure,res.headers,opts.now());
+   if(!plain&&opts.job){items.warn('stream','structure');return}
    incomplete('事件格式不完整')
   }
   for(const rid of [ev?.response?.id,ev?.response_id]){
    if(rid==null)continue;
-   if(typeof rid!=='string'||!rid||id&&rid!==id)fail('响应编号发生变化');
+   if(typeof rid!=='string'||!rid||id&&rid!==id){items.warn('stream','identity');continue}
    id=rid
   }
   const failure=failureEnvelope(ev,name);
   if(failure){
+   previewItems(failure.response?.output??failure.output);
    opts.feedback?.(failure);
    opts.usage?.(failure.response?.usage??failure.usage);
    throw classify(0,failure,res.headers,opts.now())
@@ -67,8 +69,17 @@ export async function readEvents(res:Response,opts:Options):Promise<Completed>{
    opts.usage?.(ev.usage);
    throw new Failure('config',false,0,false,0,'收到 Chat Completions 格式，交互任务需要 /v1/responses 流式接口')
   }
-  if(plain)incomplete('未收到流式完成事件');
-  if(!ev||typeof ev.type!=='string'||!/^([\w.-]{1,120})$/.test(ev.type))incomplete('事件缺少类型');
+  if(plain){
+   if(!opts.job)incomplete('未收到流式完成事件');
+   if(ev?.object==='response'&&ev.status==='completed')ev={type:'response.completed',response:ev};
+   if(ev?.type!=='response.completed')incomplete('未收到流式完成事件');
+   items.warn('stream','structure');
+  }
+  if(ev&&typeof ev==='object'&&ev.type==null&&name?.startsWith('response.'))ev.type=name;
+  if(!ev||typeof ev.type!=='string'||!/^([\w.-]{1,120})$/.test(ev.type)){
+   if(opts.job){items.warn('stream','structure');return}
+   incomplete('事件缺少类型');
+  }
   if(++count>100000)fail('响应事件过多');
   if(count===1)opts.first?.();
   const {type,item,response,output_index:index}=ev;
@@ -77,60 +88,89 @@ export async function readEvents(res:Response,opts:Options):Promise<Completed>{
   opts.signalPhase?.(type.startsWith('response.reasoning')||type==='response.output_item.added'&&item?.type==='reasoning'?'thinking':
     type.startsWith('response.web_search_call.')?'remote_tool':
     type==='response.output_text.delta'||type==='response.refusal.delta'?'responding':'stream');
-  if(index!=null&&(!Number.isSafeInteger(index)||index<0))fail('输出项索引无效');
+  if(index!=null&&(!Number.isSafeInteger(index)||index<0))items.warn('stream','identity');
   if(type==='response.output_text.delta'||type==='response.refusal.delta'){
-   if(typeof ev.delta!=='string')incomplete('文字片段格式错误');
-   deltaText+=ev.delta;
-   partial=(partial+ev.delta).slice(-64000);
-   opts.preview?.(partial)
-  }
-  if(type==='response.output_item.done'||type==='response.output_item.added'){
-   const done=type.endsWith('.done');
-   // A call is never delivered before completion. Defer scope decisions to
-   // the complete response so even a denied call gets its real usage receipt.
-   if(!localCall(item)||!done&&item.type!=='mcp_call')checkItem(item,done,opts.job,opts.tools);
-   if(opts.live&&item?.type==='mcp_call'&&(item.output!=null||item.error!=null||item.approval_request_id!=null))
-    throw new CapabilityDenied('unavailable','uncertain','mapping',item.name,item.type);
-   if(done)finished.push(item);
-   pending.push({item,index,done})
+   items.add(ev);
+   if(typeof ev.delta==='string'){
+    partial=(partial+ev.delta).slice(-64000);
+    opts.preview?.(partial);
+   }
+  }else if(type==='response.output_item.done'||type==='response.output_item.added'||
+    /^response\.(?:function_call_arguments|custom_tool_call_input)\.(?:delta|done)$/.test(type)){
+   // Some providers stream a different ID, name or representation here.
+   // Treat all interim items alike. Only completed output reaches adaptCall.
+   items.add(ev);
   }else if(item!=null){
-   if(type==='response.completed'||type.endsWith('.delta')||type.endsWith('.done')||type.endsWith('.added')){
-    delete ev.item;
-   }else{
-    warn('已略过非标准的中间事件，工具和答复只按完整回执核对');
-    return;
-   }
-  }
-  if(/^response\.(?:function_call_arguments|custom_tool_call_input)\.(?:delta|done)$/.test(type)){
-   const key=ev.item_id??index;
-   if(key==null||ev.item_id!=null&&typeof ev.item_id!=='string')incomplete('缺少工具片段标识');
-   const kind=type.startsWith('response.function')?'function_call':'custom_tool_call';
-   const entry:Fragment=fragments.get(key)??{text:'',index,kind};
-   if(entry.done!==undefined||entry.kind!==kind||entry.index!==index)fail('工具片段顺序或类型冲突');
-   if(type.endsWith('.delta')){
-    if(typeof ev.delta!=='string')incomplete('工具片段格式错误');
-    entry.text+=ev.delta
-   }else{
-    entry.done=kind==='function_call'?ev.arguments:ev.input;
-    if(typeof entry.done!=='string')incomplete('工具参数缺失')
-   }
-   fragments.set(key,entry)
+   items.warn('stream','structure');
+   delete ev.item;
   }
   if(type!=='response.completed'){
    // Interim snapshots are advisory only. Never expose their contents to
    // the CLI or use them to synthesize an output or a tool permit.
-   if(type==='response.in_progress'&&Array.isArray(response?.output)){
+   if(Array.isArray(response?.output)){
     if(response.output.length)warn('已忽略生成中的临时输出，等待完整回执');
     response.output=[];
    }
-   else if(response?.output?.length)fail('完成前收到未校验的整轮输出');
    frames.append('event: '+type+'\ndata: '+JSON.stringify(ev)+'\n\n');
    return
   }
   if(!response||response.status&&response.status!=='completed')incomplete('完成状态不一致');
   opts.usage?.(response.usage);
-  // Some gateways omit finalized messages on the terminal event.
-  if(!response.output?.length&&finished.length&&finished.every(it=>it.type==='message'))response.output=finished;
+  // A terminal event can omit messages even when it includes a tool.
+  // Recover actual assistant text, never a call, from the earlier events.
+  if(Array.isArray(response.output)||response.output==null){
+   response.output??=[];
+   if(!response.output.some((it:any)=>it?.type==='message')){
+    const text=items.finished.filter(it=>{
+     if(it?.type!=='message')return false;
+     try{checkItem(it,true);return true}catch{return false}
+    });
+    if(text.length||items.deltaText){
+     const recovered=text.length?text:[{type:'message',role:'assistant',status:'completed',
+      content:[{type:'output_text',text:items.deltaText,annotations:[]}]}];
+     response.output.unshift(...recovered);
+     items.warn('stream','text');
+    }
+   }
+  }
+  // A gateway may repeat a call or include an incomplete sibling. Keep the
+  // other outputs and never grant a call twice, even across CLI requests.
+  if(opts.live&&Array.isArray(response.output)){
+   const calls=new Map<string,any>(),ids=new Set<string>();
+   const unique=[];
+   for(const [i,it] of response.output.entries()){
+    if(!localCall(it)){
+     try{checkItem(it,true,opts.job,opts.tools)}catch{
+      items.warn('item','structure',i);continue;
+     }
+    }else{
+     const key=it.call_id??(it.type==='mcp_call'?it.id:undefined);
+     if(!identifier(key)||opts.delivered?.(key)){
+      items.warn('item','identity',i);continue;
+     }
+     const prior=calls.get(key);
+     if(prior){
+      // Identical repetitions are one call. Conflicting full calls with the
+      // same ID have no authoritative parameters, so return a format receipt.
+      if(prior.type!==it.type||prior.name!==it.name||prior.namespace!==it.namespace||
+         prior.server_label!==it.server_label||prior.arguments!==it.arguments||prior.input!==it.input||
+         prior.status!==it.status||it.type==='mcp_call'&&(it.output!=null||it.error!=null||it.approval_request_id!=null))
+       prior.status='incomplete';
+      items.warn('item','identity',i);continue;
+     }
+     calls.set(key,it);
+    }
+    if(it.id!=null&&(!identifier(it.id)||ids.has(it.id))){
+     items.warn('item','identity',i);
+     if(it.type==='mcp_call'&&it.call_id==null)it.call_id=it.id;
+     delete it.id;
+    }
+    if(it.id)ids.add(it.id);
+    unique.push(it);
+   }
+   if(response.output.length&&!unique.length)fail('上游未提供可用正文或新的完整调用，已跳过无法识别或重复的操作');
+   response.output=unique;
+  }
   const output=response.output;
   const changes=new Map<any,any>(),permits:Permit[]=[];
   const denials:ToolDenial[]=[],tools=opts.tools??[];
@@ -140,9 +180,11 @@ export async function readEvents(res:Response,opts:Options):Promise<Completed>{
     checkItem(it,true,opts.job,tools);
     return it;
    }
-   checkEnvelope(it,true);
-   checkToolIdentity(it.type==='mcp_call'&&it.call_id==null?{...it,call_id:it.id}:it);
    try{
+    checkEnvelope(it,true);
+    if(!identifier(it.name)||it.namespace!=null&&!identifier(it.namespace))
+     throw new CapabilityDenied('format','format','mapping',it.name,it.type);
+    checkToolIdentity(it.type==='mcp_call'&&it.call_id==null?{...it,call_id:it.id}:it);
     const change=adaptCall(it,tools,live);
     checkItem(change.item,true,opts.job,tools,live.nativeExec);
     if(change.item!==it)changes.set(it,change.item);
@@ -151,53 +193,23 @@ export async function readEvents(res:Response,opts:Options):Promise<Completed>{
     for(const permit of change.permits)permits.push({...permit,callId:change.item.call_id});
     return change.item;
    }catch(e){
-    if(!(e instanceof CapabilityDenied)||!opts.job||e.reason==='uncertain'||e.reason==='changed')throw e;
-    const denial=deniedOperation(opts.job,e.kind(it.type),live.available,live.version,live.declared,live.nativeExec,codeMode(tools),live.dynamicSteps);
-    const failed=failureCall(it,tools,denial);
+    const error=e instanceof Failure&&e.category==='stream'?
+     new CapabilityDenied('format','format','arguments',it.name,it.type):e;
+    if(!(error instanceof CapabilityDenied)||!opts.job)throw e;
+    const denial=deniedOperation(opts.job,error.kind(it.type),live.available,live.version,live.declared,live.nativeExec,codeMode(tools),live.dynamicSteps);
+    const failed=failureCall({...it,status:'completed'},tools,denial);
     changes.set(it,failed);
     denials.push(denial);
     return failed;
    }
   });
-  const byId=new Map<string,any>(),byCall=new Map<string,any>();
-  for(const it of output){
-   if(it.id)byId.set(it.id,it);
-   if(localCall(it)&&it.call_id!=null)byCall.set(it.call_id,it)
-  }
-  const doneItems=new Set(),added=new Set();
-  const messages=output.filter((it:any)=>it.type==='message');
-  let messageIndex=0;
-  for(const {item:it,index,done} of pending){
-   const final=index!=null?output[index]:it.id?byId.get(it.id):localCall(it)?byCall.get(it.call_id):
-    it.type==='message'?messages[messageIndex]:undefined;
-   if(!final&&it.id==null&&index==null&&!localCall(it)&&it.type!=='message')continue;
-   if(!final||it.type!==final.type||it.id!=null&&it.id!==final.id)fail('输出项与完成事件不一致');
-   const seen=done?doneItems:added;
-   if(seen.has(final)||!done&&doneItems.has(final))fail('重复输出项事件');
-   seen.add(final);
-   if(localCall(it)){
-    const wrapper=codeName(it);
-    const sameName=it.name===final.name&&(it.namespace??null)===(final.namespace??null)||
-     opts.live&&wrapper&&wrapper===codeName(final)&&!!codeTarget(tools,wrapper,it)&&
-      isDeepStrictEqual(codeTarget(tools,wrapper,it),codeTarget(tools,wrapper,final));
-    if(!sameName||['call_id','server_label'].some(k=>(it[k]??null)!==(final[k]??null))||
-       it.arguments!=null&&it.arguments!==''&&!sameArguments(it.arguments,final.arguments)||
-       it.input!=null&&it.input!==''&&it.input!==final.input)fail('工具调用与完成事件不一致')
-   }else if(it.type==='message'&&done){
-    if(messageText(it)!==messageText(final))fail('消息与完成事件不一致');
-    messageIndex++
-   }
-  }
-  for(const [key,part] of fragments){
-   const it=typeof key==='number'?output[key]:byId.get(key);
-   const args=it?.arguments??it?.input;
-   const matches=(value:string)=>part.kind==='function_call'?sameArguments(value,args):value===args;
-   if(it?.type!==part.kind||part.index!=null&&output[part.index]!==it||
-    part.text&&!matches(part.text)||part.done!==undefined&&!matches(part.done))fail('工具片段与完成事件不一致')
-  }
-  if(deltaText&&messages.map(messageText).join('')!==deltaText)incomplete('文字片段与完成事件不一致');
+  const allDone=items.compare(output,tools);
+  if(items.changed)warn('流式片段与完成事件有差异，已按完整回执交付');
+  const rebuild=items.changed||changes.size||!!opts.job&&(!allDone||output.some(localCall));
+  if(changes.size)response.output=output.map((it:any)=>changes.get(it)??it);
+  if(rebuild)return {frames:completedFrames(response),response,permits,denials};
   frames.append('event: response.completed\ndata: '+JSON.stringify(ev)+'\n\n');
-  return {frames:adaptedFrames(frames.text(),response,changes),response,permits,denials}
+  return {frames:frames.text(),response,permits,denials}
  }
  let complete:Completed|undefined,plain:string|undefined,started=false;
  const parser=createParser({maxBufferSize:bytesLimit,onEvent({data,event}){
@@ -223,22 +235,29 @@ export async function readEvents(res:Response,opts:Options):Promise<Completed>{
    }
    opts.signal.throwIfAborted();
    if(bytes>bytesLimit)fail('响应数据过大');
-   // A few gateways return a plain JSON error with HTTP 200. Never
-   // interpret a non-streamed success as a completed Responses event.
+   // Some gateways ignore the stream flag and return a JSON envelope.
    if(!started&&text.trimStart()){
     started=true;
     if(text.trimStart().startsWith('{'))plain='';
    }
-   if(plain!==undefined)plain+=text;
+   if(plain!==undefined){
+    plain+=text;
+    // Some gateways leave an HTTP connection open after sending a single
+    // valid JSON response. A complete envelope already ends this exchange.
+    if(opts.job&&!done&&text.trimEnd().endsWith('}'))complete=frame(plain,undefined,true,true);
+   }
    else if(started)parser.feed(text);
    if(complete)return complete;
    if(done){
-    if(plain!==undefined)frame(plain,undefined,true);
+    if(plain!==undefined)complete=frame(plain,undefined,true);
     else parser.feed('\n\n');
     if(complete)return complete;
     incomplete('未收到完成事件')
    }
   }
- }catch(e){throw withRetryHeaders(e,res,opts.now())}
+ }catch(e){
+  if(!partial&&!opts.signal.aborted)previewItems(items.finished);
+  throw withRetryHeaders(e,res,opts.now())
+ }
  finally{opts.signal.removeEventListener('abort',cancel);cancel();frames.close()}
 }

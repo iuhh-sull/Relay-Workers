@@ -191,7 +191,7 @@ function taskBanner(d:Detail,elapsed:number) {
   if(d.can_upgrade&&!queue(d).length&&!d.paused&&!d.scope_conflict)
     return `<div class="alert" role="status">${t('发消息时自动切到新版，保留任务编号和副本。正在运行的任务会先完成本轮。')}</div>`
   if(d.can_reopen&&d.status==='completed'&&!d.live&&(!d.bucket||d.bucket==='main'))
-    return `<div class="alert" role="status">${t('已保存答复和副本。发送下一条消息时才会唤醒助手。')} ${btn('reopen','继续此任务','','primary')}</div>`
+    return `<div class="alert" role="status">${t('已保存答复和副本。发送下一条消息时才会唤醒助手。')} ${btn('reopen','继续此任务','','primary')} ${d.reopen_limits?.length?btn('processSettings','调整提醒'):''}</div>`
   if(d.reopen_blocked&&d.status==='completed'&&!d.live&&(!d.bucket||d.bucket==='main')){
     const reasons={timeout:'原任务时限已到',max_turns:'原任务轮数已用完',token_budget:'原任务 Token 预算已用完'}
     const why=d.reopen_limits?.map(k=>t(reasons[k])).join(' · ')||t(d.reopen_blocked)

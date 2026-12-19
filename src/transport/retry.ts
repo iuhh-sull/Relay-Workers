@@ -6,6 +6,8 @@ import {WorkerError,config} from '../policy.js';
 import {CircuitRequest,shared,modelCircuit,type CircuitStore} from './circuit.js';
 import {knownCategory,type Category} from './categories.js';
 import {attemptUsage,elapsed,type Observer,type RetryDecision,type Sample} from './timing.js';
+import {retriesPerRound,retryPlan,retryPosition,type RetrySettings} from './retry-policy.js';
+export type {RetrySettings} from './retry-policy.js';
 
 export type Runtime={
  now:()=>number,random:()=>number,sleep:(ms:number,signal:AbortSignal)=>Promise<void>,
@@ -15,10 +17,10 @@ export const runtime:Runtime={now:()=>Date.now(),random:()=>Math.random(),sleep:
 type WaitDetails={cause:'backoff'|'retry_after'|'cooldown'|'probe'|'window',
  scope:'request'|'site'|'model',window?:string[],category?:Category};
 export type RetryNotice=WaitDetails&{attempt:number,nextAt:number,reason:string,
- since:number,kind?:Attempt['kind'],retry_index:number,retry_limit:number};
-export type RetrySettings={retries?:boolean,retry_limit?:number};
+ since:number,kind?:Attempt['kind'],retry_index:number,retry_limit:number,
+ retry_mode?:'continuous'|'limited',retry_round?:number,retry_id?:string,in_flight?:boolean};
 type Options={
- retry?:RetrySettings,
+ retry?:RetrySettings,stopRetry?:AbortSignal,
  id:string,model?:string,signal:AbortSignal,clock?:Runtime,deadline?:number,traffic?:Attempt,
  timing?:(sample:Sample)=>void,
  check?:()=>void,onAttempt?:(n:number)=>void,onWait?:(notice:RetryNotice)=>void,
@@ -29,7 +31,12 @@ const backoff=[2000,4000,8000,16000,30000];
 export async function recover<T>(opts:Options,attempt:(report:(usage:unknown)=>void,observer:Observer)=>Promise<T>):Promise<T>{
  const {signal,clock=runtime}=opts,logical={};
  const gateway=!!config.providers[opts.id]?.upstream_gateway;
- const maxRetries=opts.retry?.retries===false?0:opts.retry?.retry_limit??(gateway?1:backoff.length);
+ const {mode,limit}=retryPlan(opts.retry,gateway);
+ // Background title generation and discovery must never occupy the main
+ // terminal indefinitely. Only interactive Responses requests opt in.
+ const continuous=mode==='continuous'&&(!opts.traffic||opts.traffic.kind==='responses');
+ const maxRetries=continuous?retriesPerRound:mode==='off'?0:limit;
+ const waitSignal=opts.stopRetry?AbortSignal.any([signal,opts.stopRetry]):signal;
  if(!Number.isSafeInteger(maxRetries)||maxRetries<0||maxRetries>100)throw new WorkerError('自动重试次数无效');
  const circuit=new CircuitRequest(clock.circuits,opts.id,opts.traffic?.kind);
  // A failed catalog request has no model, so isolate it in its own bucket.
@@ -39,8 +46,10 @@ export async function recover<T>(opts:Options,attempt:(report:(usage:unknown)=>v
  let lastWait:RetryNotice|undefined,waiting=0,waitSince:number|undefined;
  function check(){
   signal.throwIfAborted();
+  opts.stopRetry?.throwIfAborted();
   if(opts.deadline&&clock.now()>=opts.deadline)throw new WorkerError('达到任务时限');
-  opts.check?.()
+  opts.check?.();
+  opts.stopRetry?.throwIfAborted();
  }
  async function wait(nextAt:number,n:number,reason:string,details:WaitDetails){
   // A revoked request must not wait behind somebody else's cooldown.
@@ -58,7 +67,8 @@ export async function recover<T>(opts:Options,attempt:(report:(usage:unknown)=>v
    (details.cause==='probe'||details.cause==='window'&&lastWait.nextAt===nextAt);
   if(!repeated){
    const notice:RetryNotice={attempt:n,nextAt,reason,...details,since:waitSince,kind:opts.traffic?.kind,
-    retry_index:n-1,retry_limit:maxRetries};
+    retry_index:n-1,retry_limit:maxRetries,
+    ...(continuous?{retry_mode:'continuous' as const,...retryPosition(n)}:{})};
    opts.onWait?.(notice);
    lastWait=notice;
   }
@@ -69,7 +79,8 @@ export async function recover<T>(opts:Options,attempt:(report:(usage:unknown)=>v
    // Recheck local revocation during long server-directed waits without
    // shortening Retry-After, emitting extra notices or sending probes.
    const before=clock.now();
-   await clock.sleep(Math.min(interval,Math.max(1,nextAt-before)),signal);
+   try{await clock.sleep(Math.min(interval,Math.max(1,nextAt-before)),waitSignal)}
+   catch(e){signal.throwIfAborted();opts.stopRetry?.throwIfAborted();throw e}
    waiting+=elapsed(before,clock.now());
    if(window||nextAt<=clock.now())break;
    // Let the terminal mark this attempt as suspended before a local
@@ -114,7 +125,8 @@ export async function recover<T>(opts:Options,attempt:(report:(usage:unknown)=>v
     waiting=0;waitSince=undefined;lastWait=undefined;
     const result=await attempt(value=>{if(value!=null)usage=value},{
      headers(res){if(sample){sample.status=res.status;sample.headers_ms=elapsed(sample.at,clock.now())}},
-     first(){if(sample)sample.first_event_ms??=elapsed(sample.at,clock.now())}
+     first(){if(sample)sample.first_event_ms??=elapsed(sample.at,clock.now())},
+     warning(issue){if(sample&&(sample.stream_warnings?.length??0)<8)(sample.stream_warnings??=[]).push(issue)}
     });
     signal.throwIfAborted();
     if(opts.deadline&&clock.now()>=opts.deadline)throw new WorkerError('达到任务时限');
@@ -128,7 +140,8 @@ export async function recover<T>(opts:Options,attempt:(report:(usage:unknown)=>v
     else if(!(e instanceof Failure))decision='rejected';
     else if(e.forbidden)decision='forbidden';
     else if(!e.transient)decision='permanent';
-    else if(n>maxRetries)decision='exhausted';
+    else if(opts.stopRetry?.aborted)decision='aborted';
+    else if(!continuous&&n>maxRetries)decision='exhausted';
     else{
      try{decision=opts.canReplay?.()===false?'unsafe':'eligible'}
      catch{decision='unsafe'} // Uncertain replay must still settle the attempt and its cooldown.
@@ -165,14 +178,20 @@ export async function recover<T>(opts:Options,attempt:(report:(usage:unknown)=>v
    const modelOnly=!!model&&(failure.category==='capacity'||gateway&&failure.category!=='network');
    const outcome=failure.transient?'temporary':'permanent',now=clock.now();
    const category=knownCategory(failure.category)??'unknown';
-   const channelUntil=circuit.finish(now,modelOnly?(gateway?'success':'aborted'):outcome,modelOnly?0:failure.retryMs,category);
-   const modelUntil=model?.finish(now,modelOnly?outcome:'aborted',failure.retryMs,category)??0;
+   // Keep actual request numbers monotonic. Restart the visible index and
+   // local backoff each round, with a longer gap before the next round.
+   const step=continuous?(n-1)%retriesPerRound:Math.min(n,backoff.length)-1;
+   const betweenRounds=continuous&&n>1&&step===0;
+   const jitter=decision==='eligible'?Math.round((betweenRounds?30000:backoff[step])*(1+0.25*clock.random())):0;
+   const localDelay=continuous&&jitter?jitter:undefined;
+   const channelUntil=circuit.finish(now,modelOnly?(gateway?'success':'aborted'):outcome,modelOnly?0:failure.retryMs,category,localDelay);
+   const modelUntil=model?.finish(now,modelOnly?outcome:'aborted',failure.retryMs,category,localDelay)??0;
    const until=Math.max(channelUntil,modelUntil);
    // The legacy observer reports provider-wide cooldown to the scheduler.
    opts.onFailure?.(failure,channelUntil);
+   opts.stopRetry?.throwIfAborted();
    if(decision!=='eligible')throw failure;
    check();
-   const jitter=Math.round(backoff[Math.min(n,backoff.length)-1]*(1+0.25*clock.random()));
    const base=clock.now(),server=base+failure.retryMs;
    const nextAt=Math.max(until,server,base+jitter);
    const cause=nextAt===server?'retry_after':nextAt===until?'cooldown':'backoff';

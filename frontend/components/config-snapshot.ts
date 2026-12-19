@@ -1,4 +1,5 @@
 import {action,isRecord,type Data,type Detail} from './protocol.js'
+import {retrySummary} from './retry-settings.js'
 
 const version=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0
 const layers:Record<string,string>={
@@ -72,7 +73,7 @@ export function configuration(d:Detail,current?:Data){
     const rules=[c.interactions!==false?(c.threshold??90)+' 项':'',c.tokens!==false?Math.round(Number(c.token_ratio??.8)*100)+'%':'',
       c.provider!==false?'站点预留 '+(c.provider_reserve??5)+' 轮':''].filter(Boolean)
     details.push(['Relay 自动压缩',c.enabled===false?'关闭':rules.join(' / ')||'无触发条件'],
-     ['安全自动重试',c.retries===false||c.retry_limit===0?'关闭':'最多额外 '+(c.retry_limit??5)+' 次'],
+     ['自动重试',retrySummary(c)],
      ['自动休眠',c.idle===false?'关闭':(c.idle_minutes??10)+' 分钟'],
      ['定期检查点',c.periodic===false?'关闭':(c.checkpoint_every??15)+' 项'])
     if(d.backend!=='sdk')details.push(['Codex 自动压缩',c.native==='custom'?c.native_tokens+' Token':'客户端默认'])

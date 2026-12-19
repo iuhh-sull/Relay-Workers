@@ -152,15 +152,16 @@ export class ExecutionGuard {
   return ids;
  }
  /** Match result ids, never infer completion from a screen scrape or exit code. */
- reconcile(input:any[],owner=''){
+ reconcile(input:any[],owner='',reportGap?:()=>void){
   const latest:any[]=[];
   for(const item of input){
    if(!isOutput(item))continue;
    const id=item.call_id;
    if(!this.seen.has(id)||!this.owns(id,owner))continue;
    const value=JSON.stringify(item.output);
-   if(value===undefined||item.output===null||typeof item.output==='string'&&
-      /^(?:error:\s*)?(?:timed out awaiting tool|tool call (?:was )?aborted|transport closed)/i.test(item.output.trim())){
+   // The official CLI reports failed tools on this same channel. Their
+   // textual error is data, not evidence of a lost bridge execution.
+   if(value===undefined||item.output===null){
     this.ambiguous=true;continue
    }
    const hash=digest(value), prior=this.resultHashes.get(id);
@@ -194,7 +195,17 @@ export class ExecutionGuard {
   });
   const missingStart=[...this.grants].some(([id,permit])=>(!permit.callId||this.owns(permit.callId,owner))&&
    !this.running.has(id)&&!this.awaiting(permit)&&!this.stoppingCall(permit.callId));
-  if(this.ambiguous||[...this.pending].some(id=>this.owns(id,owner))||unaccounted||missingStart)fail('工具执行结果不明，已暂停，请先核对执行记录');
+  if(this.ambiguous||[...this.pending].some(id=>this.owns(id,owner))||unaccounted||missingStart){
+   if(!reportGap)fail('工具执行结果不明，已暂停，请先核对执行记录');
+   // A newer input on this thread closes the old dispatch window. Drop its
+   // unused permits but retain seen IDs and actual running execution records.
+   // Missing evidence must not convert a subsequent CLI request into a retry.
+   for(const id of this.pending)if(this.owns(id,owner)){
+    this.pending.delete(id);this.calls.delete(id);this.unissued.delete(id);
+   }
+   this.ambiguous=false;
+   reportGap();
+  }
   return latest
  }
 }

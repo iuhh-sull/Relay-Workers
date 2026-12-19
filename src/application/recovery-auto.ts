@@ -39,9 +39,7 @@ function explicitBlock(r:RecordJob){
     ['started','uncertain'].includes(c.sdkExecution?.state))return '终端仍有未结束的交互操作';
  if(c.binding!==bindingFingerprint(r)||config.providers[r.provider]?.backend!=='codex'||
     !r.job.approved_providers.includes(r.provider))return '原站点或模型绑定已变化';
- if(r.limit||r.job.max_turns&&r.meter.turns>=r.job.max_turns||
-    r.job.token_budget&&r.meter.used>=r.job.token_budget||c.deadline&&Date.now()>=c.deadline)
-  return '任务用量或时限已达上限';
+ if(r.limit)return '站点暂时无法继续请求';
  if(['pause','retry','finish','compact'].some(name=>fs.existsSync(path.join(dir(r.id),name))))return '任务正在暂停或整理';
  return activeIssue(r);
 }

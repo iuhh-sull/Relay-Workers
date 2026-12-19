@@ -9,23 +9,26 @@ import {setImmediate as tick} from 'node:timers/promises';
 const scratch=fs.mkdtempSync(path.join(tmpdir(),'relay-runtime-'));
 after(()=>fs.rmSync(scratch,{recursive:true,force:true}));
 const mocked={
+ 'runtime/workspace-sync':`export const applyWorkspaceSync=async()=>{}`,
+ 'application/recovery-policy':`export const recoveryPolicy=()=>({save_copy:false}),automaticRecovery=()=>true`,
+ 'application/collection':`export const finishCollection=()=>{}`,
  'orchestration/leases':`
-  export const tryTurn=()=>globalThis.sim.tryTurn?globalThis.sim.tryTurn():()=>{},
+  export class CapacityBusy extends Error{};export const leaseProbe=()=>()=>{},tryTurn=()=>globalThis.sim.tryTurn?globalThis.sim.tryTurn():()=>{},
   running=()=>true,checkLease=()=>{},reserveTurn=()=>{},clearTurn=()=>{}`,
  'sessions/queue':`export const manualHead=()=>undefined,acceptManual=()=>false`,
- 'sessions/checkpoints':`export const checkpointJob=()=>{},saveCheckpoint=()=>{}`,
+ 'sessions/checkpoints':`export const readCheckpoint=()=>{},checkpointJob=()=>{},saveCheckpoint=()=>{}`,
  'permissions/live-tools':`
-  export const binding=r=>r.id,policyKey=r=>'tools:job:'+r.id,
+  export const allowedTools=()=>({run:'off'}),dynamicExecution=()=>false,binding=r=>r.id,policyKey=r=>'tools:job:'+r.id,
   inventory=r=>r.context?.toolRuntime,toolInventory=()=>({}),availableFrom=()=>[],getLocal=()=>{},setLocal=()=>{},
   liveTools=()=>({version:0,available:{run:'off'}}),toolPolicy=()=>({version:0,choice:{run:'off'}}),
   maximum=()=>({}),intersect=x=>x`,
  'runtime/delivery-note':`export const deliveryNote=async()=>{}`,
  'permissions/assistant':`export const scopeConflict=()=>globalThis.sim.restricted?'助手上限':undefined,
   enforceCeiling=()=>{if(scopeConflict())throw Error('助手上限')}`,
- 'config/paths':`export const state=${JSON.stringify(scratch)},dataRoot=state,root=state,requireCurrentLocation=()=>{},onLocationChange=()=>{}`,
+ 'config/paths':`export const state=${JSON.stringify(scratch)},dataRoot=state,root=state,storageSettings=()=>({}),requireCurrentLocation=()=>{},onLocationChange=()=>{}`,
  'artifacts/review':`export const followupCopy=()=>new Map()`,
  policy:`export class WorkerError extends Error{}
- export const jobInput={parse:x=>x},validate=()=>{},checkText=x=>x,clean=x=>x,reason=e=>e.message,
+ export const inputs=()=>new Map(),textFile=()=>true,safeName=x=>x,jobInput={parse:x=>x},validate=()=>{},checkText=x=>x,clean=x=>x,reason=e=>e.message,
  config={providers:{mock:{backend:'codex'}}},fail=s=>{throw new WorkerError(s)},save=()=>{if(globalThis.sim.saveError)throw Error('disk');return {count:1}};`,
  gateway:`export const connect=async()=>({}),catalog=async()=>[{id:'model'}]`,
  state:`const sim=()=>globalThis.sim;
@@ -208,52 +211,67 @@ test('真实 attend 循环，工具后同站切代保留副本，接管和连续
   };
   await play(s);
   assert.ok(s.history.some(r=>r.preview_text==='preview'));
-  assert.equal(s.ops.includes('switch'),mode==='handoff');
+  assert.equal(s.ops.includes('switch'),mode==='handoff',JSON.stringify([mode,s.r.error,s.r.activity,s.ops.slice(-6)]));
   assert.equal(s.r.meter.handoffs,mode==='handoff'?1:0);
   if(mode==='handoff'){
    assert.match(s.prompt,/proof 42/);assert.match(s.prompt,/latest/);
    assert.deepEqual(s.write,['screen','new']);assert.equal(s.screen.generation,2)
   }
-  if(mode==='handoff'||mode==='controlled'){
-   assert.equal(s.r.status,'completed',s.r.error);assert.equal(s.sends.length,2)
-  }else{assert.equal(s.sends.length,1);assert.notEqual(s.r.status,'completed')}
+  assert.equal(s.r.status,'completed',s.r.error);assert.equal(s.sends.length,2);
+  assert.ok(!s.ops.includes('halt'));
   if(mode==='uncertain'){
-   assert.ok(s.ops.includes('halt'));
-   assert.equal(s.r.status,'interrupted');assert.equal(s.r.context.terminal.uncertain,true)
+   assert.equal(s.r.result.verified_exit_zero,false);
+   assert.match(s.r.activity.join(''),/缺少完整执行回执/);
   }
  }
 });
-test('原请求只按明确 retry 重送，断流片段未交 CLI，取消释放租约',async()=>{
- for(const mode of ['retry','cancel','takeover']){
+test('网络中断与普通错误结束本轮，原终端立即接受追问，不重放或伪造答复',async()=>{
+ for(const kind of ['stream','error']){
   const s=fixture();
   s.response=async({r,input,hooks,emit,StreamInterrupted})=>{
-   if(s.sends.length===1){emit('partial');throw new StreamInterrupted('broken')}
+   if(s.sends.length===1){
+    emit('uncommitted-fragment');
+    throw kind==='stream'?Object.assign(new StreamInterrupted('broken'),{partial:'上游片段'}):Error('temporary')
+   }
    hooks.committed(input,[]);r.summary='done'
   };
-  s.next=()=>{
-   if(s.r.context?.terminal?.retryable){
-    if(mode==='retry')s.mark('retry');
-    if(mode==='cancel'){s.cancel=true;throw Error('cancelled')}
-    if(mode==='takeover')s.controlled=true
-   }
-   if(s.controlled&&s.frames.some(f=>f.end))return {finished:true,code:0};
-   return {}
+  s.next=q=>{
+   if(s.follow||!q.frames.some(f=>f.end))return {};
+   s.follow=true;
+   assert.equal(s.r.status,'interrupted');
+   assert.equal(s.r.context.awaitingInput,true);
+   assert.equal(s.r.context.terminal.retryable,false);
+   assert.equal(s.r.reply,undefined);
+   assert.equal(s.r.result,undefined);
+   assert.equal(q.frames.at(-1).code,200);
+   const wire=Buffer.from(q.frames.at(-1).data,'base64').toString();
+   assert.match(wire,/Relay 提示/);assert.doesNotMatch(wire,/uncommitted-fragment/);
+   if(kind==='stream')assert.match(wire,/上游片段/);
+   return {request:request([user('next')])};
   };
   await play(s);
-  assert.equal(s.sends.length,mode==='retry'?2:1);
-  assert.equal(s.r.status,mode==='retry'?'completed':mode==='cancel'?'cancelled':'closed',s.r.error);
-  assert.equal(new Set(s.sends).size,1);
-  assert.ok(s.frames.every(f=>!Buffer.from(f.data,'base64').toString().includes('partial')))
+  assert.equal(s.sends.length,2);assert.notEqual(s.sends[0],s.sends[1]);
+  assert.equal(s.ops.includes('halt'),false);assert.equal(s.r.status,'completed',s.r.error);
+  assert.equal(s.r.reply,1);assert.equal(s.r.result.answer,'done')
  }
 });
-test('站点满载时保留 PTY 续聊、重试和压缩请求，名额恢复后只发一次',async()=>{
- for(const mode of ['follow','retry','compact']){
+test('CLI 的超时或中止文字属于失败回执，允许原进程处理下一条指令',()=>{
+ for(const text of ['tool call was aborted','timed out awaiting tool','error: transport closed']){
+  const guard=new ExecutionGuard();
+  guard.commit([call]);
+  const failure={...output,output:text};
+  assert.deepEqual(guard.reconcile([failure]),[failure]);
+  assert.equal(guard.uncertain,false);
+  assert.throws(()=>guard.commit([call]),/重复/);
+ }
+});
+test('站点满载时保留 PTY 续聊和压缩请求，名额恢复后只发一次',async()=>{
+ for(const mode of ['follow','compact']){
   const s=fixture(),clock=Date.now;
   let now=clock(),checks=0,delivered=0;
   s.tryTurn=()=>++checks===1?undefined:()=>{};
   s.view.received=()=>{delivered++};
   s.response=async({r,input,hooks,StreamInterrupted})=>{
-   if(mode==='retry'&&s.sends.length===1)throw new StreamInterrupted('broken');
    hooks.committed(input,[]);r.summary='done';
   };
   s.next=()=>{
@@ -261,12 +279,11 @@ test('站点满载时保留 PTY 续聊、重试和压缩请求，名额恢复后
     if(s.r.status==='answered')fs.rmSync(path.join(s.folder,'finish'),{force:true});
     if(!s.follow&&['answered','interrupted'].includes(s.r.status)){
      s.follow=true;
-     if(mode==='retry')s.mark('retry');
-     else return {request:request([user('next')],mode==='compact'?
+     return {request:request([user('next')],mode==='compact'?
       {client_metadata:{'x-codex-turn-metadata':JSON.stringify({request_kind:'compaction'})}}:{})};
     }
     if(checks===1){
-     s.waited=delivered===1&&(mode!=='retry'||fs.existsSync(path.join(s.folder,'retry')));
+     s.waited=delivered===1;
      now+=300;
     }
    }
@@ -276,7 +293,7 @@ test('站点满载时保留 PTY 续聊、重试和压缩请求，名额恢复后
   try{await play(s)}finally{Date.now=clock}
   assert.equal(s.waited,true,mode);
   assert.equal(checks,2,mode);
-  assert.equal(s.sends.length,2,mode);
+  assert.equal(s.sends.length,2,JSON.stringify([mode,s.r.error,s.r.activity,s.ops.slice(-6)]));
   assert.equal(delivered,mode==='follow'?2:1,mode);
   assert.equal(s.r.status,'completed',s.r.error);
  }

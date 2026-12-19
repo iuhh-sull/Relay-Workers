@@ -1,3 +1,4 @@
+import type {StreamWarning} from './stream-items.js';
 import type {Attempt} from './accounting.js';
 import type {Category} from './categories.js';
 import type {Charge} from '../../shared/execution-phase.js';
@@ -8,7 +9,7 @@ export type Sample={
  first_event_ms?:number,duration_ms:number,outcome:'complete'|'failure'|'aborted'|'rejected',
  category?:Category,retry_after_ms?:number,forbidden?:boolean,resumed?:true,
  provider?:string,switched?:true,
- retryable?:boolean,retry_decision?:RetryDecision,
+ retryable?:boolean,retry_decision?:RetryDecision,stream_warnings?:StreamWarning[],
  token_source?:'reported'|'estimated'|'unknown',tokens?:number|null,cached_tokens?:number|null,
  charge?:Omit<Charge,'receipts'>
 };
@@ -46,7 +47,7 @@ export function toolTime(target:Target,ms:unknown){
 }
 
 export const elapsed=(at:number,now:number)=>Math.max(0,Math.round(now-at));
-export type Observer={headers:(r:Response)=>void,first:()=>void};
+export type Observer={headers:(r:Response)=>void,first:()=>void,warning?:(issue:StreamWarning)=>void};
 
 const valid=(n:unknown):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0;
 const fields=(v:unknown):Record<string,unknown>=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,unknown>:{};

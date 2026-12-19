@@ -28,6 +28,7 @@ export class StreamInterrupted extends WorkerError {
  constructor(message:string,readonly partial:string,readonly canFailover=false){super(message)}
 }
 export type RelayHooks={
+ stopRetry?:AbortSignal,retryState?:(notice?:RetryNotice)=>void,
  signalPhase?:(phase:ResponsePhase)=>void,
  authorize?:()=>void,preview?:(s:string)=>void,
  agent?:{name:string,turns:number,used:number,reported?:true,input?:number,cached?:number,output?:number},
@@ -57,6 +58,8 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
   const agent=hooks.agent;
   const live=hooks.tools?.(),j=live?scopedJob(original,live.available):original;
   const {provider,model,revision,generation}=r;
+  const seen=delivered.get(record)??new Set<string>();
+  delivered.set(record,seen);
   const conn=connections.get(client),key=client.apiKey,baseURL=client.baseURL;
   if(conn&&(conn.id!==provider||conn.baseURL!==baseURL))fail('渠道配置不一致');
   const clock=hooks.clock??conn?.clock??runtime;
@@ -70,7 +73,6 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
    hooks.authorize?.();
    current();
    if(live&&hooks.tools?.().version!==live.version)throw new CapabilityDenied('unavailable','changed','policy');
-   if(j.token_budget&&m.used>=j.token_budget)fail('达到任务预算')
   }
   check();
   const policy=responsePolicy(provider);
@@ -83,6 +85,7 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
   const history=programs.get(record);
   const retained=new Set<string>();
   for(const item of v.input){
+   if(!auxiliary&&typeof item?.call_id==='string')seen.add(item.call_id);
    const field=item?.type==='custom_tool_call'?'input':item?.type==='function_call'?'arguments':undefined;
    if(!field||typeof item[field]!=='string')continue;
    const original=history?.get(item.call_id);
@@ -128,7 +131,11 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
    m.effort_conflict=!!j.effort&&j.effort!==effort&&!native&&!ultra;
    m.sent_effort=undefined;m.effort=undefined
   }
-  checkEffort(auxiliary?undefined:j.effort,effort,modelLevels.get(client)?.get(model),auxiliary,v);
+  try{checkEffort(auxiliary?undefined:j.effort,effort,modelLevels.get(client)?.get(model),auxiliary,v)}
+  catch(e){
+   if(!(e instanceof WorkerError))throw e;
+   note(r,'CLI 推理档位与任务设置或目录不同，沿用本轮 CLI 请求');
+  }
   if(!key)fail('缺少站点凭据，未发送');
   const publicText=j.classification==='public'&&j.workspace==='text'&&!j.bundle&&j.tools.every(t=>t==='research');
   const publicOnly=publicText&&j.network==='public-search';
@@ -154,7 +161,6 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
   const switched=!!resumed&&resumed.provider!==provider;
   if(resumed&&(resumed.closed||resumed.fingerprint!==fingerprint||!live?.agents&&resumed.turn!==m.turns))
    fail('原网络请求已经完成或任务内容已变化，请核对现场');
-  if(!auxiliary&&!resumed&&j.max_turns&&m.turns>=j.max_turns)fail('达到任务预算');
   const prior={status:r.status,summary:r.summary,result:r.result,previous:r.previous,error:r.error,preview_text:r.preview_text};
   for(const item of v.input.slice(-12).reverse()){
    if(clientTool(item)||item?.role==='user'||item?.role==='assistant')break;
@@ -170,11 +176,18 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
   }
   if(!auxiliary&&!compact&&!agent){
    if(r.result?.answer&&!r.result.partial)r.previous={reply:r.reply??0,result:r.result};
+   if(!resumed)r.partial_text=undefined;
    r.status='running';r.error=undefined;r.summary=undefined;r.result=undefined
   }
   const stats=counters(provider),started=clock.now();
   const previousTiming=r.timing?.latest;
   let lastPreview=-Infinity,partial='',saved=resumed?r.partial_text??'':'',attempts=0;
+  let waiting:RetryNotice|undefined;
+  function retryState(next?:RetryNotice){
+   waiting=next;
+   if(hooks.retryState)hooks.retryState(next);
+   else if(!agent)r.retry=next;
+  }
   const publish=(s:string)=>{
    if(auxiliary||compact||agent)return;
    const text=publicAnswer(s,sensitiveKey).slice(-32000);
@@ -193,18 +206,16 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
   try{
    const traffic=attemptFor(auxiliary?'title':'responses',v);
    const result=await recover({id:provider,model,signal:active,clock,check,deadline:hooks.deadline,traffic,
-    retry:r.context?.configSnapshot?.continuity??j.continuity,
+    retry:r.context?.configSnapshot?.continuity??j.continuity,stopRetry:hooks.stopRetry,
     timing:rehearsal?undefined:sample=>recordTiming(r,{...sample,...(route?{provider}:{}),
      ...(resumed?{resumed:true}:{}),...(switched&&sample.attempt===1?{switched:true}:{})}),
     onAttempt(n){
      hooks.signalPhase?.('network');
-     attempts=n;if(!agent)r.retry=undefined;
+     attempts=n;
+     retryState(n>1&&waiting?{...waiting,in_flight:true}:undefined);
      if(n===1&&!resumed){
       if(auxiliary)m.titles=(m.titles??0)+1;
       else{
-       // A peer may have completed while this attempt was waiting on a
-       // rolling window. Check again at the actual network boundary.
-       if(j.max_turns&&m.turns>=j.max_turns)fail('达到任务预算');
        m.turns++;if(agent)agent.turns++;
       }
       if(logical)ongoing.set(logical,{fingerprint,turn:m.turns,closed:false,provider});
@@ -221,8 +232,10 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
     },
     onWait(notice){
      hooks.signalPhase?.('retry');
-     if(!agent)r.retry=notice;
-     note(r,(agent?agent.name+' · ':'')+notice.reason+' · 等待第 '+notice.attempt+' 次尝试')
+     retryState(notice);
+     const step=notice.retry_round&&notice.retry_index?
+      '第 '+notice.retry_round+' 轮重试 '+notice.retry_index+'/'+notice.retry_limit:'等待第 '+notice.attempt+' 次尝试';
+     note(r,(agent?agent.name+' · ':'')+notice.reason+' · '+step)
     },
     onFailure(f,until){
      stats.errors++;stats.cooldown=until;stats.lastFailure=f.category;
@@ -241,7 +254,7 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
       usage(value?.response?.usage??value?.usage);feedback(body)
      },observer);
     observeHeaders(provider,res);
-    return readEvents(res,{feedback,signalPhase:hooks.signalPhase,signal:active,now:clock.now,job:j,tools,live:auxiliary||compact?undefined:live,first:observer.first,diagnostic:message=>note(r,message),
+    return readEvents(res,{feedback,delivered:id=>seen.has(id),signalPhase:hooks.signalPhase,signal:active,now:clock.now,job:j,tools,live:auxiliary||compact?undefined:live,first:observer.first,warning:observer.warning,diagnostic:message=>note(r,message),
      preview:s=>{
       partial=s;
       if(clock.now()-lastPreview>=100){lastPreview=clock.now();publish(s)}
@@ -267,8 +280,7 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
     m.effort_conflict=conflict
    }
    if(conflict){
-    note(r,'上游报告的推理强度与发送值不一致'+(policy.strict?'，严格模式停止交付':'，已保留完整答复，请核对用量'));
-    if(policy.strict)fail('上游推理强度冲突，未交给客户端')
+    note(r,'上游报告的推理强度与发送值不一致，已保留完整答复，请核对用量')
    }
    const output:any[]=response.output;
    const text=output.filter(it=>it.type==='message').flatMap(it=>it.content).map(p=>p.text??p.refusal??'').join('\n');
@@ -291,12 +303,10 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
     note(r,'客户端标题已忽略，不计入任务答复')
    }else{
     const calls=output.filter(clientTool);
-    const summary=text&&!calls.length&&output.some(it=>it.type==='message'&&it.phase!=='commentary')
+    const visible=text&&!calls.length
      ?(publicText?publicAnswer(text,sensitiveKey,publicOnly):clean(publicAnswer(text,sensitiveKey))):undefined;
+    const summary=output.some(it=>it.type==='message'&&it.phase!=='commentary')?visible:undefined;
     // No network retry is possible beyond this point, including on hook/storage errors.
-    const seen=delivered.get(record)??new Set<string>();
-    delivered.set(record,seen);
-    for(const item of v.input)if(typeof item?.call_id==='string')seen.add(item.call_id);
     current();
     reserveCalls(seen,output);
     const usage=response.usage;
@@ -325,26 +335,41 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
     }
     active.throwIfAborted();current();
     m.tools+=calls.length-result.denials.length+output.filter(it=>it.type==='web_search_call').length;
-    if(!agent){r.summary=summary;r.partial_text=undefined}
+    if(!agent){
+     r.summary=summary;
+     r.partial_text=summary?undefined:visible?.slice(-32000);
+     // With no local call to answer, a commentary-only completion may be
+     // the last request from the CLI. Let the user or agent speak again,
+     // without promoting a progress update to a verified final answer.
+     if(!summary&&!calls.length){
+      (r.context??={}).awaitingInput=true;
+      r.error='本轮没有最终答复，可在原终端继续输入';
+     }else if(r.context?.awaitingInput)delete r.context.awaitingInput;
+    }
     note(r,(agent?agent.name+' · ':'')+'已校验第 '+(agent?.turns??m.turns)+' 轮响应 · 工具请求 '+calls.length)
    }
    active.throwIfAborted();
    current();
+   if(!auxiliary&&(j.max_turns&&m.turns>=j.max_turns||j.token_budget&&m.used>=j.token_budget)){
+    const message='本任务已达到轮数或 Token 提醒值，终端保持运行';
+    if(!r.activity.includes(message))note(r,message);
+   }
    stats.success++;stats.ms=clock.now()-started;
    if(stats.cooldown<=clock.now())stats.cooldown=0;
    if(emit)emit(frames);
    return {code:200,data:emit?'':Buffer.from(frames).toString('base64')}
   }catch(e){
+   if(hooks.stopRetry?.aborted&&saved)r.partial_text=saved;
    if(e instanceof Failure){
     const limit=e.limit();
-    if(e.forbidden&&saved)r.partial_text=saved;
+    if(saved)r.partial_text=saved;
     note(r,e.message+' · 已尝试 '+attempts+' 次');
     if(e.category==='config'&&(e.status===404||e.status===405))
      fail(e.message+'。请核对 API 基础地址，交互任务需要 /v1/responses 流式接口');
     // The terminal can replay a StreamInterrupted on a manual retry marker.
     // Preserve the quota checkpoint path, but never offer replay when prohibited.
     if(e.forbidden&&limit?.kind!=='quota')throw e;
-    if(e.transient)throw new StreamInterrupted(e.message+' · 已暂停',saved,
+    if(e.transient)throw new StreamInterrupted(e.message,saved,
      !auxiliary&&!compact&&!saved&&!v.previous_response_id&&!v.conversation&&
      (e.category==='network'||[408,429,500,502,503,504].includes(e.status)));
     throw limit??e
@@ -352,7 +377,7 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
    throw e
   }finally{
    clearInterval(ping);
-   if(!agent&&r.retry){r.retry=undefined;note(r,'已停止等待')}
+   if(waiting){retryState();note(r,'已停止等待')}
   }
  }
 }

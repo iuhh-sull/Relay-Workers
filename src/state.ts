@@ -43,7 +43,7 @@ export type RecordJob={
   turns:number,used:number,tools:number,effort?:string,attempts?:number,titles?:number,retries?:number,input?:number,
   output?:number,cached?:number,compactions?:number,handoffs?:number
  },
- interactions?:number,preview_text?:string,retry?:{attempt:number,nextAt:number,reason:string},timing?:Timing,
+ interactions?:number,preview_text?:string,retry?:{attempt:number,nextAt:number,reason:string,retry_id?:string,in_flight?:boolean},timing?:Timing,
  generation?:number,assistant_id?:string,context?:Record<string,any>,context_state?:Record<string,any>,
  result?:any,error?:string,revision:number,pid?:number,event?:number,reply?:number,staged:string,
  summary?:string,partial_text?:string,previous?:{reply:number,result:any},

@@ -5,21 +5,39 @@ description: 根据任务自主调度已授权工作区的外部助手，选择�
 
 # 调度外部助手
 
-## 2.4.0 首选流程
+## 2.4.1 首选流程
 
-已有工作区名称或原任务编号时，直接调用对应工具。默认和完整模式均提供这三个入口。只在缺少名称、站点或需要额外证据时调用发现与诊断工具。
+主 Agent 在已授权范围内可直接派单、等待和追问，全程无需打开工作台。已有任务就沿用原 job_id。缺少工作区名称、站点或证据时再查发现与诊断工具。
+
+优先使用已接入的 MCP。没有 MCP 时，直接在 2.4.1 解压目录运行 `node relay.mjs help`，或在已安装的插件目录运行 `node server.mjs cli help`。日常派单和跟进用 JSON 回执，无需截图、点击页面或读取终端屏幕。保留任务编号，命令退出后后台继续执行。
+
+- `node relay.mjs run "任务" --bundle demo`。首次导入可用 `--folder "D:/Projects/demo"` 代替 `--bundle demo`。
+- `node relay.mjs wait ID` 等简短反馈，`node relay.mjs ask ID "追加要求"` 在原任务追问。等待超时只需再等一次。
+- `node relay.mjs result ID --reply 3 --offset 240 --limit 600` 按需续读，`node relay.mjs collect ID` 只查看变更。需要回收时显式加 `--apply`。将 ID、轮次和偏移换成实际回执值。
 
 | 操作 | 最小调用 |
 |---|---|
 | 首次导入用户指定的目录 | `worker_run({folder:"D:/artwork",task:"修复网格并测试"})` |
 | 按工作区预设启动 | `worker_run({bundle:"artwork",task:"修复网格并运行测试"})` |
+| 让已有任务持续重试 | `worker_control({op:"retry_mode",job_id,retry_mode:"continuous"})` |
+| 只停本次重试，保留终端 | `worker_control({op:"stop_retry",job_id})` |
 | 追加、唤醒或在同站接续 | `worker_continue({job_id,message:"再核对边缘接缝"})` |
-| 获取答复及回收清单 | `worker_collect({job_id})` |
+| 等一条简短反馈 | `worker_wait({job_id})` |
+| 按项目设置回收文件 | `worker_collect({job_id})` |
 
-- 用户说“继续”时，直接用 `worker_continue({job_id})`。有新要求就传 message。原任务正在执行时无需重复发消息。中断后优先同站重建，等待输入时沿用原终端。只需观察进度时用 worker_wait。archived_messages 表示旧消息送达不明，已留档且不会自动重发。先核对成果，再处理遗漏。仅在确需扩大范围、额外付费或跨站时向用户问清，随后由主 Agent 办理。
+用户要求断流后一直重试时，派单加 `retry_mode:"continuous"` 或 `--retry continuous`。首发单独计数，临时故障每轮重试 5 次，直到成功或主动停止，可能重复计费。已有任务用 `node relay.mjs retry-mode ID continuous`，从下一次模型请求生效。也可选 `limited` 或 `off`。未指定时沿用站点设置。
+
+查看 `status` 的 `retry.retry_round` 和 `retry.retry_index`。等待时无需重复派单、追问或手动触发 retry。收到“停止重试”用 `node relay.mjs stop-retry ID` 或上表的 stop_retry。已发出的请求仍会接收回复，原任务可继续追问。若站点要求更新授权或提示额度已耗尽，回传原因。
+
+收到短摘后就可以继续在原任务追问。完整答复保留在本机，先看 `status`、`reply` 和 `answer_preview`，只在需要时取相关片段。不要自动逐页读完或重复转贴工具日志。遇到工作区路径不可用时，向用户说明缺少的文件，或让同一助手继续处理副本内的部分。
+
+- 默认短摘最多 240 个 Unicode 字符。若 `answer_page.has_more` 为真且还需要细节，调用 `worker_inspect({view:"result",job_id,reply:3,offset:240,limit:600})`。用回执中的 `answer_page.reply` 和 `answer_page.next_offset` 替换示例值。每次最多 2,000 字，正文在 `result.answer`。完整模式用 `worker_result`，去掉 view。
+- 仅有部分内容时，先看 `partial_preview` 和 `awaiting_input`。续读传 `source:"partial"` 读 `partial_text`，上一轮传 `source:"previous"` 读 `previous_result.answer`。轮次变化时重新核对，避免拼接两次答复。查进度用 `worker_wait({job_id,after_event})` 或 events 并保存 `last_event`，这些回执不附正文。
+
+- 用户说“继续”时，直接用 `worker_continue({job_id})`。有新要求就传 message。原任务正在执行时无需重复发消息。等待输入时沿用原终端。仅在进程已离线时按原任务尝试同站恢复。只需观察进度时用 worker_wait。archived_messages 表示旧消息送达不明，已留档且不会自动重发。先核对成果，再处理遗漏。仅在确需扩大范围、额外付费或跨站时向用户问清，随后由主 Agent 办理。
 - `worker_run` 可选 `model`、`effort`、`access`、`network` 和 `selected_files`。指定文件可用相对路径字符串或含 file 和可选 sha256 的对象。传 `inherit_from` 和新 task 可从完整副本另建同项目任务，保留已回收但尚未合并的工作。原地接续优先用原编号。需要可重放的创建请求时传固定的 `operation_id`，重试同一请求沿用它。
-- 持续开发传 `persistent:true`，或 `persistent:{stages:["补测试","核对交接文档"],max_advances:20}`。首阶段使用 task，后续阶段按顺序执行。推理档位 effort 与持久模式分别设置。按任务需要选 token_budget、max_turns 和 timeout，尊重本机上限。工作台独立运行，保留终止权。
-- `worker_collect` 默认按本机预设处理。只看清单传 `op:"inspect"`。按 offset 和 limit 分页。collected 指已保存到任务库，merged 指本机工作区内容已一致。检查 pending、omitted、conflicts 和 complete，有缺失时不可声称代码已同步。需要确认冲突时给用户打开「变更与测试」的入口。
+- 持续开发传 `persistent:true`，或 `persistent:{stages:["补测试","核对交接文档"],max_advances:20}`。首阶段使用 task，后续阶段按顺序执行。推理档位 effort 与持久模式分别设置。交互终端中的 token_budget、max_turns 和 timeout 为提醒值。达到提醒值仍可直接追问，遵守用户明确给出的预算。工作台独立运行，保留终止权。
+- `worker_collect` 默认按本机预设处理。只看清单传 `op:"inspect"`。文件清单默认每页 10 项，续页用顶层 next_offset。首页 answer 为短摘，正文续读用 answer_page.next_offset。collected 指已保存到任务库，merged 指本机工作区内容已一致。检查 pending、omitted、conflicts 和 complete，有缺失时不可声称代码已同步。需要确认冲突时给用户打开「变更与测试」的入口。
 - `worker_message({job_id,message,delivery:"auto"})` 同样可用。默认等待 6 秒，可设 wait_ms 为 0 到 30000。queued 或 claimed 表示尚未确认，后台按队列处理。accepted 表示客户端已收到。等待期间和送达后 30 秒内自动去重同文，确需重复同文时传新的 operation_id。结果未知时先核对持久回执，不重复发起可能已执行的操作。
 - 遇到参数错误先看 issues 和 correction。示例有占位值，按 replace_fields 填入用户已授权的范围。
 
@@ -64,7 +82,7 @@ description: 根据任务自主调度已授权工作区的外部助手，选择�
 - 需要补证、自查、纠错或用户追加要求时，先找原 job_id。已授权的 `auto` 或 `commands` 项目直接用 `worker_message` 传 `delivery="auto"`、`job_id`、`message`，版本和操作编号由插件处理。运行中会补充要求，休眠或保存结束后在原编号接续。快捷命令只在本人接管的终端使用。
 - 旧工作台仍托管任务时，照常用新版 MCP 追问。收到 `upgrade_pending=true` 表示正在等待本轮结束或交接。新版会按原编号恢复，保留副本和剩余额度。用原操作编号查回执，等 `accepted` 后再等新答复。无需先关闭、取消或重派。修改、撤回、接管或权限变化会停止自动投递。
 - 整目录 auto 项目在自动消息送达前增量带入新增文件，保留同名成果。通常无需单独调用 sync。project_sync 返回 failed 时仍可用原副本，告知用户哪些工作尚无法验证。文件清单任务不自动扩展。
-- `queued`、`claimed` 都还没确认送达。用 `worker_message(op="receipt",job_id=...,operation_id=原编号)` 查询，完整模式用 `worker_queue`。已送达为 `accepted`。再用 `worker_wait` 等待答复、`worker_inspect(view="result")` 核对结果。需要修正或补证时，Agent 可以直接在原任务发送下一条要求。遇到人工接管、授权变动或结果不明，保留队列并核对，不换号重发。
+- `queued`、`claimed` 都还没确认送达。用 `worker_message(op="receipt",job_id=...,operation_id=原编号)` 查询，完整模式用 `worker_queue`。已送达为 `accepted`。再用 `worker_wait` 等待短摘，需要时才用 `worker_inspect(view="result")` 核对指定片段。需要修正或补证时，Agent 可以直接在原任务发送下一条要求。遇到人工接管、授权变动或结果不明，保留队列并核对，不换号重发。
 - 缺依赖或单次工具调用报错后，先读原回执，换用已声明的工具完成其余步骤。读取副本中的渲染图可用 `image(await tools.view_image({path:"render.png"}))`。不要外发未经授权的材料。
 
 ## 常用操作
@@ -75,13 +93,13 @@ description: 根据任务自主调度已授权工作区的外部助手，选择�
 | --- | --- |
 | worker_run | 已授权项目一键启动，支持持久开发和继承副本。 |
 | worker_continue | 原任务继续或追加要求。 |
-| worker_collect | 获取答复和回收清单。 |
+| worker_collect | 获取短摘和回收清单。 |
 | worker_discover | 默认 view=list 查看站点、角色、任务、占用和已登记 bundle 名称。view=assistants 查看助手，capabilities 查询配置说明，health 检查本机环境。仅获准查询公开站点目录时给 health 传 provider。本机回环目录由本人在工作台查询。 |
 | worker_spawn | op=project 快速派单，默认 op=spawn 直接传任务字段。op=batch 传 jobs，最多十项。op=enqueue 传 job 排队，或传 job_id 和 message 将消息排队。 |
 | worker_wait | 传 job_id，必要时加 after_event 等待新事件。传 job_ids 等任一任务完成，不带游标。单次最长 85 秒，超时不会取消任务。支持进度时可传 MCP 请求元数据 _meta.progressToken。 |
-| worker_inspect | 默认 view=status。events 按 after_event 续读，result 查成果，diagnostics 查故障，usage 查用量，review 查冲突，verify 核验证据。 |
+| worker_inspect | 默认 view=status。events 按 after_event 续读，result 按 offset 和 limit 查答复片段，diagnostics 查故障，usage 查用量，review 查冲突，verify 核验证据。 |
 | worker_message | auto 或 commands 项目追问用 delivery=auto，op=receipt 查回执。list 查队首，edit、remove、clear、reorder 调整队列，jobs 查看调度及等待原因。 |
-| worker_control | 默认 op=status。op=sync 增量导入新文件。可按需 pause、resume、retry、cancel、close、compact、checkpoint、recover 或 handoff。 |
+| worker_control | 默认 op=status。op=sync 增量导入新文件。可按需 pause、resume、retry、cancel、close、compact、checkpoint、recover 或 handoff。handoff 按 offset 和 limit 分段预览。 |
 | worker_panel | 获取本机状态看板。用户希望手动接管时提供原任务链接，点击「接管到本地 CLI」。 |
 | worker_admin | 传 area 和 params。create 创建助手，config 管理配置，permissions 检查或申请权限，extensions 预览扩展，components 管理沙箱组件，images 管理独立工具镜像。子操作放在 params.op，组件使用 params.action。 |
 | worker_memory | 用 op 选择私有记忆操作，明确 assistant_id、project_id 或 job_id。禁止把私人记忆交给外部助手。 |

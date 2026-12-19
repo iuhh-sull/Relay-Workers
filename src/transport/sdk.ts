@@ -104,7 +104,7 @@ export function sdkFetch(transport:Transport):typeof fetch{
    const responseHeaders=new Headers(res.headers);
    responseHeaders.delete('content-length');responseHeaders.delete('content-encoding');
    if(!models&&payload.stream){
-    const {frames,response}=await readEvents(res,{signal,now:clock.now,tools:payload.tools,usage,first:observer.first,diagnostic:hooks?.diagnostic,
+    const {frames,response}=await readEvents(res,{signal,now:clock.now,tools:payload.tools,usage,first:observer.first,warning:observer.warning,diagnostic:hooks?.diagnostic,
      preview(s){
       if(hooks?.preview&&clock.now()-lastPreview>=100){
        lastPreview=clock.now();

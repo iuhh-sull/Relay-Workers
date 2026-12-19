@@ -17,11 +17,13 @@ export function cliSettings(values:Record<string,unknown>){
  return cliOptions.parse(Object.fromEntries(Object.entries(values).filter(([k,v])=>cliOptionKeys.includes(k)&&v!=null)));
 }
 const toggle=z.boolean().optional(),count=z.int().min(1).max(10000).optional();
+export const retryMode=z.enum(['continuous','limited','off']);
+export const retryFields={retry_mode:retryMode,retry_limit:z.int().min(1).max(100).optional()};
 export const continuity=z.strictObject({
  enabled:toggle,interactions:toggle,tokens:toggle,provider:toggle,fallback:toggle,
  threshold:count,token_ratio:z.number().min(.01).max(1).optional(),
  provider_reserve:z.int().min(0).max(10000).optional(),
- retries:toggle,retry_limit:z.int().min(0).max(100).optional(),
+ retry_mode:retryMode.optional(),retries:toggle,retry_limit:z.int().min(0).max(100).optional(),
  idle:toggle,idle_minutes:count,periodic:toggle,checkpoint_every:count,
  prepare:toggle,prepare_at:count,remind:toggle,remind_at:count,verify:toggle,verify_at:count,
  native:z.enum(['default','custom']).optional(),native_tokens:cliOptions.shape.model_auto_compact_token_limit,
@@ -36,6 +38,9 @@ export function continuityDefaults(provider:string,registered?:boolean,upstreamG
 }
 export function effectiveContinuity(provider:string,registered?:boolean,site?:Adjustments,task?:Adjustments,upstreamGateway=false){
  const active={...continuityDefaults(provider,registered,upstreamGateway),...site,...task};
+ // Explicit legacy overrides on a task still take precedence over a site's
+ // newly configured mode. Keep the finite count for switching back later.
+ if(task?.retry_mode===undefined&&(task?.retries!==undefined||task?.retry_limit!==undefined))delete active.retry_mode;
  if(active.native!=='custom')delete active.native_tokens;
  return active;
 }

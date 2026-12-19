@@ -4,6 +4,7 @@ import {legacyWrites} from './legacy.js';
 import {write,serviceDefaults,checkDiscriminator,memory} from './service-schemas.js';
 import {componentArgs} from '../components.js';
 import {fail} from '../core/errors.js';
+import {retryFields} from '../config/runtime.js';
 
 type Input=Record<string,any>;
 export type Definition={schema:z.ZodType,description:string,run:(raw:Input,extra:any)=>Promise<any>};
@@ -64,6 +65,7 @@ function constrain(schema:Input,name:string){
   case 'worker_queue':
    schema.allOf=[
     {if:{not:{required:['op'],properties:{op:{const:'jobs'}}}},then:requireFields('job_id')},
+    {if:{anyOf:[requireFields('offset'),requireFields('limit')]},then:{properties:{op:{const:'list'}}}},
     when('op','receipt','operation_id'),
     ...['edit','remove','clear','reorder'].map(op=>when('op',op,'operation_id','expected_version',
      ...op==='edit'?['message','message_id']:op==='remove'?['message_id']:op==='reorder'?['ids']:[]))
@@ -165,21 +167,23 @@ function intents(defs:Map<string,Definition>){
  }
  spawn('enqueue','worker_enqueue');
 
- const wait=group('worker_wait','传 job_id 等待指定任务，或传 job_ids 等待任意任务。可传 after_event 续等。超时不取消任务。');
+ const wait=group('worker_wait','传 job_id 等指定任务或 job_ids 等任一任务，答复只回短摘。传 after_event 只等新事件。超时不取消任务。');
  wait('one','worker_wait');wait('any','worker_wait_any');
 
- const inspect=group('worker_inspect','按 view 查 status 状态、events 增量事件、result 成果、usage 用量、diagnostics 诊断、review 或 verify 核验。op=record 保存报告需版本和操作编号。','view','status');
+ const inspect=group('worker_inspect','按 view 查 status 状态、events 增量事件、result 成果、usage 用量、diagnostics 诊断、review 或 verify 核验。result 默认 240 字，按需传 offset 和 limit（最多 2000 字），续读用 answer_page.next_offset 和原 reply。source 可选 answer、partial、previous。op=record 保存报告需版本和操作编号。','view','status');
  for(const view of ['status','events','result','usage','diagnostics','review','verify'])inspect(view,'worker_'+view);
 
- const msg=group('worker_message','自动追问传 job_id、message 和 delivery=auto 即可。自动排队、唤醒、核对回执。accepted 表示送达，queued 表示后台继续。delivery=draft 只排草稿。op=receipt 用返回的 operation_id 查投递，list 查看消息，jobs 查调度，edit、remove、clear 或 reorder 调整队列。','op','send');
+ const msg=group('worker_message','自动追问传 job_id、message 和 delivery=auto 即可。自动排队、唤醒、核对回执。accepted 表示送达，queued 表示后台继续。delivery=draft 只排草稿。op=receipt 用返回的 operation_id 查投递，list 按 offset 和 limit 查消息短摘，jobs 查调度，edit、remove、clear 或 reorder 调整队列。','op','send');
  msg('send','worker_message',shape('worker_message'));
  const q=shape('worker_queue'),job={job_id:shape('worker_status').job_id};
- for(const [op,fields] of Object.entries({list:job,receipt:{...job,operation_id:write.operation_id},jobs:{},edit:{...job,...write,message_id:q.message_id.unwrap(),message:q.message.unwrap()},
+ for(const [op,fields] of Object.entries({list:{...job,offset:q.offset,limit:q.limit},receipt:{...job,operation_id:write.operation_id},jobs:{},edit:{...job,...write,message_id:q.message_id.unwrap(),message:q.message.unwrap()},
   remove:{...job,...write,message_id:q.message_id.unwrap()},clear:{...job,...write},reorder:{...job,...write,ids:q.ids.unwrap()}}))
   msg(op,'worker_queue',fields,v=>v);
 
- const control=group('worker_control','按 op 查 status，sync 仅将已授权整份目录的自动工作区新增文件加入当前副本，不覆盖已有文件。render 传 params={op,job_id,...}，支持 list、probe、start、status、cancel。也可 pause、resume、retry、cancel、close、compact、checkpoint、recover 或 handoff。恢复不重放未知结果。','op','status');
+ const control=group('worker_control','按 op 查 status，retry_mode 设置已有任务的 retry_mode 为 continuous、limited 或 off，stop_retry 停止本轮重试并保留终端和在途答复。sync 仅将已授权整份目录的自动工作区新增文件加入当前副本，不覆盖已有文件。render 传 params={op,job_id,...}，支持 list、probe、start、status、cancel。也可 pause、resume、retry、cancel、close、compact、checkpoint、recover 或 handoff。恢复不重放未知结果。','op','status');
  control('status','worker_control',job);
+ control('stop_retry','worker_control',{...job,operation_id:write.operation_id.optional(),expected_version:write.expected_version.optional()},v=>v);
+ control('retry_mode','worker_control',{...job,...retryFields,operation_id:write.operation_id.optional(),expected_version:write.expected_version.optional()},v=>v);
  control('render','worker_render',{params:schema('worker_render')},v=>v.params);
  control('sync','worker_control',{...job,...write},v=>v);
  for(const op of ['pause','resume','retry','cancel','close','compact','checkpoint','recover','handoff']){

@@ -343,7 +343,7 @@ function clock() {
   if (elapsed>=120 && !warned) {warned=true;warn('压缩已超过两分钟，消息仍可排队。请在恢复页核对进度。')}
   // Only update clocks in the open panes. Avoid rebuilding the view under
   // keyboard focus or resetting scroll position once a second.
-  if(retry){
+  if(retry&&!retry.in_flight){
     const seconds=waited(retry,now)
     document.querySelectorAll('[data-wait-time]').forEach(el=>el.textContent=t(waitTime(retry,now)))
     if(seconds!==undefined)content.querySelectorAll('[data-wait-elapsed]').forEach(el=>el.textContent=t('已等 '+seconds+' 秒'))
@@ -352,7 +352,7 @@ function clock() {
     const at=Number(el.dataset.recheck)
     el.textContent=t(at>now?remaining(at,now):'已到复查时间，请刷新')
   })
-  const related=retry?'retry/'+(retry.since??retry.attempt):
+  const related=retry?(retry.in_flight?'':'retry/'+(retry.since??retry.attempt)):
     ['handoff','recovering'].includes(current.status)?current.status:''
   const key=related?current.job_id+'/'+related:''
   if(key!==waitKey){
@@ -1343,6 +1343,21 @@ async function handle(op:string,arg:string) {
       if(op==='remove') return dialog('撤回排队消息',pre(m.message),'撤回',()=>change())
       if(op==='edit') return dialog('编辑排队消息',input('message','消息',m.message),'保存',v=>change(v.message))
       return change()
+    }
+    case 'stopRetry':{
+      assertCurrent(d)
+      if(!d.retry||d.capabilities?.stop_retry!==true||arg!==(d.retry.retry_id??''))throw Error('本次重试状态已变化，请刷新')
+      const result=await action('worker_control',writeParams(d,{op:'stop_retry'}))
+      if(result.requested===false){
+        warn('本次重试已结束，无需停止。')
+        refresh()
+        return
+      }
+      if(result.requested!==true)throw Error('未收到停止重试的回执')
+      diagnostics=undefined
+      warn((result.in_flight??d.retry.in_flight)?'已请求停止后续重试。已发出的请求仍可正常回复。':'已请求停止本次重试。终端保留，后续请求沿用原设置。')
+      refresh()
+      return
     }
     case 'pause':case 'retry':case 'compact':case 'checkpoint': {
       assertCurrent(d)

@@ -41,7 +41,7 @@ function wakeInput(r:RecordJob,revision:number,message:string){
  const c=r.context;
  if(r.backend!=='codex'||config.providers[r.provider]?.backend!=='codex'||!r.job.approved_providers.includes(r.provider)||
   !c?.restorable||c.binding!==bindingFingerprint(r)||r.pid||r.revision!==revision||r.status!=='answered'||!r.result?.answer||r.result.partial||
-  r.retry||!canRollover({...r,context:{...c,stalls:0}})||c.deadline&&Date.now()>=c.deadline)
+  r.retry||!canRollover({...r,context:{...c,stalls:0}}))
   fail('当前任务不可从检查点恢复');
  validate(jobInput.parse(r.job));
  requireActive(r);
@@ -63,6 +63,5 @@ export async function prepareWake(r:RecordJob,revision:number,message:string){
  const plan=wakeInput(r,revision,message);
  const base=snapshot(r,{lazy:true});
  const files=await verifySessionCopy(r,base);
- if(r.context?.deadline&&Date.now()>=r.context.deadline)fail('当前任务不可从检查点恢复');
  return {...plan,base,files};
 }

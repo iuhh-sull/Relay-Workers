@@ -4,6 +4,7 @@ import {fail} from '../policy.js';
 import {dir,read,status,terminal,type RecordJob} from '../state.js';
 import {append,head,mutate} from '../sessions/events.js';
 import {runtimeCapabilities} from '../runtime/connections.js';
+import {retryMarker} from '../runtime/retry-control.js';
 import {put} from '../sessions/records.js';
 import {saveCheckpoint} from '../sessions/checkpoints.js';
 import {once} from '../storage/database.js';
@@ -16,6 +17,7 @@ export function capabilities(r:RecordJob){
  const live=r.backend==='codex'&&['queued','running','interrupted','answered','paused'].includes(r.status);
  return {
   pause:live&&!stopped,resume:live&&stopped,
+  stop_retry:!!(live&&r.pid&&r.retry?.retry_id&&retryMarker(dir(r.id),r.retry.retry_id)),
   retry:live&&!stopped&&r.status==='interrupted'&&r.limit?.kind!=='quota'&&!!r.pid&&
    r.context?.terminal?.retryable===true&&r.context?.terminal?.uncertain===false&&
    !activeIssue(r)&&!fs.existsSync(path.join(dir(r.id),'retry')),
@@ -23,6 +25,17 @@ export function capabilities(r:RecordJob){
    !term.controlled&&!term.uncertain&&!term.pending?.length&&!activeIssue(r)&&!fs.existsSync(path.join(dir(r.id),'compact'))),
   control:'local_only'
  };
+}
+export function requestRetryStop(id:string,operation?:string,expected?:number){
+ return mutate(id,s=>once(s,id,operation,['stop_retry',expected],()=>{
+  const {seq}=head(s,id,expected);
+  const r=read(id),file=retryMarker(dir(id),r.retry?.retry_id);
+  if(!file||!r.pid||r.backend!=='codex'||terminal.includes(r.status))
+   return {job_id:id,op:'stop_retry',version:seq,requested:false};
+  if(!fs.existsSync(file))fs.writeFileSync(file,'',{flag:'wx',mode:0o600});
+  const version=append(s,id,'control.requested',{op:'stop_retry'});
+  return {job_id:id,op:'stop_retry',version,requested:true,in_flight:!!r.retry?.in_flight};
+ }));
 }
 export function request(id:string,op:'pause'|'resume'|'retry'|'compact',operation:string,expected:number){
  return mutate(id,s=>once(s,id,operation,[op,expected],()=>{

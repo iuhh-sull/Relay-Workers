@@ -46,7 +46,7 @@ export function reserveUpgrade(s:Store,r:RecordJob,instance:string,grant:number|
 // deadline or changing any preference. Newer owners recognize upgrade too.
 function advance(s:Store,r:RecordJob,t:Switch){
  const id=r.id,owner=lease(s,id),pending=requested(r,s);
- if((r.generation??0)!==t.generation||paused(id)||r.context?.deadline&&Date.now()>=r.context.deadline||
+ if((r.generation??0)!==t.generation||paused(id)||
     pending&&pending.operation!==t.delivery||recordState(s,id).bucket!=='main'||cancelled(id))return;
  if(r.pid){
   if(!canUpgrade(r)||r.pid!==t.pid||!running(r.pid)||owner?.ticket!==t.lease||owner.pid!==r.pid||

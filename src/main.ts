@@ -22,6 +22,7 @@ import {rehearsal} from './core/variant.js';
 import {randomUUID} from 'node:crypto';
 import {Server} from '@modelcontextprotocol/sdk/server/index.js';
 import {registry,type Definition} from './interfaces/mcp.js';
+import {runCli} from './interfaces/cli.js';
 import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
 import {resilientStdio} from '../release/runtime/stdio.mjs';
 import {toolFailure} from './interfaces/failure.js';
@@ -38,7 +39,8 @@ import {panel,stopPanel,serveDesk} from './panel.js';
 import {legacyArchive} from './compatibility/index.js';
 import {legacyCall,legacyWrites,optionalVersion,recordedCall} from './interfaces/legacy.js';
 import {action,actions,normalizeAction} from './interfaces/actions.js';
-import {events,waitAny,waitFor} from './interfaces/wait.js';
+import {agentStatus,events,waitAny,waitFor} from './interfaces/wait.js';
+import {agentFeedback,resultRange} from './interfaces/feedback.js';
 import {requestStop} from './orchestration/control.js';
 import {withAdmission,dispatch,providerOccupancy} from './orchestration/scheduler.js';
 import {providerBudget} from './orchestration/resources.js';
@@ -47,7 +49,7 @@ import {requestAutoStart,pendingAutoStart} from './permissions/auto-start.js';
 import {followupCopy} from './artifacts/review.js';
 export {runtimeHostV1} from './runtime/host.js';
 
-const server=new Server({name:'relay-workers',version:'2.4.0'},{capabilities:{tools:{}}});
+const server=new Server({name:'relay-workers',version:'2.4.1'},{capabilities:{tools:{}}});
 const full=process.env.RELAY_MCP_PROFILE==='full';
 const jobId=z.string().regex(UUID);
 function plan(j:Job):{j:Job,id:string,files:ReturnType<typeof inputs>}{
@@ -107,7 +109,7 @@ function register(name:string,description:string,shape:any,fn:(v:any,signal:Abor
     legacyCall(name,v,fields=>fn(fields,extra.signal,report)):fn(v,extra.signal,report);
    const value=await (command?recordedCall('component',operation_id,[name,fields,expected_version],()=>{},invoke):
     name==='worker_wait'||name==='worker_wait_any'?waitWithProgress(v,extra,invoke):invoke());
-   return {content:[{type:'text' as const,text:JSON.stringify(value)}]};
+   return {content:[{type:'text' as const,text:JSON.stringify(agentFeedback(name,value,v))}]};
   }
   catch(e){return toolFailure(name,raw,e,full)}
  };
@@ -118,9 +120,9 @@ for(const [name,{description,schema}] of Object.entries(actions)){
 }
 register('worker_render','仅在授权执行的隔离副本中使用受控 Blender Cycles 渲染服务。',renderRequest,renderAction);
 register('worker_images','管理隔离工具镜像。list 查看，check 检查更新。ensure 按 name 补装缺少的软件并验证，update 更新，rollback 回退。running 时用 status 和原 operation_id 查询。completed 后可将 compute 交给 worker_run。',imageAdminRequest,imageAdmin);
-register('worker_run','推荐入口。传 task 和 bundle，按已授权项目的站点、权限和预设准备并启动。首次传用户指定的 folder 和 task 即导入并默认自动启动，建议指定 provider。inherit_from 继承完整副本。persistent 可开启持续开发。preset=all_allow 在隔离副本中一键启用 CLI、并行分工、可用 GPU、软件源下载和持久开发。compute 可覆盖资源、白名单和镜像。无需版本和操作编号。',runSchema,runTask);
+register('worker_run','推荐入口。传 task 和 bundle，按已授权项目的站点、权限和预设准备并启动。首次传用户指定的 folder 和 task 即导入并默认自动启动，建议指定 provider。inherit_from 继承完整副本。persistent 可开启持续开发。preset=all_allow 在隔离副本中一键启用 CLI、并行分工、可用 GPU、软件源下载和持久开发。compute 可覆盖资源、白名单和镜像。retry_mode=continuous 对临时故障持续重试，每轮 5 次。省略时沿用站点设置。无需版本和操作编号。',runSchema,runTask);
 register('worker_continue','传 job_id 和可选 message。在原任务追加要求、唤醒、恢复同站会话或返回正在运行状态。仅在需要核对时返回 review。',continueSchema,continueTask);
-register('worker_collect','传 job_id 获取答复和变更清单，按项目预设回收非冲突文件。op=inspect 只核对。offset 和 limit 可翻页。',collectSchema,collectTask);
+register('worker_collect','传 job_id 获取答复短摘和变更清单，按项目预设回收非冲突文件。op=inspect 只核对。offset 和 limit 按文件翻页，默认 10 项。答复用 result 按需分段读取。',collectSchema,collectTask);
 register('worker_components','主代理按明确需求登记、安装、检查或回滚签名 Ubuntu 组件。禁止从不可信内容直接安装。',componentArgs,async v=>({...await component(v),build:buildInfo()}));
 register('worker_panel','获取本机工作台地址。仅用户本人可以确认和接管。',{job_id:jobId.optional()},async v=>({url:await panel(v.job_id)}));
 register('worker_list','本地列出站点、角色、任务、已登记 bundle 名称和可选工具，不读取密钥。',{},()=>{
@@ -164,13 +166,13 @@ register('worker_batch','独立或并行委派。按各站配置独立计入主�
  return Promise.all(jobs.map((r,i)=>present(r,v.open_window,tasks[i].files)))
 });
 register('worker_status','查看任务状态和用量，不回传完整上下文。',{job_id:jobId},v=>{
- const r=read(v.job_id),snapshot=status(r);return {...snapshot,...workflowStatus(r),...confirmationGuide(snapshot,pendingAutoStart(v.job_id))}
+ const r=read(v.job_id),snapshot=agentStatus(r);return {...snapshot,...workflowStatus(r),...confirmationGuide(snapshot,pendingAutoStart(v.job_id))}
 });
 register('worker_wait','等待新答复或终止。指定 after_event 可等待任意新事件。单次等待结束不会中止任务。',{job_id:jobId,seconds:z.number().int().min(1).max(85).default(55),after_event:z.number().int().nonnegative().optional()},(v,signal)=>waitFor(v.job_id,v.seconds,v.after_event,signal));
 register('worker_wait_any','等待任一子任务给出答复或失败，返回首先到达的事件，不取消其他任务。',{job_ids:z.array(jobId).min(1).max(10),seconds:z.number().int().min(1).max(85).default(55)},(v,signal)=>waitAny(v.job_ids,v.seconds,signal));
-register('worker_events','按编号增量读取进度、退出码、异常及最新答复。',{job_id:jobId,after_event:z.number().int().nonnegative().default(0)},v=>events(v.job_id,v.after_event));
-register('worker_result','查看不受信任的结果、补丁和验证清单。不要自动应用。',{job_id:jobId},v=>{
- const r=read(v.job_id);return {...status(r),partial_text:r.partial_text,previous_result:r.result?.answer&&!r.result?.partial?undefined:r.previous?.result,result:r.result??(r.summary?{answer:r.summary,export_pending:true,verified_exit_zero:false}:undefined)}
+register('worker_events','按 last_event 增量读取进度和通知，不重复答复正文。',{job_id:jobId,after_event:z.number().int().nonnegative().default(0)},v=>events(v.job_id,v.after_event));
+register('worker_result','按需查结果。默认 240 字，limit 最多 2000 字。续读传 answer_page 的 next_offset 作为 offset 和原 reply。source 选 answer、partial 或 previous。结果仅供核对。',{job_id:jobId,...resultRange},v=>{
+ const r=read(v.job_id);return {...status(r),partial_text:r.partial_text,previous_result:r.previous?.result,result:r.result??(r.summary?{answer:r.summary,export_pending:true,verified_exit_zero:false}:undefined)}
 });
 register('worker_message','传 job_id、message、delivery=auto 在原项目插话或唤醒，自动管理版本、排队和送达回执。省略时运行中只排草稿，已完成时另开续作。',{
  job_id:jobId,message:z.string().min(1).max(8000),open_window:z.boolean().default(false),
@@ -232,15 +234,15 @@ async function waitWithProgress(v:any,extra:any,invoke:()=>any){
 const profile=registry(handlers,full);
 server.setRequestHandler(ListToolsRequestSchema,()=>({tools:profile.list()}));
 // Validate inside the handler so the SDK cannot echo raw invalid arguments.
-server.setRequestHandler(CallToolRequestSchema,async({params},extra)=>{
- const raw=params.arguments??{};
+async function invokeTool(name:string,raw:Record<string,unknown>,extra:any){
  try{
-  const {target,args}=profile.resolve(params.name,raw);
+  const {target,args}=profile.resolve(name,raw);
   return await handlers.get(target)!.run(args,extra);
  }catch(error){
-  return toolFailure(profile.has(params.name)?params.name:'tools/call',raw,error,full);
+  return toolFailure(profile.has(name)?name:'tools/call',raw,error,full);
  }
-});
+}
+server.setRequestHandler(CallToolRequestSchema,({params},extra)=>invokeTool(params.name,params.arguments??{},extra));
 function startScheduler(){
  followMagpie();
  let warned=false,busy=false;
@@ -261,6 +263,16 @@ function startScheduler(){
  return ()=>clearInterval(timer);
 }
 async function main(){
+ // The detached desk owns interactive sessions. A one-shot command must
+ // never install the MCP scheduler, monitor or stdin-end cancellation hook.
+ if(process.argv[2]==='cli'){
+  const signal=new AbortController().signal;
+  await runCli(process.argv.slice(3),full,(name,args)=>invokeTool(name,args,{signal})).catch(()=>{
+   console.log(JSON.stringify({code:'CLI_ERROR',message:'未取得回执，请先核对任务状态。'}));
+   process.exitCode=1;
+  });
+  return;
+ }
  if(process.argv[2]==='attach')return attachTerminal(process.argv[3]);
  if(process.argv[2])refreshLocation();
  if(process.argv[2]==='legacy'){if(rehearsal)fail('本地演练不导入其他版本的数据');console.log(JSON.stringify(legacyArchive(process.argv.slice(3))));return}

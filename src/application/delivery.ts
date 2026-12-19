@@ -72,7 +72,8 @@ export class DeskSession implements View {
   this.scheduled=undefined;
   try{
    const r=read(this.id),head=messages(this.id)[0];
-   if(r.status!=='answered'||r.revision!==this.revision||(r.generation??0)!==next.generation||
+   if((r.status!=='answered'&&!(r.status==='interrupted'&&r.context?.awaitingInput))||
+      r.revision!==this.revision||(r.generation??0)!==next.generation||
       !head||head.id!==next.id||head.message!==next.message||head.delivery_id)return false;
    // The version check in claimMessage also protects against concurrent
    // edits, withdrawals and process changes between read and claim.

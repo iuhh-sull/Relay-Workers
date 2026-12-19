@@ -10,7 +10,7 @@ import {projectAlias,workspace} from '../permissions/workspaces.js';
 import {copyProgress} from '../permissions/copy-progress.js';
 import {store,operationResult} from '../storage/database.js';
 import {read,prepareJob} from '../state.js';
-import {projectIntent,projectRequest} from './project-intent.js';
+import {jobRetry,projectIntent,projectRequest} from './project-intent.js';
 import {commitSubmission} from './submissions.js';
 import {inheritedFiles,markInheritance} from './collection.js';
 import {localWorkspace as saveWorkspace} from './workspaces.js';
@@ -58,7 +58,7 @@ export function prepareRun(input:unknown){
   if(!cfg||cfg.backend!=='codex'||approved_providers.length!==1||approved_providers[0]!==provider||
     expected_destination&&expected_destination!==destination(cfg))fail('请使用已授权的单个交互站点');
   const {task,assistant_id,model,effort,role,timeout,max_turns,token_budget}=fields;
-  const job=jobInput.parse({provider,approved_providers,compute:fields.compute,task,assistant_id,model,effort,role,timeout,max_turns,token_budget,classification});
+  const job=jobInput.parse({...jobRetry(fields),provider,approved_providers,compute:fields.compute,task,assistant_id,model,effort,role,timeout,max_turns,token_budget,classification});
   validate(job);
   return {job,proposal:undefined};
  }
@@ -72,7 +72,7 @@ export function prepareRun(input:unknown){
    access:proposal.access,mode:values.mode??proposal.mode,
    compute:proposal.compute,persistent_default:values.preset==='all_allow'&&job.persistent!==false||undefined,public_search:proposal.public_search,capacity:proposal.capacity??largeCapacity,file_scope:proposal.selected_files?.map(item=>item.file),
    include_skills:true,trust_instructions:true,notes:[],include:proposal.include,lock_manifest:proposal.lock_manifest,ignore:proposal.ignore??'',destination:destination(cfg),
-   task:values.task,persistent:job.persistent,model:values.model,effort:values.effort,
+   task:values.task,persistent:job.persistent,retry_mode:values.retry_mode,model:values.model,effort:values.effort,
    role:values.role,timeout:values.timeout,max_turns:values.max_turns,token_budget:values.token_budget,
    expected_version:0,operation_id:randomUUID()
   },{domain,operation_id,payload,selected:proposal.selected_files});

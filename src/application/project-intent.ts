@@ -9,6 +9,7 @@ import {destination} from '../config/site-access.js';
 import {config,fail,jobInput,safeName,validate,type Job} from '../task-policy.js';
 import {rehearsal} from '../core/variant.js';
 import {projectId} from '../config/fields.js';
+import {retryMode} from '../config/runtime.js';
 import {prepareJob,stageJob,persist,type RecordJob} from '../state.js';
 import {accessLevels,projectCapacity,workspace,workspaceIssue,projectAlias,projectTools,reviewModes,type Workspace} from '../permissions/workspaces.js';
 
@@ -17,13 +18,18 @@ export const projectRequest={
  task:shape.task,preset:z.enum(presetNames).optional(),compute:shape.compute,include:z.string().max(131072).optional(),ignore:z.string().max(131072).optional(),lock_manifest:z.boolean().optional(),bundle:projectId.optional(),folder:z.string().trim().min(1).max(2048).optional(),
  assistant_id:shape.assistant_id,provider:z.string().optional(),access:z.enum(accessLevels).optional(),
  approved_providers:shape.approved_providers.optional(),fallback:z.literal(false).optional(),
- persistent:shape.persistent,
+ persistent:shape.persistent,retry_mode:retryMode.optional(),
  mode:z.enum(reviewModes).optional(),public_search:z.boolean().optional(),network:z.enum(['disabled','public-search']).optional(),capacity:projectCapacity.optional(),role:shape.role,selected_files:shape.selected_files,
  model:shape.model,effort:shape.effort,timeout:shape.timeout,max_turns:shape.max_turns,token_budget:shape.token_budget,
  expected_destination:z.string().regex(/^[a-f0-9]{64}$/).optional()
 };
 const request=z.strictObject(projectRequest);
 type Intent=z.infer<typeof request>;
+// Unspecified retries inherit the site policy. A per-task choice must not
+// update the workspace or erase unrelated continuity options on a draft.
+export function jobRetry({retry_mode}:Pick<Intent,'retry_mode'>,prior?:Job['continuity']){
+ return retry_mode===undefined?{}:{continuity:{...prior,retry_mode}};
+}
 export type Proposal=Pick<Workspace,'folder'|'bundle'|'access'|'mode'|'capacity'|'public_search'|'compute'|'include'|'lock_manifest'>&Partial<Pick<Workspace,'ignore'>>&Pick<Intent,'selected_files'>;
 
 // Parsing a proposal does not access a folder. worker_run records the new
@@ -43,6 +49,7 @@ export function projectJob(w:Workspace,values:Partial<Intent>&{task:string}):Job
  const chosen=values.compute&&w.compute?computeProfile(values.compute,taskCompute(w.compute)):values.compute??w.compute;
  const compute=chosen&&commandProfile(chosen,access==='exec'&&w.mode!=='commands');
  const job=jobInput.parse({
+  ...jobRetry(values),
   compute,...projectTools(access,w.mode,requestedSearch(values,w.public_search===true)),task:values.task,role:values.role,provider:w.provider,approved_providers:[w.provider],
   assistant_id:w.assistant_id,bundle:w.bundle,workspace:'isolated-copy',classification:'approved-copy',
   model:values.model,effort:values.effort,timeout:values.timeout,max_turns:values.max_turns,token_budget:values.token_budget,
@@ -105,7 +112,7 @@ export function projectIntent(input:unknown):{job:Job,proposal?:Proposal}{
  else if(q.compute)q.compute=commandProfile(q.compute,false);
  // This is a proposal only. Approval persists the actual checkbox value.
  const public_search=requestedSearch(q);
- const job=jobInput.parse({...projectTools(access,mode),provider,assistant_id:q.assistant_id,approved_providers:[provider],
+ const job=jobInput.parse({...projectTools(access,mode),...jobRetry(q),provider,assistant_id:q.assistant_id,approved_providers:[provider],
   role:q.role,task:q.task,persistent:q.persistent,workspace:'isolated-copy',classification:'approved-copy',project_id:bundle,
   model:q.model,effort:q.effort,timeout:q.timeout,max_turns:q.max_turns,token_budget:q.token_budget});
  validate(job);

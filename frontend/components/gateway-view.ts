@@ -1,6 +1,6 @@
 import {isRecord,ended,type RetryNotice,type Detail,type Data} from './protocol.js'
 import {costLabel} from './execution-phase.js'
-import {locale} from './i18n.js'
+import {locale,t} from './i18n.js'
 
 // Only project known counters, status codes and categories. The server may
 // be older than this page. Never print an unknown field or error envelope.
@@ -33,6 +33,7 @@ const stamp=(v:unknown)=>{
 }
 const samples=(extra?:Data)=>Array.isArray(extra?.recent_attempts)?extra.recent_attempts.filter(isRecord).slice(-12):[]
 const joined=(...parts:(string|undefined)[])=>parts.filter(Boolean).join(' · ')
+const translated=(...parts:(string|undefined)[])=>joined(...parts).split(' · ').map(part=>t(part)).join(' · ')
 export function monitorAttempt(item:Data){
   return {
     kind:lookup(kinds,item.kind)??'请求',
@@ -59,6 +60,11 @@ function retryNumber(r:RetryNotice) {
   if(index===undefined)return '等待发送'
   if(!index)return '首次发送前等待'
   const limit=count(r.retry_limit)
+  if(r.retry_mode==='continuous'){
+    const round=count(r.retry_round)||1
+    const progress=index+' / '+(limit||5)
+    return locale()==='en'?'Continuous · Round '+round+' · Retry '+progress:'持续重试 · 第 '+round+' 轮 · 重试 '+progress
+  }
   return '自动重试 '+index+(limit&&index<=limit?' / '+limit:'')
 }
 // A legacy reason is free text. Recover only known labels and numeric error
@@ -106,9 +112,11 @@ export function remaining(at:unknown,now=Date.now()) {
     (seconds>=60?Math.floor(seconds%3600/60)+' 分 ':'')+seconds%60+' 秒后复查'
 }
 export function waitTime(r:RetryNotice,now=Date.now()) {
+  if(r.in_flight)return '已发出，等待回复'
   return r.cause==='probe'?'等待中的请求完成':remaining(r.nextAt,now)
 }
 export function waited(r:RetryNotice,now=Date.now()) {
+  if(r.in_flight)return
   const start=count(r.since)
   return start===undefined||start>now?undefined:Math.floor((now-start)/1000)
 }
@@ -116,18 +124,20 @@ export function waited(r:RetryNotice,now=Date.now()) {
 type Ui=Pick<typeof import('./view.js'),'btn'|'e'|'pairs'|'tab'|'label'|'blank'>
 export function gatewayView({btn,e,pairs,tab,label,blank}:Ui) {
   const route=(d:Detail)=>joined(label(d.provider),d.model)
+  const stop=(d:Detail,r:RetryNotice)=>d.capabilities?.stop_retry===true?
+    btn('stopRetry',r.in_flight?'停止后续重试':'停止本次重试',r.retry_id??''):''
   function alert(d:Detail,r:RetryNotice) {
     const seconds=waited(r)
     const info=seconds!==undefined&&seconds>=30?
       joined('已等 '+seconds+' 秒',lookup(scopes,r.scope),waitCause(r)!==brief(r)?waitCause(r):undefined):''
     const legacy=!r.cause&&!r.category&&!r.window?.length
     const save=legacy?(d.saved===undefined?'保存状态未知':d.saved?'已保存':'尚未保存'):''
-    const summary=joined(label(d.provider),brief(r),retryNumber(r),waitTime(r),info,save)
-    return '<div class="alert">↻ '+e(summary)+' '+tab('recovery')+tab('usage')+'</div>'
+    const summary=translated(brief(r),retryNumber(r),waitTime(r),info,save)
+    return '<div class="alert">↻ '+e(joined(label(d.provider),summary))+' '+stop(d,r)+tab('recovery')+tab('usage')+'</div>'
   }
   function notice(d:Detail) {
     const r=waiting(d)
-    if(r)return e(joined(brief(r),retryNumber(r)))+' · <span data-wait-time>'+e(waitTime(r))+'</span>'
+    if(r)return e(translated(brief(r),retryNumber(r)))+' · <span'+(r.in_flight?'':' data-wait-time')+'>'+e(t(waitTime(r)))+'</span>'
     if(d.limit?.kind==='quota')return d.limit.scope==='group'?'分组余额不足，请核对站点。':'额度耗尽，请核对站点。'
     if(d.limit?.kind==='rate')return '请求受限，请核对恢复时间。'
     if(d.error||d.transfer_error)return e(shortFailure(d.error)||'任务需要核对，请查看恢复记录。')
@@ -137,16 +147,19 @@ export function gatewayView({btn,e,pairs,tab,label,blank}:Ui) {
     const r=waiting(d)
     if(!r)return ''
     const seconds=waited(r)
-    const cause=joined(lookup(scopes,r.scope),waitCause(r),lookup(kinds,r.kind))
+    const cause=joined(lookup(scopes,r.scope),r.in_flight?undefined:waitCause(r),lookup(kinds,r.kind))
     const saved=d.saved===true?'已保存':d.saved===false?'尚未保存':'保存状态未知'
     const queue=d.backend!=='sdk'&&Array.isArray(d.queue)
     const partial=!!(d.preview_text||d.partial_text)
-    return `<section class="check" data-wait-card><h3>${e(brief(r))}</h3>
+    const attempt=count(r.attempt)
+    const total=attempt&&r.retry_mode==='continuous'?(locale()==='en'?'Attempt '+attempt+' overall':'累计第 '+attempt+' 次请求'):''
+    const note=r.in_flight?'停止后续重试不会打断已发出的请求。':'等待期间不会重复派单。'
+    return `<section class="check" data-wait-card><h3>${e(translated(brief(r)))}</h3>
       <div>${e(route(d))}</div>
-      <p>${e(joined(retryNumber(r),cause))}</p>
-      <strong data-wait-time>${e(waitTime(r))}</strong>${seconds===undefined?'':' · <span data-wait-elapsed>已等 '+seconds+' 秒</span>'}
-      <p>${e(saved)}${partial?' · 有未完成片段':''}。等待期间不会重复派单。${queue?'可以排队留言。':''}</p>
-      <div class="wrap">${d.capabilities?.pause===true?btn('pause','暂停任务'):''}${partial?btn('preview','查看片段'):''}${d.live&&d.backend!=='sdk'?btn('tab','查看终端','terminal'):''}${tab('logs')}</div></section>`
+      <p>${e(translated(retryNumber(r),total,cause))}</p>
+      <strong${r.in_flight?'':' data-wait-time'}>${e(t(waitTime(r)))}</strong>${seconds===undefined?'':' · <span data-wait-elapsed>'+e(t('已等 '+seconds+' 秒'))+'</span>'}
+      <p>${e(translated(saved,partial?'有未完成片段':undefined,note,queue?'可以排队留言。':undefined))}</p>
+      <div class="wrap">${stop(d,r)}${d.capabilities?.pause===true?btn('pause','暂停任务'):''}${partial?btn('preview','查看片段'):''}${d.live&&d.backend!=='sdk'?btn('tab','查看终端','terminal'):''}${tab('logs')}</div></section>`
   }
   function recent(d:Detail,extra?:Data) {
     const items=samples(extra).reverse()

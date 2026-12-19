@@ -1,12 +1,14 @@
-# Relay Workers 2.4.0 架构与接口
+# Relay Workers 2.4.1 架构与接口
 
 ## 一次任务怎样流转
 
-可信主端可用 `worker_run` 按指定目录直接导入，或用 `worker_spawn(op="project")` 提交新目录草稿。工作台协议 42 负责任务配置、确认、投递和回执。创建任务时保存独立输入快照。排队任务先等待资源和依赖。交互任务在本人核对或匹配本机预先授权后申请运行名额，启动隔离终端，网关负责请求和回执。收到完整答复后释放站点名额，保留任务与副本供追问。成果默认留在任务库。启用项目自动合并时，回收过程按授权写回无冲突新增和修改。测试证据及最终验收分别记录。
+可信主端可用 `worker_run` 按指定目录直接导入，或用 `worker_spawn(op="project")` 提交新目录草稿。工作台协议 43 负责任务配置、确认、投递和回执。创建任务时保存独立输入快照。排队任务先等待资源和依赖。交互任务在本人核对或匹配本机预先授权后申请运行名额，启动隔离终端，网关负责请求和回执。收到完整答复后释放站点名额，保留任务与副本供追问。成果默认留在任务库。启用项目自动合并时，回收过程按授权写回无冲突新增和修改。测试证据及最终验收分别记录。
 
 | 入口或目录 | 职责 | 交接点 |
 |---|---|---|
-| `server.mjs` | 无参数时提供 MCP stdio 服务，另有 desk、panel、attend、legacy 入口 | 同一份 2.4.0 构建，独立进程 |
+| `server.mjs` | 无参数时提供 MCP stdio 服务，另有 cli、desk、panel、attend、legacy 入口 | 同一份 2.4.1 构建，独立进程 |
+| `relay.mjs`、`src/interfaces/cli.ts` | 解析命令行并调用同一套 MCP 处理函数，输出一份 JSON | 短命令退出时保留独立后台和任务。参见[主端命令行](README.md#主端命令行) |
+| `src/interfaces/feedback.ts` | 在主端返回前裁剪预览、事件和列表 | 本地答复、工具证据和操作回执保留原文。分页以 Unicode 码点计数，传 reply 可核对轮次 |
 | `src/main.ts`、`src/interfaces` | 注册工具、版本校验、事件等待、用量统计 | 新增写接口使用 operation_id 和 expected_version，旧写接口保留兼容 |
 | `src/panel.ts`、`src/application`、`frontend` | 本地工作台、事件推送、消息投递与接管 | 工作台静态资源随包提供，浏览器关闭后 desk 可继续运行 |
 | `src/config`、`src/task-policy.ts` | 校验任务、解析继承和配置来源、保存版本快照 | CLI 只接收已装配的设置，逐项见 [兼容清单](../src/config/COMPATIBILITY.md) |
@@ -30,7 +32,7 @@
 
 | 默认工具 | 选择方式 |
 |---|---|
-| `worker_run` | 首次传 folder 和 task，多站点时指定 provider。复用传 bundle。可选 preset、compute、persistent 或 inherit_from |
+| `worker_run` | 首次传 folder 和 task，多站点时指定 provider。复用传 bundle。可选 preset、compute、persistent、retry_mode 或 inherit_from |
 | `worker_continue` | 传 job_id，可附 message，按原任务状态追问或接续 |
 | `worker_collect` | 传 job_id，按项目预设处理。只读检查加 op="inspect" |
 | `worker_discover` | `view` 取 list、health、assistants 或 capabilities |
@@ -38,10 +40,12 @@
 | `worker_wait` | 传 job_id 或 job_ids，可传 after_event，等待超时保留任务 |
 | `worker_inspect` | `view` 取 status、events、result、usage、diagnostics、review 或 verify |
 | `worker_message` | `op` 取 send、receipt、list、jobs、edit、remove、reorder 或 clear |
-| `worker_control` | `op` 取 status、sync、pause、resume、retry、cancel、close、compact、checkpoint、recover、handoff 或 render。渲染参数放在 `params` |
+| `worker_control` | `op` 取 status、sync、pause、resume、retry_mode、stop_retry、retry、cancel、close、compact、checkpoint、recover、handoff 或 render。渲染参数放在 `params` |
 | `worker_panel` | 获取本机工作台链接，按需传 job_id |
 | `worker_admin` | `area` 取 create、config、permissions、extensions、components 或 images，子操作放在 `params` |
 | `worker_memory` | 按 op 和准确作用域查询、添加或维护记忆 |
+
+新建任务设 `retry_mode:"continuous"`，已有任务用 `worker_control({op:"retry_mode",job_id,retry_mode:"continuous"})`。每轮 5 次，从下一次模型请求生效。有限模式可传 `retry_mode:"limited",retry_limit:3`，关闭用 `retry_mode:"off"`。用 `worker_control({op:"stop_retry",job_id})` 只停止当前请求的后续重试，返回的 `requested` 表示是否有可停止的重试。已发出的请求继续接收答复。参见[命令行操作](README.md#持续重试)。
 
 `worker_run`、`worker_continue`、`worker_collect` 和自动消息可由服务维护操作编号和版本。其他要求版本的新建操作使用唯一 `operation_id` 和 `expected_version=0`，更新时填写对应任务或配置版本。收到冲突回执先核对当前事件，避免重复提交。支持进度通知的客户端可传 `_meta.progressToken`。
 

@@ -11,7 +11,7 @@ $homePath=if($env:CODEX_HOME){$env:CODEX_HOME}else{Join-Path ([Environment]::Get
 $cfg=Join-Path $homePath 'config.toml'
 $catalog=Join-Path $store 'relay-local-v2'
 $plugin=Join-Path $PSScriptRoot 'plugins\relay-workers'
-$cache=Join-Path $homePath 'plugins\cache\relay-local-v2\relay-workers\2.4.0'
+$cache=Join-Path $homePath 'plugins\cache\relay-local-v2\relay-workers\2.4.1'
 $slot='relay-workers@relay-local-v2'
 function Find-RelayCodex {
  foreach($candidate in @('codex.exe','codex.cmd')){
@@ -49,7 +49,7 @@ function Test-RelayPath([string]$Actual,[string]$Expected) {
  if($IsWindows){return [String]::Equals($left,$right,[StringComparison]::OrdinalIgnoreCase)}
  return [String]::Equals($left,$right,[StringComparison]::Ordinal)
 }
-function Read-RelayStatus([string[]]$Versions=@('2.4.0')) {
+function Read-RelayStatus([string[]]$Versions=@('2.4.1')) {
  $json=(& $codex plugin list --marketplace relay-local-v2 --json 2>$null | Out-String)
  if($LASTEXITCODE -ne 0){throw '未能读取 Codex 插件状态。请确认 CLI 支持 plugin list --marketplace relay-local-v2 --json。'}
  $list=$json | ConvertFrom-Json

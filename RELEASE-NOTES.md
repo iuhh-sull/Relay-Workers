@@ -1,6 +1,6 @@
-# Relay Workers v2.4.0 发版说明
+# Relay Workers v2.4.1 发版说明
 
-Relay Workers 2.4.0 是面向 Windows + WSL2 的外部 AI 助手隔离工作台与 MCP 调度层。原项目留在本地，只把筛选过的文本或独立副本放进 WSL2 隔离容器里执行，结果默认留在任务库（开启自动合并后可写回无冲突文件）。
+Relay Workers 2.4.1 是面向 Windows + WSL2 的外部 AI 助手隔离工作台与 MCP 调度层。原项目留在本地，只把筛选过的文本或独立副本放进 WSL2 隔离容器里执行，结果默认留在任务库（开启自动合并后可写回无冲突文件）。
 
 ## 下载与完整性核对
 
@@ -8,12 +8,12 @@ Relay Workers 2.4.0 是面向 Windows + WSL2 的外部 AI 助手隔离工作台�
 
 | 文件名 | 大小 | 包内文件数 | SHA-256 |
 |---|---|---|---|
-| `Relay-Workers-2.4.0.zip` | 2,386,335 B | 65 | `c9908fb0c099ae07486ba892b85f49901ba26adfc7d5a5c76884cddc03d41504` |
+| `Relay-Workers-2.4.1.zip` | 2,400,760 B | 66 | `3f864f9f7b0a43e5f11ad64f4351fd56fe2b23ee66884fa6ab487547cd20f969` |
 
 下载后请在 PowerShell 7 中核对压缩包摘要，再完整解压到新的空目录（保留 `.agents` 等隐藏目录），对照包内 `SHA256SUMS` 与脚本语法检查：
 
 ```powershell
-(Get-FileHash -Algorithm SHA256 -LiteralPath .\Relay-Workers-2.4.0.zip).Hash -eq 'c9908fb0c099ae07486ba892b85f49901ba26adfc7d5a5c76884cddc03d41504'
+(Get-FileHash -Algorithm SHA256 -LiteralPath .\Relay-Workers-2.4.1.zip).Hash -eq '3f864f9f7b0a43e5f11ad64f4351fd56fe2b23ee66884fa6ab487547cd20f969'
 
 # 进入解压后的新目录执行：
 Get-Content -LiteralPath .\SHA256SUMS | ForEach-Object {
@@ -23,6 +23,12 @@ Get-Content -LiteralPath .\SHA256SUMS | ForEach-Object {
 node.exe --check .\plugins\relay-workers\server.mjs
 node.exe --check .\plugins\relay-workers\client.mjs
 ```
+
+## 2.4.1 更新内容
+
+- **主端命令行入口 `relay.mjs`**：新增 `node .\relay.mjs`（以及 `node server.mjs cli`），支持 `run`、`wait`、`ask`、`collect`、`result`（分段续读）、`events`、`list`、`status`、`retry-mode` 与 `stop-retry`，与 MCP 共用任务和授权，无需打开浏览器即可全流程编排。
+- **持续重试模式（`retry_mode: "continuous"`）**：支持在站点、新建任务、MCP 与 CLI 设置每轮 5 次退避重开的持续重试，可随时 `stop-retry` 保留终端或改回有限次/关闭；鉴权失败与额度耗尽时自动停下并保留原因。
+- **流中断续传与工具片段冲突优化**：上游工具片段冲突时优先采用完整终帧，读不到工作区外路径时直接将错误反馈回原会话以便继续追问。
 
 ## 2.4.0 更新内容
 

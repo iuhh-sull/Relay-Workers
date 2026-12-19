@@ -12,14 +12,17 @@ import {executionPhase} from '../runtime/execution-phase.js';
 import {resources} from '../runtime/task-resources.js';
 import {scheduleJob,pendingJobs,paused,scheduling} from '../orchestration/scheduler.js';
 import {planFields,planInput} from '../orchestration/plan.js';
-import {capabilities,request} from '../orchestration/control.js';
+import {capabilities,request,requestRetryStop} from '../orchestration/control.js';
 import {compactConnected,runtimeCapabilities} from '../runtime/connections.js';
 import {recordedCall} from './legacy.js';
+import {queuePage,textRange} from './feedback.js';
 import {messageReceipt} from '../sessions/queue.js';
 import {taskScope} from '../permissions/task.js';
 import {toolSummary} from '../permissions/live-tools.js';
 import {rehearsal} from '../core/variant.js';
 import {syncAuthorizedProject,workspaceSyncSummary} from '../runtime/workspace-sync.js';
+import {localProcessSettings} from '../application/process-settings.js';
+import {retryFields} from '../config/runtime.js';
 
 const uuid=z.string().regex(UUID);
 const job={job_id:uuid};
@@ -42,8 +45,9 @@ export const actions={
  worker_enqueue:entry('向指定任务追加 FIFO 消息，或传 job 新建待调度交互任务，初始版本为 0。depends_on 默认等待完整答复，可指定 requirement 等核验通过 verified 或本人接受 accepted。不会转发前置材料。',z.strictObject({
   ...write,job_id:uuid.optional(),message:message.optional(),job:jobInput.optional(),
   ...planFields})),
- worker_queue:entry('查看消息、编辑、撤回、清空或按完整 ids 排序。op=jobs 查看调度队列。',z.strictObject({
+ worker_queue:entry('list 按 offset 和 limit 分页查看消息短摘，默认 10 条。可编辑、撤回、清空或按完整 ids 排序。op=jobs 查看调度队列。',z.strictObject({
   job_id:uuid.optional(),...optionalWrite,op:z.enum(['list','receipt','edit','remove','reorder','clear','jobs']).default('list'),
+  offset:z.int().nonnegative().optional(),limit:z.int().min(1).max(50).optional(),
   message_id:uuid.optional(),message:message.optional(),ids:z.array(uuid).max(1000).optional()})),
  worker_pause:entry('请求暂停排队或交互任务，保留 FIFO。',mutation),
  worker_resume:entry('解除暂停，已中断的请求需另行核对。',mutation),
@@ -51,7 +55,7 @@ export const actions={
  worker_checkpoint:entry('保存本地检查点并返回元数据。',mutation),
  worker_recover:entry('只读核对检查点与当前任务，可携带通用操作编号和版本。恢复同站任务请使用 worker_continue。',z.strictObject({...job,...optionalWrite,checkpoint_id:uuid.optional()})),
  worker_compact:entry('请求原生压缩。交互终端在下一轮历史核实前只回报已受理。',mutation),
- worker_handoff:entry('仅生成同站本地交接预览，不进行投递。',z.strictObject(job)),
+ worker_handoff:entry('按 offset 和 limit 分段预览同站交接，不进行投递。',z.strictObject({...job,...textRange})),
  worker_review:entry('只读检查基线、回传文件及当前副本冲突。',inspection),
  worker_verify:entry('核对变更范围与指定测试命令的执行证据，不运行回传脚本。',inspection),
  worker_diagnostics:entry('任务状态、暂停、恢复及能力诊断。',z.strictObject(job)),
@@ -59,8 +63,10 @@ export const actions={
  worker_permissions:entry('查询、检查或申请权限，禁止自行批准。',permissions),
  worker_extensions:entry('列出、检查或预览组件。',extensions),
  worker_memory:entry('在精确授权范围内管理私有记忆。写入需操作编号及版本。',memory),
- worker_control:entry('查看任务控制状态。op=sync 将自动工作区新增文件加入原任务，保留同名内容。',z.union([
+ worker_control:entry('查看任务控制状态。op=retry_mode 修改重试方式，op=stop_retry 停止本轮重试，保留终端及在途答复。op=sync 将自动工作区新增文件加入原任务，保留同名内容。',z.union([
   z.strictObject({...job,op:z.literal('status').default('status')}),
+  z.strictObject({...job,...optionalWrite,op:z.literal('stop_retry')}),
+  z.strictObject({...job,...optionalWrite,...retryFields,op:z.literal('retry_mode')}),
   mutation.extend({op:z.literal('sync')})
  ]))
 };
@@ -113,8 +119,12 @@ export async function action(name:string,input:any,signal?:AbortSignal):Promise<
   const {priority,depends_on,group,deadline,requirement}=v;
   return scheduleJob(v.job,planInput.parse({priority,depends_on,group,deadline,requirement}),operation,expected);
  }
+ if(name==='worker_queue'&&v.op!=='list'&&(v.offset!==undefined||v.limit!==undefined))fail('仅消息列表支持按页查看');
  if(name==='worker_queue'&&v.op==='jobs')return {jobs:pendingJobs()};
  const id=uuid.parse(v.job_id);
+ if(name==='worker_control'&&v.op==='stop_retry')return requestRetryStop(id,operation,expected);
+ if(name==='worker_control'&&v.op==='retry_mode')
+  return {job_id:id,retry_mode:v.retry_mode,...localProcessSettings(v)};
  const stamp=()=>({job_id:id,version:read(id).event??0});
  switch(name){
   case 'worker_enqueue':{
@@ -124,6 +134,7 @@ export async function action(name:string,input:any,signal?:AbortSignal):Promise<
   }
   case 'worker_queue':{
    if(v.op==='receipt')return messageReceipt(id,write.operation_id.parse(operation));
+   if(v.offset!==undefined||v.limit!==undefined)return {...stamp(),...queuePage(messages(id),v)};
    if(v.op!=='list')mutationKeys(v);
    if(v.op==='clear')clearMessages(id,expected,operation);
    if(v.op==='edit')editMessage(id,uuid.parse(v.message_id),message.parse(v.message),expected,operation);

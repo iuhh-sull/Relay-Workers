@@ -68,7 +68,12 @@ for(const full of [false,true])test((full?'完整':'默认')+'模式声明具体
  enq({job,message:'1'},false);enq({job,expected_version:2},false);
  const inspect=(args,ok=true)=>valid(full?'worker_review':'worker_inspect',{...(!full?{view:'review'}:{}),...ref,...args},ok);
  inspect({op:'get'},false);inspect({op:'get',event:1});inspect({op:'record'},false);inspect({op:'record',...write});
+ const read=(args,ok=true)=>valid(full?'worker_result':'worker_inspect',{...(!full?{view:'result'}:{}),...ref,...args},ok);
+ read({source:'previous',offset:120,limit:2000,reply:1});
+ read({limit:2001},false);read({offset:-1},false);read({source:'all'},false);
+ if(!full)valid('worker_inspect',{...ref,view:'status',offset:0},false);
  const queue=(args,ok=true)=>valid(full?'worker_queue':'worker_message',{...ref,...args},ok);
+ queue({op:'list',offset:10,limit:2});queue({op:'receipt',operation_id:'op',offset:1},false);
  queue({op:'receipt'},false);queue({op:'receipt',operation_id:'op'});
  queue({op:'edit',...write},false);queue({op:'edit',message_id:job_id,message:'x',...write});
  const config=(params,ok=true)=>valid(full?'assistant_config':'worker_admin',full?params:{area:'config',params},ok);

@@ -3,6 +3,7 @@ import {magpieName} from '../../shared/magpie.js'
 import {magpieCard,wireMagpieCards} from './magpie.js'
 import {btn,e,label,pairs,pre} from './view.js'
 import {continuityFields,continuitySummary,readContinuity,updateContinuity} from './continuity.js'
+import {retrySummary} from './retry-settings.js'
 
 type Dialog=(title:string,fields:string,caption?:string,handler?:(fields:Record<string,string>)=>Promise<void>)=>void
 const ms=(duration:unknown)=>typeof duration==='number'?duration/1000+' 秒':'—'
@@ -155,7 +156,7 @@ export async function sitesDialog(dialog:Dialog,provider?:string,refresh?:()=>vo
      ${s.baseURL?btn('siteModify','编辑站点',s.provider)+btn('siteRemove','注销',s.provider,'danger'):''}</div>
     ${s.policy?.paused?'<p class="alert">已暂停新请求</p>':''}
     ${s.policy?.models?.length?`<p>允许模型 · ${e(s.policy.models.join('、'))}</p>`:''}
-    ${pairs([['自动压缩',continuitySummary(s.effective_continuity)],['可用名额 / 插件上限',s.available+' / '+s.budget.limit],['并发池',s.pool==='shared'?'其他站点共享':'本站独立'],
+    ${pairs([['自动重试',retrySummary(s.effective_continuity)],['自动压缩',continuitySummary(s.effective_continuity)],['可用名额 / 插件上限',s.available+' / '+s.budget.limit],['并发池',s.pool==='shared'?'其他站点共享':'本站独立'],
       ['请求 / Token',s.rolling?.requests==null?'暂无数据':s.rolling.requests+' / '+s.rolling.tokens]])}</section>`).join(''))
   wireMagpieCards(registry_hash)
   return
@@ -177,10 +178,10 @@ export async function sitesDialog(dialog:Dialog,provider?:string,refresh?:()=>vo
   <p>预留两项都留空时沿用原设置。手填时只计入尚未由插件统计的占用。新站点默认各有 2 席，填写并发上限后按本站单独计数。全局资源和原有插件上限仍生效。</p>
   <details><summary>网关兼容与请求大小</summary>
   <label>单次请求上限（MiB）<input name="request_mib" type="number" min="1" max="32" step="1" value="${e(p.request_mib??'')}" placeholder="默认 8，可设 1 至 32"></label>
-  <label class="ack"><input name="strict_effort" type="checkbox" value="yes" ${p.strict_effort?'checked':''}>严格核对站点返回的推理档位</label>
-  <small>默认保留完整答复并告警。开启后，档位冲突时停止交付，站点仍可能计费。发送前始终核对本单批准的档位。</small></details>
+  <label class="ack"><input name="strict_effort" type="checkbox" value="yes" ${p.strict_effort?'checked':''}>提醒我核对站点返回的推理档位</label>
+  <small>站点返回的推理档位与请求不一致时，只作提醒，完整答复仍交给终端。</small></details>
   <div class="grid">${inputs}</div>
-  <p>次数和 Token 可以分开设限。留空表示该项不设窗口上限。超限后等待释放，计入原任务时限。</p>
+  <p>次数和 Token 可以分开设限。留空表示该项不设窗口上限。达到上限后等待窗口释放。</p>
   <p>当前自动压缩 · ${e(continuitySummary(row.effective_continuity))}</p>
   ${continuityFields('site',row.continuity_defaults,p.continuity)}
   ${row.policy?'<label class="ack"><input type="checkbox" name="reset" value="yes">移除本站独立设置并恢复原配置</label>':''}

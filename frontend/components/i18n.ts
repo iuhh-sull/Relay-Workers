@@ -2,12 +2,13 @@ import {managementWords,managementText} from './management-i18n.js'
 import {profileWords,localSettingWords} from './profile-i18n.js'
 import {taskWords,taskUnit} from './task-i18n.js'
 import {workspaceWords} from './workspace-i18n.js'
+import {retryWords} from './retry-i18n.js'
 export type Locale='zh'|'en'
 const key='relay.ui.locale'
 let current:Locale='zh'
 const originalText=new WeakMap<Text,string>()
 const originalAttr=new WeakMap<Element,Map<string,string>>()
-const words:Record<string,string>={...managementWords,...taskWords,...workspaceWords,...profileWords,...localSettingWords,
+const words:Record<string,string>={...managementWords,...taskWords,...workspaceWords,...profileWords,...localSettingWords,...retryWords,
 '异常恢复策略':'Recovery policy','成果回收':'Collect changes','查看成果':'View results','核对回收':'Review changes','高级调试':'Advanced diagnostics','确定未收到，允许自动消息按策略重试':'Not received. Retry automatic messages according to policy','更多操作':'More actions','持久开发':'Persistent development','阶段与预算':'Stages and budget','阶段':'Stage','已用时':'Elapsed','追加要求':'Add instructions','进行中':'Working','已达成':'Complete','已达限额':'Limit reached','等待核对':'Review needed','已停止':'Stopped','个文件有变更':'files changed','请核对阶段和自动接续次数':'Check the stages and the automatic continuation limit','请核对 Token 预算':'Check the token budget','沿用项目设置':'Use project settings','最多自动接续次数':'Max automatic follow-ups','按工作区权限继续开发，遇到冲突、预算或权限限制时暂停。需要自动开始或逐条确认命令的工作区。':'Continues within workspace permissions. Pauses at conflicts and budget or permission limits. Requires automatic start or command review.','后续阶段':'Next stages','可选，每行一个阶段':'Optional, one stage per line','推理强度':'Reasoning effort',
 '助手工作台':'Workbench',
 '工作台':'Home',
@@ -122,6 +123,16 @@ const words:Record<string,string>={...managementWords,...taskWords,...workspaceW
 '已保存现场，等待新版工作台接续':'Saved. Waiting for the new workbench to resume.',
 '已保存答复和副本。发送下一条消息时才会唤醒助手。':'Your reply and copy are saved. Send a message to wake the assistant.',
 '继续此任务':'Continue this task',
+'调整提醒':'Adjust reminders',
+'本次设置已更新，保留累计用量':'Task settings updated. Usage is preserved.',
+'已停止本轮重试':'Retries stopped for this request.',
+'已达到本任务的时间提醒值，终端保持运行':'Time reminder reached. The terminal remains open.',
+'本任务已达到轮数或 Token 提醒值，终端保持运行':'Turn or token reminder reached. The terminal remains open.',
+'本轮没有最终答复，可在原终端继续输入':'No final answer was received. You can continue in this terminal.',
+'流式片段与完成事件有差异，已按完整回执交付':'The stream fragments differed. The completed response was delivered.',
+'有工具缺少完整执行回执，保留原终端继续，操作不会自动重放':'A tool receipt is missing. The terminal is open and the action will not be replayed automatically.',
+'当前任务已暂停，不能批准执行':'Resume this task before approving a command.',
+'站点暂时无法继续请求':'The provider is temporarily unable to accept more requests.',
 '原任务时限已到':'The task time limit has expired',
 '原任务轮数已用完':'The task has reached its turn limit',
 '原任务 Token 预算已用完':'The task has used its token budget',
@@ -733,10 +744,7 @@ const words:Record<string,string>={...managementWords,...taskWords,...workspaceW
 '提醒时的交互项数':'Remind at interactions',
 '核对交接材料':'Verify handoff notes',
 '核对时的交互项数':'Verify at interactions',
-'重试、休眠与检查点':'Retries, sleep & checkpoints',
-'安全自动重试':'Safe auto-retry',
-'最多额外尝试次数':'Max extra attempts',
-'0 表示只发首次请求。每次重试都可能消耗额度。站点冷却、任务预算和不能安全重发的情况仍优先。':'0 sends only the initial request. Each retry may consume quota. Site cooldowns, task budgets, and non-retryable states still take precedence.',
+'休眠与检查点':'Sleep and checkpoints',
 '独立于压缩。关闭定期保存后，答复、工具结果和关键状态仍会保存。':'Independent of compaction. Turning off periodic saves still persists replies, tool results, and key states.',
 '空闲自动休眠':'Auto-sleep when idle',
 '空闲分钟数':'Idle minutes',
@@ -854,12 +862,12 @@ const words:Record<string,string>={...managementWords,...taskWords,...workspaceW
 '网关兼容与请求大小':'Gateway compatibility & request size',
 '单次请求上限（MiB）':'Max single request size (MiB)',
 '默认 8，可设 1 至 32':'Default 8, range 1–32',
-'严格核对站点返回的推理档位':'Strictly verify returned reasoning effort',
-'默认保留完整答复并告警。开启后，档位冲突时停止交付，站点仍可能计费。发送前始终核对本单批准的档位。':'By default, full replies are kept with a warning. When enabled, effort mismatches halt delivery (the site may still bill). Approved effort is always verified before sending.',
+'提醒我核对站点返回的推理档位':'Remind me to check the reported reasoning effort',
+'站点返回的推理档位与请求不一致时，只作提醒，完整答复仍交给终端。':'An effort mismatch shows a warning. The terminal still receives the full reply.',
 '请求次数上限':'Request limit',
 'Token 上限':'Token limit',
 '滚动窗口（秒）':'Rolling window (sec)',
-'次数和 Token 可以分开设限。留空表示该项不设窗口上限。超限后等待释放，计入原任务时限。':'Request and token limits can be configured separately. Leave empty for no window limit. Waiting for window release counts toward the task timeout.',
+'次数和 Token 可以分开设限。留空表示该项不设窗口上限。达到上限后等待窗口释放。':'Set separate request and token limits or leave either field empty. At a limit, Relay waits for the rolling window to clear.',
 '移除本站独立设置并恢复原配置':'Remove site overrides and restore defaults',
 '保存本站设置':'Save site settings',
 '本站滚动用量':'Site rolling usage',
@@ -1255,7 +1263,7 @@ const words:Record<string,string>={...managementWords,...taskWords,...workspaceW
 '已计时的工具':'Timed tools',
 '近 60 秒尝试':'Attempts (last 60s)',
 '重试总数（含手动）':'Total retries (incl. manual)',
-'自动重试':'Auto retries',
+'自动重试':'Auto-retry',
 '剩余任务预算':'Remaining task budget',
 '未设限':'Unlimited',
 '本机调度诊断':'Local scheduling diagnostics',

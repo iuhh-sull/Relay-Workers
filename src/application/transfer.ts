@@ -55,8 +55,6 @@ function blocked(r:RecordJob){
     t?.pending?.length||['started','uncertain'].includes(c?.sdkExecution?.state)||['running','uncertain'].includes(c?.compact?.state)||
     messages(r.id).some(row=>row.delivery_id))
   return '原站还有待核对的执行、消息、审批或保存结果。';
- if(r.job.max_turns&&r.meter.turns>=r.job.max_turns||r.job.token_budget&&r.meter.used>=r.job.token_budget||
-    c?.deadline&&Date.now()>=c.deadline)return '原任务预算已用尽。';
 }
 function requireSource(r:RecordJob,id:string){
  const message=blocked(r);
@@ -105,8 +103,8 @@ function plan(r:RecordJob,selection:Selection){
   ...(note?['本人核对的进度说明：',reviewedText(note)]:[])].join('\n');
  const job=jobInput.parse({...r.job,task,provider:id,model:r.model,approved_providers:[id],fallback:false,
   project_id:projectOf(r),bundle:undefined,selected_files:undefined,network:'disabled',tools:r.job.tools.filter(t=>t!=='research'),
-  max_turns:r.job.max_turns?r.job.max_turns-r.meter.turns:0,
-  token_budget:r.job.token_budget?r.job.token_budget-r.meter.used:0});
+  max_turns:Math.max(0,r.job.max_turns-r.meter.turns),
+  token_budget:Math.max(0,r.job.token_budget-r.meter.used)});
  const entry=prepareJob(randomUUID(),job,id,files,{id:r.id,provider:r.provider});
  requireActive(entry);
  if(entry.model!==r.model||entry.job.effort!==r.job.effort)fail('目标站无法保持原模型或推理强度');

@@ -6,7 +6,8 @@ import type {RecordJob} from '../state.js';
 import {settings} from '../context/continuity.js';
 import {requireActive} from '../permissions/active.js';
 import {binding,getLocal,policyKey,setLocal,type ToolPolicy} from '../permissions/live-tools.js';
-import {fail,jobInput,validate} from '../policy.js';
+import {config,fail,jobInput,validate} from '../policy.js';
+import {retryPlan,type RetryMode} from '../transport/retry-policy.js';
 import {store,type Store} from '../storage/database.js';
 import {append,head,mutate} from '../sessions/events.js';
 import {current,put} from '../sessions/records.js';
@@ -19,6 +20,7 @@ import {rebindProgress} from './progress.js';
 export type Values={
  compute?:Compute,
  model:string,effort:string|null,timeout:number,max_turns:number,token_budget:number,
+ retry_mode:RetryMode,retry_limit:number,
  idle:boolean,idle_minutes:number,profile:NonNullable<ReturnType<typeof profileFor>>|null
 };
 type Changes=Partial<Values>;
@@ -34,7 +36,10 @@ export function setRequest(s:Store,id:string,request?:Request){
 export function activeSettings(r:RecordJob):Values{
  const {timeout,max_turns,token_budget,effort}=r.job;
  const idle=settings(r);
+ const gateway=!!config.providers[r.provider]?.upstream_gateway;
+ const retry=retryPlan(idle,gateway);
  return {compute:r.compute??taskCompute(),model:r.model,effort:effort??null,timeout,max_turns,token_budget,
+  retry_mode:retry.mode,retry_limit:retry.limit||(gateway?1:5),
   idle:idle.idle!==false,idle_minutes:idle.idle_minutes??10,profile:r.context?.instructionProfile??null};
 }
 export function differences(before:Values,desired:Values):Changes{
@@ -47,7 +52,7 @@ export function settingsToken(r:RecordJob,pending?:Request){
   r.staged,activeSettings(r),pending?.operation])).digest('hex');
 }
 export function needsRestart(changes:Changes){
- return ['model','effort','timeout','profile','compute'].some(k=>Object.hasOwn(changes,k));
+ return ['model','effort','profile','compute'].some(k=>Object.hasOwn(changes,k));
 }
 // Settings never change the provider, workspace, assistant or allowed tools.
 // Carry the exact current grant across the revision inside the same commit,
@@ -62,7 +67,7 @@ export function preserveTools(s:Store,previous:RecordJob,next:RecordJob){
 export function revised(r:RecordJob,changes:Changes,operation:string,live=false){
  const next=structuredClone(r),c=next.context??={},snapshot=c.configSnapshot??={};
  const prior=activeSettings(r);
- const {model,effort,timeout,max_turns,token_budget,idle,idle_minutes,profile}={...prior,...changes};
+ const {model,effort,timeout,max_turns,token_budget,idle,idle_minutes,profile,retry_mode,retry_limit}={...prior,...changes};
  if(c.binding&&c.binding!==bindingFingerprint(r))fail('原任务模型或站点绑定已变化，请重新核对');
  if(model!==prior.model&&r.context?.autoRoute)fail('自动切站任务需沿用已授权的模型');
  if(model!==prior.model){
@@ -77,8 +82,8 @@ export function revised(r:RecordJob,changes:Changes,operation:string,live=false)
  }
  if(timeout!==prior.timeout){
   next.job.timeout=timeout;
-  // A changed duration starts when the new terminal is opened.
-  delete c.deadline;
+  if(live&&timeout)c.deadline=Date.now()+timeout*1000;
+  else delete c.deadline;
  }
  if(changes.compute){
   next.job.compute=next.compute=changes.compute;
@@ -90,6 +95,12 @@ export function revised(r:RecordJob,changes:Changes,operation:string,live=false)
  if(idle!==prior.idle||idle_minutes!==prior.idle_minutes){
   next.job.continuity={...next.job.continuity,idle,idle_minutes};
   snapshot.continuity={...settings(r),idle,idle_minutes};
+ }
+ if(retry_mode!==prior.retry_mode||retry_limit!==prior.retry_limit){
+  const policy={retry_mode,retry_limit,retries:retry_mode!=='off'};
+  next.job.continuity={...next.job.continuity,...policy};
+  snapshot.continuity={...settings(r),...snapshot.continuity,...policy};
+  if(c.autoRoute)c.autoRoute=c.autoRoute.map((route:object)=>({...route,...policy}));
  }
  if(profile)c.instructionProfile=profile;
  else delete c.instructionProfile;
@@ -114,8 +125,9 @@ export function commitSettings(s:Store,r:RecordJob){
 // Only the owner enters here between requests. Never touch a request already
 // on the wire, its retry fingerprint, or an unacknowledged terminal input.
 export function applyLiveSettings(r:RecordJob,request:Request){
- const {max_turns,token_budget,idle,idle_minutes}=request.changes;
- const hot=Object.fromEntries(Object.entries({max_turns,token_budget,idle,idle_minutes}).filter(([,v])=>v!==undefined));
+ if(request.upgrade)return;
+ const {timeout,max_turns,token_budget,idle,idle_minutes,retry_mode,retry_limit}=request.changes;
+ const hot=Object.fromEntries(Object.entries({timeout,max_turns,token_budget,idle,idle_minutes,retry_mode,retry_limit}).filter(([,v])=>v!==undefined));
  if(!Object.keys(hot).length)return;
  const next=mutate(r.id,s=>{
   const cursor=head(s,r.id),latest=current(s,r.id);
@@ -124,9 +136,9 @@ export function applyLiveSettings(r:RecordJob,request:Request){
    fail('本次设置已变化，请刷新核对');
   const updated=revised({...r,event:cursor.seq},hot,request.operation,true);
   const rest={...request.changes};
-  delete rest.max_turns;delete rest.token_budget;delete rest.idle;delete rest.idle_minutes;
+  for(const key of Object.keys(hot))delete rest[key as keyof Changes];
   setRequest(s,r.id,needsRestart(rest)?{...request,changes:rest}:undefined);
-  updated.activity=[...updated.activity.slice(-11),'本次预算与空闲设置已更新，已用额度保留'];
+  updated.activity=[...updated.activity.slice(-11),'本次设置已更新，保留累计用量'];
   return commitSettings(s,updated);
  });
  Object.assign(r,next);

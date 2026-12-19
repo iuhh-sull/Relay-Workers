@@ -31,6 +31,7 @@ export type RetryNotice={
   since?:number;kind?:string;category?:string
   cause?:'backoff'|'retry_after'|'cooldown'|'probe'|'window'
   scope?:'request'|'site'|'model';retry_index?:number;retry_limit?:number
+  retry_mode?:'continuous'|'limited';retry_round?:number;in_flight?:boolean;retry_id?:string
 }
 export type Detail = Omit<Job,'id'|'title'> & GatewayFlags & {
   changes?:import('../../shared/change-preview.js').ChangePreview

@@ -247,36 +247,3 @@ export function adaptCall(item:any,tools:any[],live:LiveTools):Adapted{
   localCall(generated('mcp__box__'+name,request));
  return {item:describeCall(mapped,[{name:item.name,args}]),permits:[permit(name,args,live.version,token)]};
 }
-
-// Work from the fully validated stream. Never forward original code, argument
-// fragments or server-specific aliases alongside a translated completion.
-export function adaptedFrames(wire:string,response:any,changes:Map<any,any>){
- if(!changes.size)return wire;
- const indices=new Map<number,any>(),byId=new Map<string,any>(),byCall=new Map<string,any>();
- for(const [index,it] of response.output.entries()){
-  if(!changes.has(it))continue;
-  const mapped=changes.get(it);
-  indices.set(index,mapped);
-  if(it.id)byId.set(it.id,mapped);
-  if(it.call_id!=null)byCall.set(it.call_id,mapped);
- }
- response.output=response.output.map((it:any)=>changes.get(it)??it);
- const events:string[]=[];
- for(const part of wire.split('\n\n')){
-  if(!part)continue;
-  const ev=JSON.parse(part.slice(part.indexOf('\ndata: ')+7));
-  const to=indices.get(ev.output_index)??byId.get(ev.item_id??ev.item?.id)??byCall.get(ev.item?.call_id);
-  if(ev.type==='response.completed')ev.response=response;
-  else if(to){
-   if(ev.type==='response.output_item.added'){
-    ev.item={...to,status:'in_progress',[to.type==='function_call'?'arguments':'input']:''};
-   }else if(ev.type==='response.output_item.done')ev.item=to;
-   else if(/^response\.(?:function_call_arguments|custom_tool_call_input|mcp_call)\./.test(ev.type))continue;
-  }
-  if(Number.isInteger(ev.sequence_number))ev.sequence_number=events.length;
-  events.push('event: '+ev.type+'\ndata: '+JSON.stringify(ev)+'\n\n');
- }
- const text=events.join('');
- if(Buffer.byteLength(text)>16*1024*1024)fail('终端响应超过缓冲限制');
- return text;
-}

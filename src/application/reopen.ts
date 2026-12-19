@@ -26,12 +26,7 @@ function provenance(r:RecordJob){
  const {event,updated,preview_text,...saved}=r;
  return saved;
 }
-const exhausted={
- timeout:'原任务时限已到',
- max_turns:'原任务轮数已用完',
- token_budget:'原任务 Token 预算已用完'
-};
-type Limit=keyof typeof exhausted;
+type Limit='timeout'|'max_turns'|'token_budget';
 type ReopenInfo={can_reopen:boolean,reopen_blocked?:string,reopen_limits?:Limit[]};
 export function usedLimit(r:RecordJob,key:Limit){
  return Math.max(r.job[key],key==='max_turns'?r.meter.turns:key==='token_budget'?r.meter.used:0);
@@ -53,11 +48,8 @@ function check(s:Store,r:RecordJob){
  if(c.deadline&&Date.now()>=c.deadline)limits.push('timeout');
  if(r.job.max_turns&&r.meter.turns>=r.job.max_turns)limits.push('max_turns');
  if(r.job.token_budget&&r.meter.used>=r.job.token_budget)limits.push('token_budget');
- // For the edit affordance, test whether the exhausted limits are the only
- // blocker. Never commit this projection or use it to launch a session.
- const job=limits.length?{...r.job,max_turns:0,token_budget:0}:r.job;
  if(r.limit||r.retry||c.awaitingInput||t?.dirty||t?.switching||t?.halted||c.toolRuntime?.running||
-    !canRollover({...r,job,status:'answered',context:{...c,stalls:0}})||
+    !canRollover({...r,status:'answered',context:{...c,stalls:0}})||
     ['pause','retry','finish','compact'].some(name=>fs.existsSync(path.join(dir(id),name))))
   fail('原任务仍有待核对的操作或接续受限');
  validate(jobInput.parse(r.job));
@@ -72,9 +64,10 @@ export function reopenInfo(r:RecordJob):ReopenInfo{
  if(rehearsal||r.status!=='completed'||r.backend!=='codex')return {can_reopen:false};
  try{
   const {limits}=check(store(),r);
-  if(limits.some(key=>!jobInput.shape[key].safeParse(usedLimit(r,key)+1).success))
-   return {can_reopen:false,reopen_blocked:'已达到可设置的最高限额，请新建任务'};
-  return limits.length?{can_reopen:false,reopen_blocked:exhausted[limits[0]],reopen_limits:limits}:{can_reopen:true};
+  // Retain the optional reminder editor for old clients. Reopening is
+  // independent of whether the user can or wants to raise a threshold.
+  const editable=limits.filter(key=>jobInput.shape[key].safeParse(usedLimit(r,key)+1).success);
+  return editable.length?{can_reopen:true,reopen_limits:editable}:{can_reopen:true};
  }catch(e){return {can_reopen:false,reopen_blocked:reason(e)}}
 }
 export function canReopen(r:RecordJob){return reopenInfo(r).can_reopen}
@@ -87,8 +80,7 @@ export function localReopen(input:unknown){
   head(s,id,q.expected_version);
   const r=current(s,id);
   if(r.revision!==q.revision)fail('任务版本冲突，请刷新');
-  const {checkpoint,limits}=check(s,r);
-  if(limits.length)fail(exhausted[limits[0]]);
+  const {checkpoint}=check(s,r);
   return {r,checkpoint};
  };
  const plan=checked(store());

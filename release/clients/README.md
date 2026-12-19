@@ -171,9 +171,9 @@ try {
 |---|---|---|
 | worker_spawn | task、operation_id、expected_version 为 0 | 创建待本人确认的任务，限本人绑定的交互站点与模型。仅固定副本预设允许指定范围的文件与命令，均禁用搜索和自动换站 |
 | worker_status | job_id | 查状态、任务范围和 `event`，不返回答复正文 |
-| worker_events | job_id、after_event | 从 0 或上次的 `last_event` 续读，单页最多 80 项，只含进度元数据 |
+| worker_events | job_id、after_event | 从 0 或上次的 `last_event` 续读，`has_more` 为真时还有下一页。单页最多 80 项，只含进度元数据 |
 | worker_wait | job_id、after_event | 等待事件或终态。可选 `seconds` 取 1 到 85，默认 30。超时不取消任务 |
-| worker_result | job_id | 查获准的文字结果。检查 `partial` 等状态后再审阅，切勿自动执行 |
+| worker_result | job_id | 查获准的文字结果，默认 240 字。按需传 `limit` 取 1 至 2,000 字。续读时把 `answer_page.next_offset` 作为 `offset`，并传 `answer_page.reply`。检查 `partial` 等状态后再审阅，切勿自动执行 |
 | worker_message | job_id、message、operation_id、expected_version | 待确认时追加，运行中排队供本人核对。完成后的续作还需新建与读取结果权限，返回新任务编号，须本人确认 |
 | worker_cancel | job_id、operation_id、expected_version | 取消未结束任务，不撤回已发材料 |
 | worker_usage | job_id | 仅 inspect。返回本任务的 `local` 计数、耗时和 `tokens`，未知值为 null。没有费用、余额、站点窗口或其他任务统计 |

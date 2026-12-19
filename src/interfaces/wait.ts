@@ -15,15 +15,21 @@ export function notifications(id:string,after:number){
 
 export function events(id:string,after:number){
  const items=eventsSince(id,after),r=read(id);
- return {job_id:id,last_event:items.at(-1)?.event??after,events:items,
-  ...(r.summary?{answer:r.summary}:{}),current:status(r)};
+ return {job_id:id,last_event:items.at(-1)?.event??after,events:items,current:status(r)};
+}
+export function agentStatus(r:ReturnType<typeof read>){
+ const snapshot=status(r);
+ // SDK tasks store their answer directly on result. The outer projection
+ // reduces this to the same short preview as a terminal reply.
+ return {...snapshot,answer_preview:snapshot.ready?(r.result?.answer??r.summary)?.slice(0,900):undefined,
+  partial_text:snapshot.awaiting_input?r.partial_text?.slice(0,900):undefined};
 }
 export async function waitFor(id:string,seconds:number,after?:number,signal?:AbortSignal,waitForReply=false){
  signal?.throwIfAborted();
  const initial=read(id);
  const fired=(r:typeof initial)=>terminal.includes(r.status)||(after!==undefined?(r.event??0)>after:
   !['queued','running'].includes(r.status)&&(!waitForReply||r.status!=='awaiting_confirmation')||!!r.summary&&!r.event);
- if(fired(initial))return {...status(initial),timed_out:false};
+ if(fired(initial))return {...agentStatus(initial),timed_out:false};
  return new Promise((resolve,reject)=>{
   // A wait consumes the latest task state only. Avoid opening every encrypted
   // event and rereading the same snapshot once for each item in a busy page.
@@ -41,7 +47,7 @@ export async function waitFor(id:string,seconds:number,after?:number,signal?:Abo
     cursor=r.event??0;
     const ready=fired(r);
     if(ready||timed){
-     const result={...status(r),timed_out:!ready};
+     const result={...agentStatus(r),timed_out:!ready};
      finish();resolve(result);
     }
    }catch(e){finish();reject(e)}

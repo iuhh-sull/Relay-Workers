@@ -1,13 +1,14 @@
 import {isRecord,type Data} from './protocol.js'
 import {e} from './view.js'
 import {t} from './i18n.js'
+import {readRetryFields,retryFields,updateRetryFields,type RetrySettings} from './retry-settings.js'
 
 const switches={
  enabled:'Relay 自动压缩',interactions:'按交互项触发',tokens:'按上下文占用触发',provider:'按站点剩余轮次触发',
- retries:'安全自动重试',idle:'空闲自动休眠',periodic:'定期保存检查点',fallback:'压缩失败后同站接续',prepare:'准备交接材料',remind:'提醒接续',verify:'核对交接材料'
+ idle:'空闲自动休眠',periodic:'定期保存检查点',fallback:'压缩失败后同站接续',prepare:'准备交接材料',remind:'提醒接续',verify:'核对交接材料'
 }
 const limits={
- retry_limit:['最多额外尝试次数',0,100],idle_minutes:['空闲分钟数',1,10000],checkpoint_every:['每隔多少交互项保存',1,10000],
+ idle_minutes:['空闲分钟数',1,10000],checkpoint_every:['每隔多少交互项保存',1,10000],
  threshold:['交互项阈值',1,10000],token_ratio:['占用比例',0.01,1],provider_reserve:['预留站点轮次',0,10000],
  prepare_at:['准备时的交互项数',1,10000],remind_at:['提醒时的交互项数',1,10000],verify_at:['核对时的交互项数',1,10000],
  native_tokens:['自定义 Token 阈值',1,100000000],native_post_turn_percent:['答复后压缩比例（%）',0,100]
@@ -16,7 +17,7 @@ const modes={default:'Codex 默认阈值',custom:'自定义阈值'}
 const scopes={total:'全部上下文',body_after_prefix:'前缀之后的正文'}
 type Switch=keyof typeof switches
 type Limit=keyof typeof limits
-export type Continuity=Partial<Record<Switch,boolean>&Record<Limit,number>&{
+export type Continuity=RetrySettings&Partial<Record<Switch,boolean>&Record<Limit,number>&{
  native:keyof typeof modes,native_scope:keyof typeof scopes
 }>
 type Layer='site'|'task'
@@ -33,7 +34,7 @@ function follows(layer:Layer,key:string,base:Data){
 }
 function placeholder(key:Limit,base:Data){
  if(typeof base[key]==='number')return String(base[key])
- return ({retry_limit:'5',idle_minutes:'10',checkpoint_every:'15',prepare_at:'交互项阈值 − 15',remind_at:'交互项阈值 − 10',verify_at:'交互项阈值 − 5',
+ return ({idle_minutes:'10',checkpoint_every:'15',prepare_at:'交互项阈值 − 15',remind_at:'交互项阈值 − 10',verify_at:'交互项阈值 − 5',
   native_tokens:'1 至 100000000',native_post_turn_percent:'0 至 100',token_ratio:'0.01 至 1',
   provider_reserve:'0 至 10000',threshold:'1 至 10000'})[key]
 }
@@ -62,7 +63,7 @@ export function continuityFields(layer:Layer,inherited?:unknown,overrides?:unkno
    (key==='token_ratio'?'any':1)+'" value="'+e(saved[key])+'" placeholder="'+e(placeholder(key,base))+'"'+custom+'></label>'
  }
  const pair=(a:Switch,b:Limit)=>'<div class="grid">'+choose(a)+number(b)+'</div>'
- return '<details data-continuity="'+layer+'"><summary>自动接续参数 · Relay 与 Codex 压缩</summary>'+
+ return retryFields(layer,base,saved)+'<details data-continuity="'+layer+'"><summary>自动接续参数 · Relay 与 Codex 压缩</summary>'+
   '<p>'+(layer==='task'?'只调整本次任务。未指定的项目跟随所选站点。':'未指定的项目沿用本站默认值。')+
   '关闭 Relay 不影响手动 Compact，也不会关闭 Codex 原生自动压缩。</p>'+
   '<label>常用预设<select data-preset><option value="">逐项调整</option><option value="native">仅原生自动压缩</option><option value="short">90 项与 80% 上下文</option><option value="context">仅按 80% 上下文</option></select></label>'+
@@ -72,9 +73,7 @@ export function continuityFields(layer:Layer,inherited?:unknown,overrides?:unkno
   '<details><summary>交接准备与提醒</summary>'+
   '<small>可分别指定交互项数。未设定时，依次在交互项阈值前 15、10、5 项处理。</small>'+
   pair('prepare','prepare_at')+pair('remind','remind_at')+pair('verify','verify_at')+'</details>'+
-  '<details><summary>重试、休眠与检查点</summary>'+
-  pair('retries','retry_limit')+
-  '<small>0 表示只发首次请求。每次重试都可能消耗额度。站点冷却、任务预算和不能安全重发的情况仍优先。</small>'+
+  '<details><summary>休眠与检查点</summary>'+
   '<small>独立于压缩。关闭定期保存后，答复、工具结果和关键状态仍会保存。</small>'+
   pair('idle','idle_minutes')+pair('periodic','checkpoint_every')+'</details>'+
   '<h3>Codex 原生自动压缩</h3><div class="grid">'+choose('native')+number('native_tokens')+'</div>'+
@@ -84,6 +83,7 @@ export function continuityFields(layer:Layer,inherited?:unknown,overrides?:unkno
 }
 
 export function updateContinuity(form:HTMLFormElement,inherited?:unknown){
+ updateRetryFields(form,inherited)
  const root=form.querySelector<HTMLElement>('[data-continuity]')
  if(!root)return
  const layer=root.dataset.continuity==='site'?'site':'task',base=setting(inherited)
@@ -116,7 +116,7 @@ export function updateContinuity(form:HTMLFormElement,inherited?:unknown){
 }
 
 export function readContinuity(fields:Record<string,string>):Continuity|undefined{
- const value:Continuity={}
+ const value:Continuity=readRetryFields(fields)
  for(const key of keys(switches)){
   const v=fields[prefix+key]
   if(!v)continue

@@ -3,8 +3,8 @@
 if($Action -notin @('Upgrade','Rollback') -or !$codex){throw '请从 manage.ps1 运行 Upgrade 或 Rollback。'}
 $source=Join-Path $catalog 'plugins/relay-workers'
 $cacheRoot=Split-Path -Parent $cache
-$targetVersion=if($Action -eq 'Upgrade'){'2.4.0'}else{'2.3.1'}
-$backupPattern='^version-backup-2[.]3[.]1-\d{8}-\d{6}-\d{3}-[a-f0-9]{8}$'
+$newVersion='2.4.1'
+$backupPattern='^version-backup-(2[.]3[.]1|2[.]4[.]0)-\d{8}-\d{6}-\d{3}-[a-f0-9]{8}$'
 
 function Test-RelayPlainPath([string]$Path) {
  if((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){
@@ -36,24 +36,25 @@ function Confirm-RelayVersion([string]$Version,[string]$Expected){
  }
 }
 function Get-RelayPreviousRelease([string]$InstalledDigest){
- $previous=Get-ChildItem -LiteralPath $store -Directory -Filter 'version-backup-2.3.1-*' |
+ $previous=Get-ChildItem -LiteralPath $store -Directory -Filter 'version-backup-2.*' |
     Where-Object {$_.Name -cmatch $backupPattern -and (!$Name -or $_.Name -ceq $Name)} |
-    Sort-Object Name -Descending
+    Sort-Object { $_.Name.Substring(21) } -Descending
  foreach($folder in $previous){
    Test-RelayPlainPath $folder.FullName
+   $previousVersion=([regex]::Match($folder.Name,$backupPattern)).Groups[1].Value
    $receipt=Join-Path $folder.FullName 'complete.json'
    if(!(Test-Path -LiteralPath $receipt -PathType Leaf)){continue}
    Test-RelayPlainPath $receipt
    $info=Get-Content -LiteralPath $receipt -Raw -Encoding utf8 | ConvertFrom-Json
    if($info.schema -ne 1 -or $info.after -cne $InstalledDigest -or !(Test-RelayPath $info.cacheRoot $cacheRoot)){continue}
    foreach($tag in @('cache','source')){
-     if((Get-RelayVersionDigest (Join-Path $folder.FullName $tag) '2.3.1') -cne $info.before){
+     if((Get-RelayVersionDigest (Join-Path $folder.FullName $tag) $previousVersion) -cne $info.before){
        throw '旧版备份未通过校验，保留当前安装。'
      }
    }
-   return (Join-Path $folder.FullName 'source')
+   return @{source=(Join-Path $folder.FullName 'source');version=$previousVersion}
  }
- throw '未找到与当前安装匹配的 2.3.1 升级备份。请保留现有文件，核对 MIGRATION.md。'
+ throw '未找到与当前安装匹配的升级备份。请保留现有文件，核对 MIGRATION.md。'
 }
 function Switch-RelayVersion {
  Test-RelayOwned
@@ -66,13 +67,17 @@ function Switch-RelayVersion {
     (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot $marketplace)).Hash){
    throw '本地市场注册清单与发行包不符，已保留原安装。'
  }
- $status=Read-RelayStatus @('2.3.1','2.4.0')
+ $status=Read-RelayStatus @('2.3.1','2.4.0',$newVersion)
  if(!$status.installed){throw '请先使用 manage.ps1 -Action Install 安装插件。'}
  $version=$status.version
  $before=Get-RelayVersionDigest $source $version
  Confirm-RelayVersion $version $before
- if($version -eq $targetVersion){
-   if($version -eq '2.4.0' -and (Get-RelayVersionDigest $plugin $version) -ne $before){
+ if($Action -eq 'Rollback' -and $version -ne $newVersion){
+   Write-Host "当前安装为 $version，无需回退。"
+   return
+ }
+ if($Action -eq 'Upgrade' -and $version -eq $newVersion){
+   if((Get-RelayVersionDigest $plugin $version) -ne $before){
      throw '已安装同版本的不同运行文件。如需替换请核对后使用 Update。'
    }
    Write-Host "当前已是 $version，市场、缓存和 MCP 检查通过。"
@@ -88,7 +93,13 @@ function Switch-RelayVersion {
      throw '已安装版工作台仍在运行。请先保存任务并正常退出后台，再重新运行。未停止任何进程。'
    }
  }
- $candidate=if($Action -eq 'Rollback'){Get-RelayPreviousRelease $before}else{$plugin}
+ $candidate=$plugin
+ $targetVersion=$newVersion
+ if($Action -eq 'Rollback'){
+   $restore=Get-RelayPreviousRelease $before
+   $candidate=$restore.source
+   $targetVersion=$restore.version
+ }
  $after=Get-RelayVersionDigest $candidate $targetVersion
  $id="version-backup-$version-"+(Get-Date -Format 'yyyyMMdd-HHmmss-fff')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8)
  $backup=Join-Path $store $id

@@ -6,8 +6,9 @@ import {persist} from '../sessions/tasks.js';
 import type {RecordJob} from '../state.js';
 import {bindingFingerprint} from './idle.js';
 import {Failure} from '../limits.js';
+import type {RetryMode} from '../transport/retry-policy.js';
 
-type Route={id:string,destination:string,retry_limit:number,retries:boolean};
+type Route={id:string,destination:string,retry_limit:number,retries:boolean,retry_mode?:RetryMode};
 
 // This extra grant exists only on a locally reviewed submission. Legacy
 // fallback jobs, MCP proposals and manual transfers never acquire it.
@@ -18,8 +19,8 @@ export function directRoutes(r:RecordJob):Route[]{
   if(!p||p.backend!=='codex'||p.strict_destination||p.upstream_gateway)
    fail('自动切站仅限未开启严格去向的直连交互站点');
   if(siteRestriction(policy,r.model))fail('自动切站候选已暂停或未允许本次模型，请核对候选列表');
-  const {retry_limit,retries}=effectiveContinuity(id,p.relay_default,policy?.continuity,r.job.continuity);
-  return {id,destination:destination(p),retry_limit,retries};
+  const {retry_limit,retries,retry_mode}=effectiveContinuity(id,p.relay_default,policy?.continuity,r.job.continuity);
+  return {id,destination:destination(p),retry_limit,retries,...(retry_mode?{retry_mode}:{})};
  });
 }
 
@@ -47,7 +48,7 @@ export function advanceRoute(r:RecordJob,attempted:Set<string>){
   if(attempted.has(next.id)||!r.job.approved_providers.includes(next.id)||!p||p.strict_destination||
      p.upstream_gateway||p.backend!=='codex'||next.destination!==destination(p))continue;
   const snapshot=r.context!.configSnapshot;
-  const continuity={...snapshot.continuity,retry_limit:next.retry_limit,retries:next.retries};
+  const continuity={...snapshot.continuity,retry_limit:next.retry_limit,retries:next.retries,retry_mode:next.retry_mode};
   const switched:RecordJob={...r,provider:next.id,job:{...r.job,provider:next.id},
    context:{...r.context,destination:next.destination,configSnapshot:{...snapshot,provider:next.id,...siteFlags(p),continuity}},
    preview_text:undefined,retry:undefined,

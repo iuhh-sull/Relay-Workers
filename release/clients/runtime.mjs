@@ -5,7 +5,7 @@ import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {AccessError, Grants, checkedInput, checkMode, checkScope, dataRoot, readEntry, requireMode, toolList, targetSchema} from './access.mjs';
 
-export const version = '2.4.0';
+export const version = '2.4.1';
 
 export function publicError(error) {
   if (error instanceof AccessError) return error;
@@ -84,6 +84,7 @@ function present(grants, entry, tool, result, request, state) {
   if (request.operation_id) answer.operation_id = request.operation_id;
   if (tool === 'worker_events') {
     answer.last_event = result.last_event;
+    answer.has_more = result.has_more === true;
     answer.events = result.events.map(item => {
       if (item.job_id !== state.job_id) throw Error();
       return pick(item, ['job_id','event','at','kind','phase','message_id','delivery_id']);
@@ -92,6 +93,8 @@ function present(grants, entry, tool, result, request, state) {
   if (tool === 'worker_result') {
     answer.result = result.result && typeof result.result.answer === 'string'
       ? pick(result.result, ['answer','partial','export_pending','verified_exit_zero']) : null;
+    if (answer.result && result.answer_page)
+      answer.answer_page = pick(result.answer_page, ['reply','offset','length','has_more','next_offset']);
   }
   if(tool==='worker_usage'){
     answer.local=counts(result.local,['user_messages','assistant_messages','logical_turns',

@@ -117,7 +117,7 @@ export class CircuitRequest{
  renew(now:number){
   if(this.probe)this.store.update(this.id,c=>{if(c.lease===this.ticket)c.expiry=now+60000})
  }
- finish(now:number,outcome:'success'|'temporary'|'permanent'|'aborted',minimum=0,category?:Category){
+ finish(now:number,outcome:'success'|'temporary'|'permanent'|'aborted',minimum=0,category?:Category,localDelay?:number){
   return this.store.update(this.id,c=>{
    if(c.epoch!==this.epoch||this.probe&&c.lease!==this.ticket){
     // Another in-flight response can extend a still active wait, but
@@ -138,8 +138,12 @@ export class CircuitRequest{
     }
     if(c.level||c.streak>=3){
      c.level=Math.min(5,c.level+1);
-     if(now+steps[c.level]>c.until)c.category=knownCategory(category);
-     c.until=Math.max(c.until,now+steps[c.level]);
+     // A continuous request already spaces out its retries by round. Share
+     // that delay and the single recovery probe with other callers. Never
+     // shorten an existing cooldown or a server-provided Retry-After.
+     const until=now+(localDelay??steps[c.level]);
+     if(until>c.until)c.category=knownCategory(category);
+     c.until=Math.max(c.until,until);
      c.epoch++;c.preferred=this.ticket
     }
    }else{
