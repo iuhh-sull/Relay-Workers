@@ -23,6 +23,12 @@ export function checkStoredContent(data:Content,file:string,mask=false):CopyFind
  // Consume every block so its authentication and final digest are checked.
  return scanChunks(file,data.chunks(),undefined,{stored:true,mask}).warning;
 }
+// A reply's report covers changed artifacts only. Check every entry on the
+// new map, including unchanged inputs approved for the previous task.
+export function reviewInherited(files:Files){
+ delete files.copy_report;
+ for(const [file,data] of files)recordInput(files,file,checkStoredContent(data,file));
+}
 export function readBundle(dataRoot:string,j:Pick<Job,'bundle'|'network'|'provider'|'selected_files'>):Files{
  const files:Files=new Map();if(!j.bundle)return files;
  const inbox=path.join(dataRoot,'inbox'),dir=path.join(inbox,safeName(j.bundle));

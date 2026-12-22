@@ -5,14 +5,18 @@ import {z} from 'zod';
 import {checkText,fail,inputs,jobInput,validate,config} from '../task-policy.js';
 import {destination} from '../config/site-access.js';
 import {enforceCeiling} from '../permissions/assistant.js';
-import {pendingAutoStart,requestAutoStart} from '../permissions/auto-start.js';
-import {projectAlias,workspace} from '../permissions/workspaces.js';
+import {pendingAutoStart,queueAutoStart} from '../permissions/auto-start.js';
+import {projectAlias,workspace,projectFiles,type Workspace} from '../permissions/workspaces.js';
+import {reviewItems} from '../permissions/copy-report.js';
+import {reviewInherited} from '../permissions/bundle.js';
+import {manifestOf,previewHash} from '../permissions/copy-filter.js';
+import {access} from '../permissions/task.js';
 import {copyProgress} from '../permissions/copy-progress.js';
 import {store,operationResult} from '../storage/database.js';
 import {read,prepareJob} from '../state.js';
-import {jobRetry,projectIntent,projectRequest} from './project-intent.js';
+import {jobRetry,projectIntent,projectRequest,type Proposal} from './project-intent.js';
 import {commitSubmission} from './submissions.js';
-import {inheritedFiles,markInheritance} from './collection.js';
+import {inheritedFiles,inheritanceProof,markInheritance,validateInheritance} from './collection.js';
 import {localWorkspace as saveWorkspace} from './workspaces.js';
 
 const selected=jobInput.shape.selected_files.unwrap().element;
@@ -25,12 +29,19 @@ export const runSchema=z.strictObject({
 });
 const domain='intent:run';
 type Receipt={job_id:string,operation_id:string,project_proposed?:boolean,auto_start_requested?:boolean,
- project_configured?:boolean,duplicate?:boolean};
+ project_configured?:boolean,duplicate?:boolean,review_required?:number};
 export function prepareRun(input:unknown){
  const {operation_id=randomUUID(),expected_version,wait_ms,...payload}=runSchema.parse(input);
  const lookup=()=>operationResult<Receipt>(store(),domain,operation_id,payload);
  const prior=lookup();
- if(prior)return {...prior,duplicate:true};
+ function replay(receipt:Receipt){
+  const current=read(receipt.job_id);
+  const proposed=current.status==='awaiting_confirmation'&&!current.job.bundle&&!!current.context?.projectProposal;
+  return {...receipt,duplicate:true,project_proposed:proposed,
+   review_required:proposed?receipt.review_required:undefined,
+   auto_start_requested:current.status==='awaiting_confirmation'&&pendingAutoStart(current.id)};
+ }
+ if(prior)return replay(prior);
  const {inherit_from,classification,...rawValues}=payload;
  const bundleHint=rawValues.bundle??(rawValues.folder?projectAlias(path.resolve(rawValues.folder)):undefined);
  const known=bundleHint?workspace(bundleHint):undefined;
@@ -45,8 +56,16 @@ export function prepareRun(input:unknown){
   if(project){
    if(classification&&classification!=='approved-copy')fail('项目任务请省略 classification 或使用 approved-copy');
    if(inherit_from&&values.folder)fail('继承副本时请省略 folder');
-   const bundle=values.bundle??(inherit_from?read(inherit_from).job.bundle:undefined);
+   const source=inherit_from?read(inherit_from).job:undefined;
+   const bundle=values.bundle??source?.bundle;
    const selected_files=values.selected_files?.map(v=>typeof v==='string'?{file:v}:v);
+   if(source){
+    const level=access(source);
+    if(!level)fail('来源任务没有可继承的项目权限');
+    return projectIntent({...values,bundle,selected_files,access:values.access??level,
+     ...(!values.preset&&values.compute===undefined&&source.compute?{compute:source.compute}:{}),
+     ...(values.network===undefined&&values.public_search===undefined?{public_search:source.network==='public-search'}:{})});
+   }
    return projectIntent({...values,bundle,selected_files});
   }
   if(!values.provider||!classification||classification==='approved-copy')
@@ -58,11 +77,24 @@ export function prepareRun(input:unknown){
   if(!cfg||cfg.backend!=='codex'||approved_providers.length!==1||approved_providers[0]!==provider||
     expected_destination&&expected_destination!==destination(cfg))fail('请使用已授权的单个交互站点');
   const {task,assistant_id,model,effort,role,timeout,max_turns,token_budget}=fields;
-  const job=jobInput.parse({...jobRetry(fields),provider,approved_providers,compute:fields.compute,task,assistant_id,model,effort,role,timeout,max_turns,token_budget,classification});
+  const job=jobInput.parse({...jobRetry(fields),provider,approved_providers,compute:fields.compute,task,assistant_id,model,effort,role,timeout,max_turns,token_reservation:fields.token_reservation,token_budget,classification});
   validate(job);
   return {job,proposal:undefined};
  }
  const {job,proposal}=newTask();
+ function waitForReview(suggestion:Proposal,count:number,prior?:Workspace,inherit?:{id:string,reply:number,manifest:string,digest:string}){
+  const draft=jobInput.parse({...job,bundle:undefined,selected_files:undefined,project_id:suggestion.bundle});
+  enforceCeiling(job,job.provider);
+  checkText(draft.task);
+  const empty=new Map(),entry=prepareJob(randomUUID(),draft,draft.provider,empty);
+  // Publish the unbound proposal only. No file contents, ticket or lease.
+  entry.context!.projectProposal=suggestion;
+  if(prior)entry.context!.reviewWorkspace={bundle:prior.bundle,version:prior.version,
+   access:access(job),search:job.network==='public-search',inherit};
+  return commitSubmission<Receipt>(entry,empty,{domain,operation_id,payload},()=>({
+   job_id:entry.id,operation_id,project_proposed:true,review_required:count,auto_start_requested:false
+  }));
+ }
  if(proposal){
   const provider=job.provider,cfg=config.providers[provider];
   if(!cfg||cfg.backend!=='codex')fail('没有已配置的交互站点，请先登记模型站点');
@@ -73,9 +105,10 @@ export function prepareRun(input:unknown){
    compute:proposal.compute,persistent_default:values.preset==='all_allow'&&job.persistent!==false||undefined,public_search:proposal.public_search,capacity:proposal.capacity??largeCapacity,file_scope:proposal.selected_files?.map(item=>item.file),
    include_skills:true,trust_instructions:true,notes:[],include:proposal.include,lock_manifest:proposal.lock_manifest,ignore:proposal.ignore??'',destination:destination(cfg),
    task:values.task,persistent:job.persistent,retry_mode:values.retry_mode,model:values.model,effort:values.effort,
-   role:values.role,timeout:values.timeout,max_turns:values.max_turns,token_budget:values.token_budget,
+   role:values.role,timeout:values.timeout,max_turns:values.max_turns,token_reservation:values.token_reservation,token_budget:values.token_budget,
    expected_version:0,operation_id:randomUUID()
   },{domain,operation_id,payload,selected:proposal.selected_files});
+  if(saved.review_required)return waitForReview(proposal,saved.review_required);
   if(typeof saved.job_id!=='string')fail('项目已配置，但任务尚未创建，请继续使用同一项目名称');
   copyProgress('snapshot',saved.count,saved.bytes);
   return {...saved,operation_id,project_configured:true,project_proposed:false,
@@ -83,27 +116,33 @@ export function prepareRun(input:unknown){
  }
  checkText(job.task);
  enforceCeiling(job,job.provider);
- const job_id=randomUUID(),receipt:Receipt={job_id,operation_id};
+ const job_id=randomUUID();
  const before=job.bundle?workspace(job.bundle):undefined;
  copyProgress('scan');
- const files=inherit_from?inheritedFiles(inherit_from,job):inputs(job);
+ const files=inherit_from?inheritedFiles(inherit_from,job):before?projectFiles(before,job,config.providers[job.provider],true):inputs(job);
+ if(inherit_from)reviewInherited(files);
+ if(before&&reviewItems(files).length){
+  const proof=inherit_from?inheritanceProof(files):undefined;
+  const inherit=proof?{id:proof.source_id,reply:proof.source_reply,manifest:proof.source_manifest,
+   digest:previewHash(manifestOf(files))}:undefined;
+  const {folder,bundle,access,mode,capacity,include,ignore,lock_manifest,compute,public_search}=before;
+  return waitForReview({folder,bundle,access,mode,capacity,include,ignore,lock_manifest,compute,public_search,
+   selected_files:job.selected_files??(proof?.scope?[...files.keys()].map(file=>({file})):undefined)},reviewItems(files).length,before,inherit);
+ }
  const entry=prepareJob(job_id,job,job.provider,files);
  if(inherit_from)markInheritance(entry,inherit_from,files);
  try{
-  commitSubmission(entry,files,{domain,operation_id,payload},()=>receipt,s=>{
+  const receipt=commitSubmission(entry,files,{domain,operation_id,payload},(s,created)=>({
+   job_id:created.id,operation_id,auto_start_requested:queueAutoStart(s,created,files)
+  }),s=>{
     if(before&&workspace(before.bundle,s)?.version!==before.version)fail('准备副本期间项目设置发生变化，请按最新权限重试');
-    if(inherit_from){
-     const original=read(inherit_from),proof=entry.context!.inheritance;
-     if(original.reply!==proof.source_reply||original.result?.manifest_sha256!==proof.source_manifest||
-        !['answered','sleeping','completed'].includes(original.status))fail('继承来源已变化，请核对最新答复');
-    }
+    if(inherit_from)validateInheritance(entry,inherit_from);
   });
+  copyProgress('start',files.size,[...files.values()].reduce((t,b)=>t+b.length,0));
+  return {...receipt,duplicate:receipt.job_id!==job_id};
  }catch(e){
   const duplicate=lookup();
-  if(duplicate)return {...duplicate,duplicate:true};
+  if(duplicate)return replay(duplicate);
   throw e;
  }
- const auto_start_requested=requestAutoStart(read(job_id),files);
- copyProgress('start',files.size,[...files.values()].reduce((t,b)=>t+b.length,0));
- return {...receipt,auto_start_requested,duplicate:false};
 }

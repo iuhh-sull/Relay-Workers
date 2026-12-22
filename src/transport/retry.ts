@@ -211,7 +211,7 @@ export async function openResponse(request:()=>Promise<Response>,signal:AbortSig
   throw new Failure('network',true)
  }
  observer?.headers(res);
- if(!res.ok)throw await httpFailure(res,clock.now(),feedback);
+ if(!res.ok)throw await httpFailure(res,clock.now(),feedback,signal);
  if(res.headers.get('content-type')?.includes('text/html')){
   void res.body?.cancel().catch(()=>{});
   throw withRetryHeaders(new Failure('site',true,0,false,0,'站点返回非 API 内容'),res,clock.now())

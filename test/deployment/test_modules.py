@@ -2,6 +2,7 @@
 
     python3 -B test/deployment/test_modules.py -v
 """
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -74,8 +75,10 @@ class ModuleMaintenance(unittest.TestCase):
             value=self.incoming/key
             value.write_bytes(value.read_bytes()+b'\n// revised\n')
         info=json.loads((self.incoming/'modules.json').read_text())
+        major, minor, patch = map(int, common.VERSION.split('.'))
+        self.candidate_version = f'{major}.{minor}.{patch + 1}'
         for row in info['modules'].values():
-            row['version']='2.4.1'
+            row['version']=self.candidate_version
         save_json(self.incoming/'modules.json',info)
         seal(self.candidate)
         self.env.update(PYTHONDONTWRITEBYTECODE='1')
@@ -125,7 +128,7 @@ class ModuleMaintenance(unittest.TestCase):
         self.assertEqual(list(self.store.glob('module-backup-*')),[])
         self.same_as(self.expected)
         applied=self.run_ps(self.package,'-Action','Update',*opts)
-        self.assertEqual(applied['next']['version'],'2.4.1')
+        self.assertEqual(applied['next']['version'],self.candidate_version)
         self.assertEqual(applied['restart'],'workbench')
         effective=Path(applied['effective'])
         self.assertEqual(fingerprint(self.store/applied['backup']/'source'),self.expected)
@@ -254,7 +257,7 @@ fs.renameSync=function(src,dst){
         self.same_as(self.expected)
 
     def test_malformed_backup_or_concurrent_writer_stops_update(self):
-        with sqlite3.connect(self.store/'module-maintenance.sqlite') as lock:
+        with closing(sqlite3.connect(self.store/'module-maintenance.sqlite')) as lock, lock:
             lock.execute('BEGIN IMMEDIATE')
             self.assertIn('已有模块维护',self.apply(fail=True))
             self.same_as(self.expected)

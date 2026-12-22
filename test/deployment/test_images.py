@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import urllib.error
 from unittest.mock import patch
 import uuid
 import zipfile
@@ -45,6 +46,126 @@ class Images(unittest.TestCase):
         if request['op']=='rollback':
             request.pop('offline')
         return api['run'](self.base,request)
+
+    def test_pinned_download_retries_transient_headers_only(self):
+        url='https://example.invalid/test.bin'
+        data=b'approved sample'
+        digest=hashlib.sha256(data).hexdigest()
+        def fetch():
+            return tools['cached'](self.base,url,digest,1024,False)
+        for failure in (ConnectionResetError(),urllib.error.HTTPError(url,503,'unavailable',{},None)):
+            with patch.dict(tools['cached'].__globals__,fetch=unittest.mock.Mock(side_effect=[failure,io.BytesIO(data)])):
+                saved=fetch()
+                self.assertEqual(saved.read_bytes(),data)
+                self.assertEqual(tools['cached'](self.base,url,digest,1024,True),saved)
+                saved.unlink()
+        self.assertEqual(list((self.base/'archives').iterdir()),[])
+
+    def test_pinned_download_keeps_incomplete_or_denied_content_out_of_cache(self):
+        url='https://example.invalid/test.bin'
+        truncated=io.BytesIO(b'part')
+        truncated.length=5
+        for first,code in [
+            (urllib.error.HTTPError(url,407,'fixture-private',{},None),'proxy'),
+            (urllib.error.HTTPError(url,503,'fixture-private',{'Retry-After':'10'},None),'network'),
+            (urllib.error.URLError(OSError('Tunnel connection failed: 407 fixture-private')),'proxy'),
+            (TimeoutError('fixture-private'),'network'),(truncated,'network'),
+            (io.BytesIO(b'wrong'),'checksum')]:
+            opener=unittest.mock.Mock(side_effect=[first])
+            with patch.dict(tools['cached'].__globals__,fetch=opener):
+                with self.assertRaisesRegex((ImageError,installer['DownloadError']),'^'+code+'$'):
+                    tools['cached'](self.base,url,'0'*64,1024,False)
+            self.assertEqual(opener.call_count,1)
+            self.assertEqual(list((self.base/'archives').iterdir()),[])
+            self.assertEqual((self.base/'current').resolve(),self.img)
+
+    def test_cli_download_backoff_never_repeats_install_or_unapproved_redirect(self):
+        data=b'synthetic CLI'
+        digest=base64.b64encode(hashlib.sha512(data).digest()).decode()
+        good=io.BytesIO(data)
+        good.geturl=lambda:installer['URL']
+        with patch.dict(installer['package'].__globals__,INTEGRITY=digest), patch('urllib.request.build_opener') as openers:
+            op=openers.return_value.open
+            op.side_effect=[ConnectionResetError(),good]
+            target=installer['package'](self.base)
+            self.assertEqual(target.read_bytes(),data)
+            self.assertEqual(op.call_count,2)
+            target.unlink()
+            op.side_effect=[ValueError('redirect')]
+            with self.assertRaisesRegex(ValueError,'redirect'):
+                installer['package'](self.base)
+            self.assertEqual(op.call_count,3)
+            self.assertFalse(target.exists())
+
+    def test_setup_cleans_interrupted_image_but_keeps_published_revision(self):
+        # Exercise the real shell flow with local package and CLI fixtures.
+        # Only the distribution check is substituted on non-Ubuntu builders.
+        script = self.home/'setup.sh'
+        script.write_text((SANDBOX/'setup.sh').read_text().replace(
+            '. /etc/os-release', 'ID=ubuntu; VERSION_CODENAME=fixture; export FIXTURE_PID=$$'))
+        helpers = self.home/'bin'
+        helpers.mkdir()
+        for name, body in {
+            'id': 'echo 1000', 'dpkg': 'echo amd64', 'systemctl': 'exit 0',
+            'apt-cache': 'exit 1', 'bwrap': 'exit 1', 'systemd-run': 'exit 1',
+            'apt-get': r'''
+                [[ "$*" == *Acquire::https::AllowRedirect=false* ]] || exit 1
+                if [[ "$*" == *--print-uris* ]]; then
+                    [[ $MODE != list ]] || exit 1
+                    echo "'https://fixture.invalid/cache' sample.deb 1"
+                else
+                    echo mock > archives/sample.deb
+                fi''',
+            'dpkg-deb': r'''
+                mkdir -p "$3/usr/bin"
+                touch "$3/usr/bin/bash"
+                chmod +x "$3/usr/bin/bash"
+                if [[ $MODE == interrupted && $PPID == "$FIXTURE_PID" ]]; then
+                    kill -TERM "$FIXTURE_PID"
+                fi
+                [[ $MODE != extract ]]''',
+        }.items():
+            (helpers/name).write_text('#!/bin/bash\n'+body+'\n')
+            (helpers/name).chmod(0o700)
+        (self.home/'install-cli.py').write_text('''
+import os, sys
+from pathlib import Path
+image = Path(sys.argv[1])
+base = image.parent.parent
+if os.environ['MODE'] == 'offline':
+    sys.exit(8)
+registry = base/'profiles/default/revisions'
+registry.mkdir(parents=True, exist_ok=True)
+(registry/image.name).symlink_to(image)
+if os.environ['MODE'] == 'registered':
+    sys.exit(9)
+(base/'current').unlink()
+(base/'current').symlink_to(image)
+if os.environ['MODE'] == 'after':
+    sys.exit(10)
+''')
+        (self.base/'previous').symlink_to(self.img)
+        keep = {self.img}
+        current = self.img
+        for phase, code in [('list',4),('extract',5),('interrupted',143),('offline',8),('offline',8),
+                            ('registered',9),('after',10),('success',0)]:
+            with self.subTest(phase=phase):
+                env = dict(HOME=str(self.home), PATH=f'{helpers}:/usr/bin:/bin', MODE=phase)
+                result = subprocess.run(['/bin/bash',str(script)],env=env,
+                                        capture_output=True,timeout=10)
+                self.assertEqual(result.returncode,code,result.stderr)
+                if phase in ('registered','after','success'):
+                    revisions = {p.resolve(strict=True) for p in
+                                 (self.base/'profiles/default/revisions').iterdir()}
+                    self.assertEqual(len(revisions-keep),1)
+                    if phase != 'registered':
+                        current = next(iter(revisions-keep))
+                    keep.update(revisions)
+                self.assertEqual((self.base/'current').resolve(strict=True),current)
+                self.assertEqual((self.base/'previous').resolve(strict=True),self.img)
+                self.assertEqual((self.base/'archives/sample.deb').read_text(),'mock\n')
+                self.assertEqual(list(self.base.glob('list-cache.*')),[])
+                self.assertEqual(set(self.img.parent.iterdir()),keep)
 
     def test_independent_versions_replay_lock_and_rollback(self):
         self.assertEqual(api['catalog'](self.base)['items'][0]['name'],'default')

@@ -4,7 +4,7 @@ import {createTwoFilesPatch} from 'diff';
 import {read,snapshot,type RecordJob} from '../state.js';
 import {clean,fail,safeName,textFile} from '../policy.js';
 import {answerKey,checkFor,decisionFor} from '../artifacts/outcome.js';
-import {inspect} from '../artifacts/review.js';
+import {answerBase,inspect} from '../artifacts/review.js';
 import {store} from '../storage/database.js';
 import {head} from '../sessions/events.js';
 
@@ -26,7 +26,7 @@ function side(q:z.infer<typeof stamp>){
  const r=read(q.job_id);
  if(!answerKey(r)||r.event!==q.expected_version||(r.reply??0)!==q.reply)
   fail('比较的答复尚未完成或已更新，请重新选择');
- const base=snapshot(r);
+ const base=answerBase(r,snapshot(r));
  const {files,changes,unverified}=inspect(r,base);
  const names=new Map<string,string>();
  for(const name of new Set([...base.keys(),...files.keys(),...changes.map(c=>c.file)])){

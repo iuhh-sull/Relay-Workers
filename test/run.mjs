@@ -4,12 +4,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
+import {setTimeout as delay} from 'node:timers/promises';
 
 const root=path.resolve(import.meta.dirname,'..');
 const dir=fs.mkdtempSync(path.join(root,'.relay-test-'));
 const mode=process.argv[2];
 const digest=value=>createHash('sha256').update(value).digest('hex');
 const run=(args,env=process.env)=>execFileSync(process.execPath,args,{cwd:dir,env,stdio:'inherit'});
+let failure;
 try {
   for(const name of ['src','shared','frontend','release','plugins','test','build.mjs','package.json','package-lock.json','tsconfig.json','LICENSE']){
     fs.cpSync(path.join(root,name),path.join(dir,name),{recursive:true});
@@ -42,7 +44,23 @@ try {
     if(!tests.length)throw Error('No tests found');
     run(['--test','--test-concurrency=1',...tests],{...process.env,RELAY_TEST_PLUGIN:path.join(dir,'dist/relay-workers-test')});
   }
+} catch(error) {
+  failure={error};
+  throw error;
 } finally {
-  fs.rmSync(dir,{recursive:true,force:true});
+  // Windows may retain a handle briefly after the build process exits.
+  for(let retry=0;retry<=5;retry++){
+    try{
+      fs.rmSync(dir,{recursive:true,force:true});
+      break;
+    }catch(error){
+      if(process.platform==='win32'&&retry<5&&['EPERM','EBUSY','ENOTEMPTY'].includes(error?.code)){
+        await delay(100*(retry+1));
+        continue;
+      }
+      if(failure)throw new AggregateError([failure.error,error],'Test run and cleanup both failed');
+      throw error;
+    }
+  }
 }
 

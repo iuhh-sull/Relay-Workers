@@ -128,20 +128,25 @@ test('跨进程游标、并发同号消息、意外退出后 WAL 回滚与租约
  const {id}=make();
  const writer=`console.log(s.enqueue('${id}','共同操作','shared',1));`;
  const seen=[];
- let stop;
- const complete=new Promise((resolve,reject)=>{
-  const timer=setTimeout(()=>{stop();reject(Error('跨进程通知超时'))},4000);
-  stop=api.subscribeEvents(id,1,e=>{
-   seen.push(e.event);
-   if(seen.length===2){clearTimeout(timer);stop();resolve()}
-  },reject);
- });
+ const notified=Promise.withResolvers();
+ // Observe errors immediately, including while the writer processes start.
+ const complete=Promise.allSettled([notified.promise]);
+ const stop=api.subscribeEvents(id,1,e=>{
+  seen.push(e.event);
+  if(seen.length===2)notified.resolve();
+ },notified.reject);
+ let timer;
+ const writers=[child(writer),child(writer)];
  try{
-  const [a,b]=await Promise.all([child(writer),child(writer)]);
+  const [a,b]=await Promise.all(writers);
   assert.equal(a.stdout,b.stdout);
   await child(`s.enqueue('${id}','第二条');s.lease('${id}');
    s.store().db.exec("BEGIN IMMEDIATE; DELETE FROM messages;");process.exit(0)`);
-  await complete;
+  // Each child has its own 8 s deadline. Start the notification deadline
+  // only once the final writer has exited and its committed row is visible.
+  timer=setTimeout(()=>notified.reject(Error('跨进程通知超时')),4000);
+  const [result]=await complete;
+  if(result.status==='rejected')throw result.reason;
   assert.deepEqual(seen,[2,3]);
   assert.equal(api.messages(id).length,2);
   const release=api.lease(id);
@@ -150,7 +155,11 @@ test('跨进程游标、并发同号消息、意外退出后 WAL 回滚与租约
   const again=api.lease(id);release();
   assert.throws(()=>api.lease(id),/正在执行/);
   again();
- }finally{stop()}
+ }finally{
+  clearTimeout(timer);
+  stop();
+  await Promise.allSettled(writers);
+ }
 });
 
 test('终端快照拒绝旧代、倒序和超限，不改任务版本',()=>{

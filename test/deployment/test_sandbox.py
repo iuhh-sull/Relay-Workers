@@ -57,6 +57,21 @@ class Fixture(unittest.TestCase):
 
 
 class Image(Fixture):
+    def test_candidate_ca_bundle_uses_only_packaged_roots(self):
+        roots=self.new/'usr/share/ca-certificates/mozilla'
+        roots.mkdir(parents=True)
+        (roots/'b.crt').write_bytes(b'b\n')
+        (roots/'a.crt').write_bytes(b'a')
+        installer.image_ca_bundle(self.new)
+        bundle=self.new/'etc/ssl/certs/ca-certificates.crt'
+        self.assertEqual(bundle.read_bytes(),b'a\nb\n')
+        self.assertFalse((self.old/'etc/ssl').exists())
+        bundle.unlink()
+        bundle.symlink_to(self.old/'external')
+        with self.assertRaises(ValueError):
+            installer.image_ca_bundle(self.new)
+        self.assertFalse((self.old/'external').exists())
+
     def package(self):
         path = self.base / installer.ARCHIVE
         with tarfile.open(path, 'w:gz') as tf:
@@ -250,6 +265,132 @@ print('received-frame',flush=True)
 
 
 class Bridge(Fixture):
+    def test_split_file_pages_hide_partial_credentials_without_moving_the_cursor(self):
+        work = self.root/'work'
+        work.mkdir()
+        target = work/'page.txt'
+        marker = 'sk-' + 'abc12345'*4
+        prefix = ('x'*65522)+' '
+        with patch.object(bridge, 'root', work):
+            target.write_text(prefix+marker+' 끝', encoding='utf8')
+            one, meta = bridge.read_page(dict(path='page.txt'))
+            self.assertEqual(len(one),65534)
+            self.assertTrue(meta['masked'])
+            self.assertNotIn(marker[:10],one)
+            for args in [meta['resume'],dict(path='page.txt',**meta['next']),dict(path='page.txt',start_column=len(prefix)+6)]:
+                page, info=bridge.read_page(args)
+                self.assertTrue(info['masked'])
+                self.assertNotIn(marker[-10:],page)
+                self.assertTrue(page.endswith(' 끝'))
+            target.write_text('-----BEGIN PRIVATE KEY-----\nsynthetic-body\n-----END PRIVATE KEY-----\nok',encoding='utf8')
+            body, info = bridge.read_page(dict(path='page.txt',start_line=2,end_line=2))
+            self.assertNotIn('synthetic-body',body)
+            self.assertTrue(info['masked'])
+            target.write_text('api_key=process.env.EXAMPLE\nsk_user_column',encoding='utf8')
+            result, info = bridge.read_page(dict(path='page.txt',start_column=7))
+            self.assertEqual(result,'y=process.env.EXAMPLE\nsk_user_column')
+            self.assertFalse(info.get('masked'))
+            for prefix in ('sk-','pk-','ghp_','gho_','ghs_','github_pat_','hf_'):
+                target.write_text(('z'*270000)+' '+prefix+'38471625'*4,encoding='utf8')
+                value, info = bridge.read_page(dict(path='page.txt',start_column=270002+len(prefix)))
+                self.assertNotIn('38471625',value,prefix)
+            for label in ('password =','Bearer','"api_key":'):
+                plain = 'plain_value'
+                for key in ('x'*len(label),label):
+                    target.write_text(key+'\n\n  '+plain,encoding='utf8')
+                    value, info = bridge.read_page(dict(path='page.txt',start_line=3))
+                    self.assertEqual(plain in value,key!=label)
+            spaces = '\t\n\v\f\r \xa0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff' + ''.join(map(chr,range(0x2000,0x200b)))
+            for ch in spaces:
+                for label in ('Bearer','password ='):
+                    target.write_text(label+'\n'+ch+'  value-fragment',encoding='utf8')
+                    value, info = bridge.read_page(dict(path='page.txt',start_line=2))
+                    self.assertNotIn('value-fragment',value)
+            for field in ('password:string,','password: string;', 'password:string}'):
+                target.write_text(field,encoding='utf8')
+                value, info = bridge.read_page(dict(path='page.txt',start_column=8))
+                self.assertEqual(value,field[7:])
+                self.assertNotIn('masked',info)
+
+    def test_read_resume_same_length_change_and_bounded_utf8(self):
+        work = self.root/'work'
+        work.mkdir()
+        target = work/'page.txt'
+        section = '🌿"\\' * 22000 + '\n'
+        original = 'first\n' + section + 'extra\n'
+        target.write_bytes(original.encode())
+        args = dict(path='page.txt', start_line=2, end_line=2)
+        with patch.object(bridge,'root',work):
+            first = bridge.dispatch(dict(op='read_page', **args))
+            self.assertTrue(first['truncated'])
+            self.assertEqual(set(first['next']), {'start_line','start_column'})
+            self.assertEqual(first['next'], {'start_line':2,'start_column':len(first['text'])+1})
+            resume = first['resume']
+            self.assertEqual(resume, dict(path='page.txt', end_line=2, page_version=hashlib.sha256(original.encode()).hexdigest(), **first['next']))
+            target.write_bytes(original.replace('🌿','🍂').encode())
+            self.assertEqual(target.stat().st_size, len(original.encode()))
+            with self.assertRaisesRegex(ValueError,'^page changed$'):
+                bridge.dispatch(dict(op='read_page', **resume))
+            legacy = bridge.dispatch(dict(op='read_page', path='page.txt', **first['next']))
+            self.assertIn('🍂',legacy['text'])
+            target.write_bytes(original.encode())
+            combined = first['text']
+            page = first
+            for _ in range(10):
+                if not page['truncated']:
+                    break
+                self.assertLessEqual(len(json.dumps(page['text'],ensure_ascii=False).encode()),65536)
+                page = bridge.dispatch(dict(op='read_page', **page['resume']))
+                combined += page['text']
+            self.assertEqual(combined,section)
+            self.assertNotIn('resume',page)
+            self.assertEqual(page['next'],dict(start_line=3,start_column=1))
+            for bad in [None,False,2,[],{},'0'*63,'a'*65,'A'*64,'0'*64+'\n']:
+                with self.assertRaisesRegex(ValueError,'^invalid arguments$'):
+                    bridge.read_page(dict(resume,page_version=bad))
+
+    def test_mcp_read_resume_permit_and_safe_error(self):
+        work = self.root/'work'
+        work.mkdir()
+        target = work/'page.txt'
+        original = 'abc\n' * 22000
+        target.write_bytes(original.encode())
+        events = []
+        def call(args=None):
+            req = dict(id=1,method='tools/list') if args is None else dict(id=1,method='tools/call',params=dict(name='read_file',arguments=args))
+            stdin = types.SimpleNamespace(buffer=io.BytesIO((json.dumps(req)+'\n').encode()))
+            with patch.object(bridge,'root',work), patch.object(bridge.sys,'stdin',stdin), \
+                 patch.object(bridge,'record',lambda _,row:events.append(dict(row))), \
+                 contextlib.redirect_stdout(io.StringIO()) as out:
+                bridge.mcp('read',uuid.uuid4().hex)
+            return json.loads(out.getvalue())['result']
+        spec = next(t for t in call()['tools'] if t['name']=='read_file')
+        self.assertIn('resume',spec['description'])
+        self.assertEqual(spec['inputSchema']['required'],['path'])
+        self.assertEqual(spec['inputSchema']['properties']['page_version']['pattern'],'^[a-f0-9]{64}$')
+        first = call(dict(path='page.txt'))
+        self.assertEqual(json.loads(first['content'][1]['text']), first['_meta'])
+        resume = first['_meta']['resume']
+        self.assertNotIn('end_line',resume)
+        self.assertEqual(first['_meta']['next'],dict(start_line=13107,start_column=1))
+        second = call(resume)
+        self.assertEqual(''.join(json.loads(p['content'][0]['text']) for p in (first,second)),original)
+        self.assertNotIn('resume',second['_meta'])
+        wire = json.dumps(resume,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()
+        self.assertEqual(events[-2]['arguments_sha256'],hashlib.sha256(wire).hexdigest())
+        self.assertNotIn(resume['page_version'],json.dumps(events))
+        target.write_bytes(b'xyz\n'*22000)
+        stale = call(resume)
+        self.assertTrue(stale['isError'])
+        self.assertIn('page_changed',stale['content'][0]['text'])
+        self.assertIn('Restart',stale['content'][0]['text'])
+        for private in ('xyz','page.txt',resume['page_version']):
+            self.assertNotIn(private,json.dumps(stale))
+        invalid = call(dict(resume,page_version='private-marker'))
+        self.assertIn('invalid_arguments',invalid['content'][0]['text'])
+        self.assertNotIn('private-marker',json.dumps(invalid))
+        self.assertNotIn('isError',call(dict(path='page.txt')))
+
     def test_clean_mounts_checks_any_home_directory(self):
         homes=self.root/'homes'
         homes.mkdir()
@@ -346,7 +487,15 @@ class Bridge(Fixture):
         args = dict(patch=block)
         requests = [dict(id=i, method='tools/call', params=dict(name='apply_patch', arguments=args))
                     for i in [1,2]]
-        stdin = types.SimpleNamespace(buffer=io.BytesIO(
+        # EOF cancels queued calls. Keep the simulated peer alive for both replies.
+        class Peer(io.BytesIO):
+            def __iter__(self):
+                while line := self.readline():
+                    yield line
+                deadline = time.monotonic() + 5
+                while out.getvalue().count('\n') < 2 and time.monotonic() < deadline:
+                    time.sleep(.01)
+        stdin = types.SimpleNamespace(buffer=Peer(
             ''.join(json.dumps(q)+'\n' for q in requests).encode()))
         events = []
         with patch.object(bridge, 'root', work), patch.object(bridge, 'CODEX', str(CLI)), \

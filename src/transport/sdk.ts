@@ -1,10 +1,10 @@
 import {responsePolicy} from '../config/response-policy.js';
 import {classify,Failure,failureEnvelope,withRetryHeaders} from '../limits.js';
 import {siteMessages} from '../config/site-access.js';
-import {WorkerError,fail} from '../policy.js';
+import {WorkerError,clean,fail} from '../policy.js';
 import {outboundPayload,publicAnswer,titleRequest} from '../privacy.js';
 import {connections,counters,observeHeaders,type Transport} from '../providers/client.js';
-import {checkSdkReasoning,checkReportedEffort} from '../providers/effort.js';
+import {checkSdkReasoning,checkReportedEffort,validEffort} from '../providers/effort.js';
 import {checkOutput,clientTool,incomplete,reserveCalls} from '../providers/output.js';
 import {attemptFor} from './accounting.js';
 import {openResponse,recover,type RetryNotice} from './retry.js';
@@ -13,11 +13,11 @@ import type {Sample} from './timing.js';
 
 type Kind='models'|'responses';
 export type SdkHooks={
- diagnostic?:(message:string)=>void,effort?:(sent:unknown,reported:unknown,conflict:boolean)=>void,
+ diagnostic?:(message:string)=>void,effort?:(sent:unknown,reported:unknown,conflict:boolean,excerpt?:string)=>void,
  retry?:import('./retry.js').RetrySettings,
  timing?:(sample:Sample)=>void,
  check?:()=>void,attempt?:(kind:Kind,n:number,auxiliary:boolean)=>void,wait?:(kind:Kind,notice:RetryNotice)=>void,
- prepare?:(payload:any)=>void,usage?:(kind:Kind,usage:any)=>void,committed?:(output:any[],usage?:any,effort?:string)=>void,preview?:(s:string)=>void
+ prepare?:(payload:any,displayFile?:(text:string)=>string)=>void,usage?:(kind:Kind,usage:any)=>void,committed?:(output:any[],usage?:any,effort?:string)=>void,preview?:(s:string)=>void
 };
 const observers=new WeakMap<Transport,SdkHooks>();
 // Each job owns a client. Never infer a job's usage by subtracting provider-wide totals.
@@ -61,8 +61,24 @@ export function sdkFetch(transport:Transport):typeof fetch{
   const policy=responsePolicy(id);
   const reported=(response:any)=>{
    const sent=payload.reasoning?.effort,value=response.reasoning?.effort;
-   hooks?.effort?.(sent,value,sent!=null&&value!=null&&value!==sent);
+   const conflict=sent!=null&&value!=null&&value!==sent;
+   const level=validEffort(value)&&!(sensitiveKey&&value.includes(sensitiveKey))?value:undefined;
+   let excerpt:string|undefined;
+   if(policy.strict&&conflict){
+    // Preserve only validated assistant text. An invalid output must still
+    // be rejected as a terminal effort conflict, without a protocol retry.
+    excerpt='';
+    let valid=true;
+    try{checkOutput(response.output,undefined,payload.tools)}catch{valid=false}
+    if(valid){
+     const text=response.output.filter((it:any)=>it.type==='message')
+      .flatMap((it:any)=>it.content).map((p:any)=>p.type==='refusal'?p.refusal:p.text).join('\n');
+     excerpt=clean(publicAnswer(text,sensitiveKey)).slice(-32000);
+    }
+   }
+   hooks?.effort?.(sent,level,conflict,excerpt);
    checkReportedEffort(payload,response,policy.strict,hooks?.diagnostic);
+   return level;
   };
   const headers=new Headers(init?.headers);
   for(const k of [...headers.keys()])if(!['accept','authorization','content-type','user-agent'].includes(k.toLowerCase()))headers.delete(k);
@@ -75,7 +91,14 @@ export function sdkFetch(transport:Transport):typeof fetch{
    checkSdkReasoning(payload);
    hooks?.check?.();
    if(outboundPayload(payload,false,sensitiveKey,process.env.USERPROFILE).blocked)fail('SDK 材料未通过出站检查');
-   hooks?.prepare?.(payload);
+   // Check a long file as one tool result before the runner cuts any pages.
+   // A partial value can evade the normal checks on the final request.
+   hooks?.prepare?.(payload,text=>{
+    const item={type:'function_call_output',call_id:'file-preview',output:text};
+    if(outboundPayload({input:[item]},false,sensitiveKey,process.env.USERPROFILE).blocked)
+     fail('SDK 文件未通过出站检查');
+    return item.output;
+   });
    if(outboundPayload(payload,false,sensitiveKey,process.env.USERPROFILE).blocked)fail('SDK 交接内容未通过出站检查');
    const body=JSON.stringify(payload);
    policy.check(Buffer.byteLength(body),hooks?.diagnostic);
@@ -111,13 +134,14 @@ export function sdkFetch(transport:Transport):typeof fetch{
        hooks.preview(publicAnswer(s,sensitiveKey).slice(-32000))
       }
      }});
-    reported(response);
-    return {reply:new Response(frames,{headers:responseHeaders,status:res.status}),output:response.output,usage:response.usage,effort:response.reasoning?.effort}
+    const effort=reported(response);
+    return {reply:new Response(frames,{headers:responseHeaders,status:res.status}),output:response.output,usage:response.usage,effort}
    }
    const data=await jsonResponse(res).catch(e=>{throw withRetryHeaders(e,res,clock.now())});
    const failure=failureEnvelope(data);
    if(!models)usage(failure?.response?.usage??data?.usage);
    if(failure)throw classify(0,failure,res.headers,clock.now());
+   let effort:string|undefined;
    if(models){
     // A local edit may have narrowed the list while /models was in flight.
     // Filter before SDK pagination and catalog truncation, including slug-based lists.
@@ -131,10 +155,10 @@ export function sdkFetch(transport:Transport):typeof fetch{
     if('models' in data)data.models=visible;
    }else{
     if(data?.status!=='completed')throw withRetryHeaders(new Failure('stream',true),res,clock.now());
-    reported(data);
+    effort=reported(data);
     try{checkOutput(data.output,undefined,payload.tools)}catch(e){throw withRetryHeaders(e,res,clock.now())}
    }
-   return {reply:new Response(JSON.stringify(data),{headers:responseHeaders,status:res.status}),output:models?undefined:data.output,usage:data.usage,effort:data.reasoning?.effort}
+   return {reply:new Response(JSON.stringify(data),{headers:responseHeaders,status:res.status}),output:models?undefined:data.output,usage:data.usage,effort}
   });
   signal.throwIfAborted();
   if(result.output){

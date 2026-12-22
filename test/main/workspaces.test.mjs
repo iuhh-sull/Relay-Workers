@@ -83,7 +83,10 @@ test('Agent 可在目录存在前预填，确认前不读目录。原草稿直�
  assert.equal(fs.readFileSync(path.join(folder,'main.py'),'utf8'),'print(2)')
 })
 test('工作台直接创建、编辑与复用工作区，忽略大文件，版本冲突和目录替换均保留原记录',async t=>{
- const {invoke,folder,options,detail}=await fixture(t)
+ const {invoke,folder,options,post}=await fixture(t)
+ // Auto-start can leave the draft state between requests. Compare the
+ // sealed input manifest explicitly, including after the directory swap.
+ const detail=id=>post('detail',{id,view:'inputs'})
  const big=path.join(folder,'scene.blend')
  fs.writeFileSync(big,'')
  fs.truncateSync(big,350*1024*1024)
@@ -106,6 +109,7 @@ test('工作台直接创建、编辑与复用工作区，忽略大文件，版�
  const d=await detail(next.job_id)
  assert.ok(d.command_review)
  assert.equal(d.level,'exec')
+ assert.deepEqual(d.inputs,[{file:'main.py',bytes:8,sha256:digest('print(1)'),text:true}])
  assert.deepEqual(await invoke('use',use),next)
  fs.renameSync(folder,folder+'-moved')
  fs.mkdirSync(folder)

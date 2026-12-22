@@ -16,6 +16,9 @@ first=None
 for line in sys.stdin:
  q=json.loads(line)
  key=q['rpc_id']
+ if q['op']=='fixture_ready':
+  print(json.dumps(dict(rpc_id=key,ready=True)),flush=True)
+  continue
  if q['op']=='list':
   print('unrelated banner',flush=True)
   print(json.dumps(dict(rpc_id='old-message',files=[])),flush=True)
@@ -35,13 +38,13 @@ for line in sys.stdin:
   print(json.dumps(dict(rpc_id=key,identical=q==first)),flush=True)
 `
 await build({platform:'node',format:'esm',bundle:true,packages:'external',outfile:out,
- stdin:{resolveDir:process.cwd(),contents:['providers/box-adapter','providers/output','runtime/execution','providers/tool-feedback','permissions/denial','box','config/windows','config/location','application/environment']
+ stdin:{resolveDir:process.cwd(),contents:['providers/box-adapter','providers/output','runtime/execution','providers/tool-feedback','permissions/denial','permissions/toolset','box','config/windows','config/location','application/environment']
    .map(p=>"export * from './src/"+p+".ts'").join('\n')},plugins:[{name:'local-stdio',setup(b){
-  b.onLoad({filter:/\/src\/box\.ts$/},({path:file})=>{
+  b.onLoad({filter:/[\\/]src[\\/]box\.ts$/},({path:file})=>{
    const code=readFileSync(file,'utf8')
    const a=code.indexOf('  if(!process.env.SystemRoot'),z=code.indexOf("  this.child.on('error'",a)
    assert.ok(a>0&&z>a)
-   const local="this.child=spawn('/usr/bin/python3',['-I','-B','-c',"+JSON.stringify(script)+"],{stdio:'pipe'});\n"
+   const local="this.child=spawn(process.platform==='win32'?'python':'python3',['-I','-B','-c',"+JSON.stringify(script)+"],{stdio:'pipe'});\n"
    return {contents:(code.slice(0,a)+local+code.slice(z)).replace("120000:q.op==='poll'?5000","175:q.op==='poll'?175")
       .replace(/  const stop=spawn\(this.exe,.*\n/,'\n'),loader:'ts'}
   })
@@ -54,6 +57,41 @@ const tools=[{name:'functions',type:'namespace',tools:[{name:'exec',type:'custom
 const item={id:'fc_'+randomUUID(),call_id:'call_'+randomUUID(),type:'function_call',name:'read_file',namespace:'box',
  status:'completed',arguments:JSON.stringify({path:'sample.md'})}
 
+test('分页续读版本在原生、静态、动态工具及授权摘要中一致，旧请求保持原样',async()=>{
+ const {resolveStep,boxDefinitions,describeTools}=await import(pathToFileURL(out))
+ const def=boxDefinitions(choice).find(t=>t.name==='read_file').parameters
+ assert.deepEqual(def.required,['path'])
+ assert.deepEqual(def.properties.page_version,{type:'string',pattern:'^[a-f0-9]{64}$'})
+ assert.match(describeTools(choice),/resume/)
+ const direct=[{type:'function',name:'mcp__box__read_file',parameters:def}]
+ const args={path:'page.txt',start_line:13107,start_column:1,page_version:createHash('sha256').update('abc\n'.repeat(22000)).digest('hex')}
+ const wire=JSON.stringify(args,Object.keys(args).sort())
+ const digest=createHash('sha256').update(wire).digest('hex')
+ const adapt=(v,declared=direct)=>adaptCall({...item,arguments:JSON.stringify(v)},declared,live)
+ const mapped=adapt(args)
+ assert.deepEqual(JSON.parse(mapped.item.arguments),args)
+ assert.equal(mapped.permits[0].digest,digest)
+ const native=adaptCall({...item,type:'mcp_call',namespace:undefined,server_label:'box',arguments:JSON.stringify(args)},direct,live)
+ assert.deepEqual(native.permits,mapped.permits)
+ const code=adaptCall({...item,type:'custom_tool_call',name:'exec',namespace:'functions',input:'text(await tools.mcp__box__read_file('+JSON.stringify(args)+'))'},tools,live)
+ assert.deepEqual(code.permits,mapped.permits)
+ assert.ok(code.item.input.includes(args.page_version))
+ const step=resolveStep('mcp__box__read_file',args,{...live,dynamicSteps:true,nativeExec:true})
+ const {_relay_permit,...sent}=step.args
+ assert.deepEqual(sent,args)
+ assert.equal(step.permit.digest,digest)
+ const {page_version,...legacy}=args
+ const old=adapt(legacy,[{type:'function',name:'mcp__box__read_file'}])
+ assert.deepEqual(JSON.parse(old.item.arguments),legacy)
+ assert.notEqual(old.permits[0].digest,digest)
+ assert.notEqual(adapt({...args,page_version:'1'.repeat(64)}).permits[0].digest,digest)
+ for(const invalid of [false,4,null,{},[],page_version+'x',page_version+'\n',page_version.slice(1),'A'.repeat(64)]) {
+  assert.throws(()=>adapt({...args,page_version:invalid}),{reason:'format'})
+ }
+ assert.throws(()=>adapt({...args,path:'../outside'}),{reason:'path'})
+ assert.throws(()=>adapt({...args,start_column:0}),{reason:'format'})
+ assert.throws(()=>adapt({...args,extra:true}),{reason:'format'})
+})
 test('适配仅接受精确别名，直接声明、扁平、命名空间、原生 MCP、静态调用复用同一授权摘要',()=>{
  const read=[item,{...item,namespace:'mcp__box'},{...item,namespace:undefined,name:'mcp__box__read_file'},
   {...item,type:'mcp_call',server_label:'box',namespace:undefined},
@@ -127,9 +165,28 @@ test('拒绝时只留阶段、原因和已知名称或短编号，不回显未�
   })
  }
 })
+test('重复工具失败只提示一次，成功、切换命令和正常等待不触发',async()=>{
+ const {repeatedFailure}=await import(pathToFileURL(out))
+ const failed=(call_id,name='run',ok=false)=>[{call_id,type:'function_call',name,arguments:'{}'},
+  {call_id,type:'function_call_output',output:{ok,code:'spawn_failed'}}]
+ const two=[...failed('1'),...failed('2')]
+ assert.match(repeatedFailure([...two,...failed('3')]),/三次/)
+ const call=(n,args='{"cmd":"build demo","flags":[1,2]}',error='failed to spawn tool')=>[
+  {call_id:String(n),type:'function_call',name:'exec_command',arguments:args},
+  {call_id:String(n),type:'function_call_output',output:'Script failed\nWall time: '+n+'.1 seconds\nOutput:\n'+error}]
+ const first=[...call(1),...call(2,'{ "flags":[1,2], "cmd":"build demo" }')]
+ assert.match(repeatedFailure([...first,...call(3)]),/三次/)
+ for(const last of [call(3,'{"cmd":"build  demo","flags":[1,2]}'),call(3,'{"cmd":"build demo","flags":[2,1]}'),
+  call(3,undefined,'failed to spawn other'),[{role:'user'},...call(3)], [...failed('ok','run',true),...call(3)]])
+  assert.equal(repeatedFailure([...first,...last]),undefined)
+ for(const tail of [failed('3','poll'),failed('3','run',true),failed('3','other'),[...failed('3'),...failed('4')]])
+  assert.equal(repeatedFailure([...two,...tail]),undefined)
+})
 test('独立桥接进程忽略杂音、旧回执和单项超时，按原编号重试轮询',async t=>{
  const box=new Box()
  t.after(()=>box.close())
+ // Start the fixture before measuring the 175 ms request deadlines.
+ assert.deepEqual(await box.ask({op:'fixture_ready'}),{ready:true})
  assert.equal((await box.ask({op:'list'})).ok,true)
  await assert.rejects(box.ask({op:'put'}),{code:'missing_write_permission'})
  await assert.rejects(box.ask({op:'get'}),{code:'rpc_timeout'})

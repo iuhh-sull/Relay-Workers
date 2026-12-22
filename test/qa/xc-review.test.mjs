@@ -175,7 +175,10 @@ test('渠道模型轮数保护触发后新会话不立即重触发，原任务�
  next.meter.turns=190;
  assert.equal(api.shouldRollover(next),true);
  next.meter.turns=200;
- assert.equal(api.canRollover(next),false);
+ assert.equal(api.canRollover(next),true);
+ api.completeRollover(next,'再次交接');
+ assert.equal(next.meter.turns,200);
+ assert.equal(api.shouldRollover(next),false);
 });
 
 test('压缩受理回执给出明确轮次时，该轮次必须与提前或延后抵达的通知一致',async()=>{
@@ -299,7 +302,7 @@ test('SDK 未提供继续输入时拒绝假排队，发布失败回滚产物且�
 async function simulatedTerminal(){
  const mocks={
   box:`export class Box {
-    async info(){return {available:['codex','codex-code-mode-host']}}
+    async info(){return {image:'default',image_revision:'image.fixture',available:['codex','codex-code-mode-host']}}
     async stage(){}
     async ask(q){return globalThis.xcQa.ask(q)}
     async close(){return globalThis.xcQa.close()}

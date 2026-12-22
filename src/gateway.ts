@@ -3,6 +3,7 @@ import path from 'node:path';
 import {state} from './config/paths.js';
 import {checkSite,destination,sitePolicy} from './config/site-access.js';
 import {publicTransport,loopbackTransport} from './transport/public-http.js';
+import {legacyTransport} from './transport/env-proxy.js';
 import {leaseProbe} from './orchestration/leases.js';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -75,7 +76,7 @@ export async function connect(id:string){
  if(!p)fail('未知站点');
  const fingerprint=destination(p);
  const local=p.registered&&p.endpoint_scope==='loopback';
- const request=local?loopbackTransport(p.baseURL,currentDeskPort):p.registered?publicTransport(p.baseURL):globalThis.fetch;
+ const request=local?loopbackTransport(p.baseURL,currentDeskPort):p.registered?publicTransport(p.baseURL):legacyTransport(globalThis.fetch);
  const value=local&&p.auth_mode==='none'?'local-gateway':
   !p.registered&&p.baseURL.startsWith('http://127.0.0.1:')?'local-test':await credential(p.secret);
  if(!config.providers[id]||destination(config.providers[id])!==fingerprint)fail('站点绑定已变化，请重新核对');

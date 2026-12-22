@@ -14,6 +14,7 @@ import {atomicFile,keyFingerprint} from '../storage/crypto.js';
 import {store} from '../storage/database.js';
 import {running} from '../orchestration/leases.js';
 import {monitor} from '../diagnostics/monitor.js';
+import {storageChanging} from '../runtime/desk-io.js';
 
 const databases=['relay.sqlite','gateway-v2.sqlite','connection-monitor.sqlite'];
 const directories=['jobs','inbox','reviewed','assets-v1'];
@@ -27,7 +28,7 @@ const command=z.discriminatedUnion('op',[
 ]);
 let pending:{token:string,selection:string,expires:number}|undefined;
 let migrating=false;
-export const migrationActive=()=>migrating;
+export const migrationActive=()=>migrating||storageChanging();
 const exists=(file:string)=>!!fs.lstatSync(file,{throwIfNoEntry:false});
 const inside=(parent:string,child:string)=>{
  const rel=path.relative(parent,child);

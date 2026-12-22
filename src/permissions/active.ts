@@ -1,3 +1,5 @@
+import {legacyChain} from './inherited-access.js';
+import {store} from '../storage/database.js';
 import {config} from '../task-policy.js';
 import {destination,sitePolicy,siteMessages,siteRestriction} from '../config/site-access.js';
 import {checkInstructionReceipts} from '../extensions/runtime.js';
@@ -35,6 +37,8 @@ export function siteIssue(r:RecordJob){
 // grant can detach that copy, but cannot attach it to a new grant by name.
 export function projectAccess(r:RecordJob):{issue?:string,notice?:string}{
  const j=r.job,version=r.context?.workspaceVersion;
+ if(r.context?.inheritance&&!r.context.inheritance.lineage&&legacyChain(store(),r).blocked)
+  return {issue:'旧版继承任务无法核实来源权限，请重新派单'};
  if(r.context?.projectProposal&&!j.bundle)return {issue:'请先确认 Agent 提议的工作区或绑定其他项目副本'};
  if(!j.bundle||version===undefined)return {};
  const w=boundWorkspace(j.bundle,version);

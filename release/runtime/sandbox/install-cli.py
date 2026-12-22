@@ -1,6 +1,7 @@
 """Populate an unpublished v2 image from the pinned official npm distribution."""
 import base64
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import uuid
 
@@ -26,7 +29,7 @@ FILES = ('codex-resources/bwrap', 'codex-path/rg', 'codex-package.json',
 PACKAGE_MANAGERS = frozenset(('python3-pip','python3-venv','nodejs','npm'))
 
 
-def has_package_managers(image):
+def image_packages(image):
     inventory = image/'etc/relay-packages'
     packages = set()
     if inventory.is_file() and inventory.resolve()==inventory:
@@ -34,7 +37,36 @@ def has_package_managers(image):
     profile = image/'etc/relay-image.json'
     if profile.is_file() and profile.resolve()==profile:
         packages.update(json.loads(profile.read_text()).get('packages',[]))
-    return PACKAGE_MANAGERS.issubset(packages)
+    return packages
+
+
+def has_package_managers(image):
+    return PACKAGE_MANAGERS.issubset(image_packages(image))
+
+
+def image_ca_bundle(image):
+    # dpkg-deb --extract does not run update-ca-certificates. Ubuntu's
+    # ensurepip imports its distro CA file even for an offline venv.
+    # Only use the candidate's packaged Mozilla roots, never host trust.
+    roots = image/'usr/share/ca-certificates/mozilla'
+    if not roots.is_dir():
+        return
+    dest = image/'etc/ssl/certs/ca-certificates.crt'
+    if roots.resolve()!=roots or dest.resolve()!=dest or dest.is_symlink():
+        raise ValueError('unexpected certificate path')
+    if dest.exists():
+        if not dest.is_file() or dest.stat().st_nlink!=1:
+            raise ValueError('invalid certificate file')
+        return
+    certs = []
+    for path in sorted(roots.glob('*.crt')):
+        if path.is_symlink() or not path.is_file() or path.stat().st_nlink!=1:
+            raise ValueError('invalid image certificate')
+        certs.append(path.read_bytes().rstrip()+b'\n')
+    if certs:
+        dest.parent.mkdir(parents=True,exist_ok=True)
+        with dest.open('xb') as output:
+            output.writelines(certs)
 
 
 # The fallback is from the same family, with an identical official config
@@ -64,6 +96,47 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError('unapproved CLI archive redirect')
 
 
+class DownloadError(Exception):
+    """Fixed codes only. Proxy errors can contain private network settings."""
+
+
+def download(open_response, target, limit, invalid, source=None):
+    # Only the initial GET of a digest-pinned file is retryable. Keep the
+    # same proxy policy. Never replay a partial body or the enclosing build.
+    for attempt in range(2):
+        try:
+            response = open_response()
+            break
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            if exc.code == 407:
+                raise DownloadError('proxy') from None
+            if attempt or exc.code not in (502, 503, 504) or 'Retry-After' in (exc.headers or {}):
+                raise DownloadError('network') from None
+        except (OSError, http.client.HTTPException) as exc:
+            reason = getattr(exc, 'reason', exc)
+            if str(reason).startswith('Tunnel connection failed: 407'):
+                raise DownloadError('proxy') from None
+            if attempt or not isinstance(reason, (ConnectionResetError, http.client.RemoteDisconnected)):
+                raise DownloadError('network') from None
+        time.sleep(0.3)
+    with response, target.open('xb') as output:
+        if source is not None and response.geturl() != source:
+            raise ValueError('unexpected CLI archive redirect')
+        while True:
+            try:
+                block = response.read(1024**2)
+            except (OSError, http.client.HTTPException):
+                raise DownloadError('network') from None
+            if not block:
+                if getattr(response, 'length', None):
+                    raise DownloadError('network')
+                break
+            if output.tell() + len(block) > limit:
+                raise invalid
+            output.write(block)
+
+
 def package(base, version=VERSION, offline=False):
     archive = filename(version)
     cached = base / archive
@@ -77,15 +150,9 @@ def package(base, version=VERSION, offline=False):
     with tempfile.TemporaryDirectory(dir=base) as staging:
         temp = Path(staging) / archive
         source = URL.removesuffix(ARCHIVE) + archive
-        with urllib.request.build_opener(NoRedirect).open(source, timeout=90) as response, temp.open('xb') as data:
-            if response.geturl()!=source:
-                raise ValueError('unexpected CLI archive redirect')
-            total = 0
-            while block:=response.read(1024**2):
-                total += len(block)
-                if total > 512 * 1024**2:
-                    raise ValueError('unexpected CLI archive size')
-                data.write(block)
+        opener = urllib.request.build_opener(NoRedirect)
+        download(lambda: opener.open(source, timeout=90), temp, 512 * 1024**2,
+                 ValueError('unexpected CLI archive size'), source)
         verify(temp, version)
         os.replace(temp, cached)
     return cached
@@ -132,9 +199,13 @@ else:
                '-c agents.max_concurrent_threads_per_session=2 -c agents.max_depth=1 '
                'features list | grep -E "^multi_agent[[:space:]].*true" >/dev/null && '
                'python3 -I -B -c ' + shlex.quote(check))
-    if has_package_managers(image):
-        command += (' && python3 -IB -m pip --version >/dev/null && python3 -IB -m venv --help >/dev/null'
-                    ' && node --version >/dev/null && npm --version >/dev/null')
+    installed = image_packages(image)
+    if 'python3-pip' in installed:
+        command += ' && python3 -IB -m pip --version >/dev/null'
+    if 'python3-venv' in installed:
+        command += ' && python3 -IB -m venv .relay-venv-check && .relay-venv-check/bin/python -Im pip --version >/dev/null'
+    if 'npm' in installed:
+        command += ' && node --version >/dev/null && npm --version >/dev/null'
     if extra:
         command += ' && ' + ' && '.join(extra)
     probes = [{'op': 'info', 'check_pty': True}, {'op': 'exec', 'command': command, 'seconds': 90 if extra else 15}]
@@ -221,10 +292,16 @@ def main():
     image = candidate(base, Path(sys.argv[1]))
     print('正在安装并核验官方 CLI', VERSION, flush=True)
     install(image, package(base))
+    image_ca_bundle(image)
     check_image(image)
     activate(base, image)
     print('已核对隔离环境、PTY、回环连接和官方 CLI', VERSION)
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except DownloadError as exc:
+        if str(exc) == 'proxy':
+            raise SystemExit('代理拒绝了官方下载请求。请在所选 WSL 中核对代理授权后再试。') from None
+        raise SystemExit('官方 CLI 下载未完成。请核对所选 WSL 的直连或代理连接，再重试安装。') from None

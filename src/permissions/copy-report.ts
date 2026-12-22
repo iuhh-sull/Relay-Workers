@@ -9,6 +9,10 @@ export type CopyFinding={
 export type CopyReport={
  warnings:CopyFinding[],restricted:CopyFinding[],warning_count:number,restricted_count:number
 };
+// The public report is capped. Decisions must also cover matches beyond it.
+const sensitive=new WeakMap<Files,CopyFinding[]>();
+export const reviewItems=(files:Files)=>sensitive.get(files)??[];
+export const needsReview=(hit:CopyFinding)=>['credentials','identity','private_address'].includes(hit.reason);
 export function emptyCopyReport():CopyReport{
  return {warnings:[],restricted:[],warning_count:0,restricted_count:0};
 }
@@ -21,6 +25,10 @@ export function addWarning(files:Files,finding:CopyFinding|undefined){
 // Scripts and native Python modules are data in the isolated copy. Do
 // not suggest that they were run, installed or approved for host execution.
 export function recordInput(files:Files,file:string,finding:CopyFinding|undefined){
+ if(finding&&needsReview(finding)){
+  if(!sensitive.has(files))sensitive.set(files,[]);
+  sensitive.get(files)!.push(finding);
+ }
  addWarning(files,finding??(/\.ps1$/i.test(file)?{file,reason:'script'}:
   /\.pyd$/i.test(file)?{file,reason:'native'}:undefined));
 }

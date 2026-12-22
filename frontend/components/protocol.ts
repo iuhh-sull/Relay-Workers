@@ -1,5 +1,7 @@
 import type {AgentReport,Applied,Compute,ComputeInput,ResourceSample} from '../../shared/compute.js'
 import type {GatewayFlags} from '../../shared/gateway.js'
+import type {CopyReview} from '../../shared/copy-review.js'
+import {confirmCopy,reviewedUpload} from './copy-review.js'
 export type Data = Record<string, unknown>
 export type Provider = GatewayFlags & {effective_continuity?:Data;id:string; model:string; efforts?:string[]; host?:string; paused?:boolean; models?:string[]}
 export type Bucket='main'|'archive'|'trash'
@@ -16,13 +18,15 @@ export type WorkspaceSummary={persistent_default?:boolean,compute?:ComputeInput,
 type CopyFinding={file:string,reason:string,line?:number,column?:number}
 export type CopyReport={warnings:CopyFinding[],restricted:CopyFinding[],warning_count:number,restricted_count:number}
 export type ProjectProposal={compute?:ComputeInput,ignore?:string,include?:string,lock_manifest?:boolean,capacity?:ProjectCapacity,public_search?:boolean,selected_files?:{file:string}[],folder:string,bundle?:string,access:WorkspaceAccess,mode:WorkspaceMode}
-export type Page = {compute_defaults?:ComputeInput;storage?:StorageSummary;workspaces?:WorkspaceSummary[];profile_issue?:string; jobs:Job[]; roles:string[]; providers:Provider[]; total?:number; hasMore?:boolean; demo?:boolean
+export type Page = {finite_token_pool?:boolean;compute_defaults?:ComputeInput;storage?:StorageSummary;workspaces?:WorkspaceSummary[];profile_issue?:string; jobs:Job[]; roles:string[]; providers:Provider[]; total?:number; hasMore?:boolean; demo?:boolean
   bucket?:Bucket; history_version?:number; reset_history?:boolean; moves?:{id:string;bucket:Bucket|'purged';version:number}[]
   cleanup?:{id:string;version:number}[]}
 export type Message = {id:string; message:string; delivery_state?:'claimed'|'uncertain'; delivery_id?:string;upgrading?:boolean}
 export type Exclusions={restricted:number;limits:number;unreadable:number}
 export type WorkspaceSync={
-  available:boolean; state?:'queued'|'applying'|'done'|'failed'; added?:number
+  revisit?:boolean
+  available:boolean; state?:'queued'|'applying'|'done'|'failed'; added?:number; refreshed?:number
+  review_required?:number; missing?:string[]; missing_count?:number; unknown?:number; unsent?:number
   conflicts?:string[]; skipped?:number; warnings?:number; message?:string; operation?:string
 }
 // Older workbenches supplied only the next attempt, time and a reason.
@@ -60,7 +64,7 @@ export type Detail = Omit<Job,'id'|'title'> & GatewayFlags & {
   command_review?:{rules_digest?:string;rules?:string;pending?:{digest:string;execution_id:string;argv:string[];seconds:number;cwd?:string;matched:boolean}}
   config_snapshot?:Data
   process_settings?:{pending:string[];restart:boolean}
-  task_scope?:{access:string;fallback:boolean;approved_providers:string[];timeout?:number;token_budget?:number;max_turns?:number}
+  task_scope?:{access:string;fallback:boolean;approved_providers:string[];timeout?:number;token_budget?:number;token_reservation?:number;max_turns?:number}
   backup?:string
   scope_conflict?:string
   workspace_notice?:string
@@ -125,6 +129,7 @@ export function draft(d:Detail,text:string,lease?:Lease,messageId?:string) {
 
 // Limit HTTP calls to the current panel instance. Never retry a write on transport failure.
 type Route='renderFile'|'storage'|'shutdown'|'list'|'detail'|'confirm'|'new'|'bind'|'screen'|'keys'|'control'|'draft'|'close'|'cancel'|'action'|'effort'|'rebuild'|'recover'|'progress'|'attach'
+export class UnconfirmedResponse extends Error {}
 export async function post<T=Data>(route:Route, body:Data={}, upload?:Blob, cancel?:AbortSignal):Promise<T> {
   if(upload&&route!=='new'&&route!=='bind')throw Error('仅可提交任务副本')
   const raw=upload?'':JSON.stringify(body)
@@ -138,15 +143,29 @@ export async function post<T=Data>(route:Route, body:Data={}, upload?:Blob, canc
     route==='action'&&['local_rebuild_preview','local_reopen'].includes(String(body.action))||route==='rebuild'||route==='recover'?3600000:
     route==='attach'?180000:
     route==='action'&&['local_environment','local_site_catalog'].includes(String(body.action))?40000:15000)
-  const response=await fetch('./'+route,{
-    method:'POST', mode:'same-origin', credentials:'same-origin', redirect:'error',
-    headers:{'Content-Type':upload?'application/octet-stream':'application/json'},body:upload??raw,
-    signal:cancel?AbortSignal.any([timeout,cancel]):timeout
-  })
-  const result:unknown=await response.json()
+  let response:Response,result:unknown
+  try {
+    response=await fetch('./'+route,{
+      method:'POST', mode:'same-origin', credentials:'same-origin', redirect:'error',
+      headers:{'Content-Type':upload?'application/octet-stream':'application/json'},body:upload??raw,
+      signal:cancel?AbortSignal.any([timeout,cancel]):timeout
+    })
+    result=await response.json()
+  } catch(error) {
+    // A lost reply says nothing about whether the server committed a write.
+    if(!cancel?.aborted && error instanceof Error &&
+        ['TypeError','SyntaxError','AbortError','TimeoutError'].includes(error.name))
+      throw new UnconfirmedResponse('尚未收到完整回执，操作结果未知')
+    throw error
+  }
   if (!response.ok || !isRecord(result) || result.ok===false || result.isError===true ||
       (typeof result.error==='string' && result.error && !result.job_id))
     throw Error(isRecord(result) && typeof result.error==='string' ? result.error : `面板请求异常（${response.status}）`)
+  if(result.copy_review&&(route==='new'||route==='bind'||route==='action'&&['local_workspace','local_workspace_sync'].includes(String(body.action)))){
+    if(body.copy_choice)throw Error('文件已变化，请重新核对清单')
+    const copy_choice=await confirmCopy(result.copy_review as CopyReview,cancel)
+    return post<T>(route,{...body,copy_choice},upload?await reviewedUpload(upload,copy_choice):undefined,cancel)
+  }
   return result as T
 }
 export function validateDetail(d:Detail,id:string) {

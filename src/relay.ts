@@ -11,7 +11,7 @@ import {connections,counters,observeHeaders,recordUsage} from './providers/clien
 import {checkEffort,modelLevels,nativePersistent,nativeUltra,validEffort} from './providers/effort.js';
 import {nativeRequest,receivedSummary} from './context/native.js';
 import {requestTools,clientTool,reserveCalls} from './providers/output.js';
-import {toolFeedback} from './providers/tool-feedback.js';
+import {repeatedFailure,toolFeedback} from './providers/tool-feedback.js';
 import type {Permit} from './providers/box-adapter.js';
 import {codeEntries,declared} from './providers/declarations.js';
 import {activeNames,describeTools,scopedJob,type LiveTools} from './permissions/toolset.js';
@@ -120,6 +120,13 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
     v.input.push({role:'developer',content:[{type:'input_text',text}]});
    }
   }
+  if(!auxiliary&&!agent&&!compact&&j.workspace==='isolated-copy'){
+   const hint=repeatedFailure(v.input);
+   if(hint){
+    v.input.push({role:'developer',content:[{type:'input_text',text:hint}]});
+    if(!r.activity.includes(hint))note(r,hint);
+   }
+  }
   const effort=v.reasoning?.effort;
   const native=nativePersistent(j.effort,effort);
   const ultra=nativeUltra(j.effort,v);
@@ -128,12 +135,14 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
    m.cli_effort=validEffort(effort)?effort:undefined;
    m.native_persistent=native;
    m.native_ultra=ultra;
-   m.effort_conflict=!!j.effort&&j.effort!==effort&&!native&&!ultra;
+   m.effort_conflict=m.effort_conflict===true||!!j.effort&&j.effort!==effort&&!native&&!ultra;
    m.sent_effort=undefined;m.effort=undefined
   }
   try{checkEffort(auxiliary?undefined:j.effort,effort,modelLevels.get(client)?.get(model),auxiliary,v)}
   catch(e){
    if(!(e instanceof WorkerError))throw e;
+   if(!auxiliary&&!agent)m.effort_conflict=true;
+   if(!auxiliary&&policy.strictCLI)throw e;
    note(r,'CLI 推理档位与任务设置或目录不同，沿用本轮 CLI 请求');
   }
   if(!key)fail('缺少站点凭据，未发送');
@@ -277,14 +286,21 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
    const conflict=!auxiliary&&reported!=null&&effort!=null&&reported!==effort&&!(native&&reported==='persistent')&&!(ultra&&reported==='ultra');
    if(!auxiliary&&!agent){
     m.effort=validEffort(reported)?reported:undefined;
-    m.effort_conflict=conflict
-   }
-   if(conflict){
-    note(r,'上游报告的推理强度与发送值不一致，已保留完整答复，请核对用量')
+    m.effort_conflict=m.effort_conflict===true||conflict
    }
    const output:any[]=response.output;
    const text=output.filter(it=>it.type==='message').flatMap(it=>it.content).map(p=>p.text??p.refusal??'').join('\n');
    const title=auxiliary||!agent&&titleOnly(text,v,j.task);
+   if(conflict&&!title){
+    if(policy.strictCLI){
+     // Keep a reviewable text excerpt. Never issue tool permits or replay
+     // a paid response rejected after receipt.
+     if(!agent&&!compact&&text)r.partial_text=publicAnswer(text,sensitiveKey,publicOnly).slice(-32000);
+     note(r,'上游报告的推理强度与发送值不一致，严格模式停止交付');
+     fail('上游推理强度冲突，未交给客户端');
+    }
+    note(r,'上游报告的推理强度与发送值不一致，已保留完整答复，请核对用量')
+   }
    if(r.preview_text)publish('');
    if(compact){
     receivedSummary(agent?{...r,context:{}}:r,compact,output);

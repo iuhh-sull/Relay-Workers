@@ -24,6 +24,7 @@ import {cliEffortNotice} from './providers/effort.js';
 import path from 'node:path';
 import {stripVTControlCharacters} from 'node:util';
 import {Box} from './box.js';
+import {toolPlan,prepareTools,toolsPresent} from './runtime/project-tools.js';
 import {BridgeError} from './runtime/bridge-error.js';
 import {acceptManual,manualHead} from './sessions/queue.js';
 import {checkpointJob} from './sessions/checkpoints.js';
@@ -101,7 +102,7 @@ function approved(r:RecordJob){
  if(r.from)transferPreview(r,snapshot(r),true);
 }
 
-export async function attend(id:string,view?:View){
+export async function attend(id:string,view?:View,englishDemo=false){
  if(!view&&(!process.stdin.isTTY||!process.stdout.isTTY))fail('必须在真实的交互终端中确认');
  let r=read(id);
  for(;;){
@@ -122,6 +123,9 @@ export async function attend(id:string,view?:View){
   const current=read(id);
   approved(current);
   if(current.revision!==r.revision)fail('任务已变化，请重新确认');
+  // Keep the confirmed demo language with this task across wake and
+  // recovery. Older records use the original Chinese output.
+  if(rehearsal&&englishDemo)current.demoLocale='en';
   await run(current,view)
  }finally{release()}
 }
@@ -293,7 +297,44 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
   };
   box=new Box(0,ctrl.signal,diskBytes,r);
   const desired=allowedTools(r);
-  const info=await box.info(desired.run!=='off');
+  let info=await box.info(desired.run!=='off');
+  const plan=!rehearsal&&!wake&&desired.run==='allow'&&toolPlan(r.compute,info,files);
+  if(plan){
+   const guard=()=>{
+    ctrl.signal.throwIfAborted();
+    authorizeScope();
+    if(allowedTools(r).run!=='allow')fail('当前任务已关闭自动执行');
+   };
+   note(r,'正在独立镜像中准备项目工具 · '+plan.packages.join('、'));
+   const prepared=await prepareTools(plan,guard,undefined,message=>note(r,message)).catch(()=>undefined);
+   guard();
+   if(prepared){
+    const original={...r.compute!,revision:info.image_revision};
+    await box.close();
+    let candidate:Box|undefined;
+    try{
+     guard();
+     const attempt={...r,compute:{...original,...prepared},context:{...r.context}};
+     candidate=new Box(0,ctrl.signal,diskBytes,attempt);
+     const probe=await candidate.info(true);
+     guard();
+     if(!toolsPresent(plan.packages,probe)||!probe.packages_enabled||!probe.workspace_cli||
+        !['codex','codex-code-mode-host'].every(tool=>probe.available.includes(tool)))fail('工具命令不完整');
+     recordLaunch(attempt,probe,candidate.effective);
+     box=candidate;
+     info=probe;
+     r.compute=attempt.compute;
+    }catch{
+     await candidate?.close();
+     guard();
+     r.compute=original;
+     box=new Box(0,ctrl.signal,diskBytes,r);
+     info=await box.info(true);
+    }
+    note(r,box===candidate?'项目工具镜像已就绪 · '+prepared.image:'新工具镜像启动或命令核验失败，已恢复原镜像');
+   }else note(r,'包管理器尚未补齐，保留原镜像。可在工具镜像中核对软件源、磁盘与构建状态');
+   if(r.compute?.image===plan.name)box.cachePackages(plan.dependencies,info.image_revision);
+  }
   if(!rehearsal)recordLaunch(r,info,box.effective);
   let memoryPressure=false;
   if(!['codex','codex-code-mode-host'].every(k=>info.available.includes(k)))fail('请先修复官方 CLI 和执行组件');
@@ -349,11 +390,12 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
    !rehearsal&&choice.run==='allow'&&choice.read_file&&choice.list_files&&choice.write_file&&
    report.command_isolation===true&&report.native_exec===1;
   const launch={native_exec:nativeExec(desired,info),dynamic_steps:nativeExec(desired,info)&&dynamicExecution(r,desired),structured:desired.run==='confirm',tool_gate:!rehearsal,initial:!wake,model:r.model,effort:r.job.effort,cli:r.context?.configSnapshot?.cli,
+   ...(rehearsal&&r.demoLocale==='en'?{englishDemo:true}:{}),
    agents:agents?.launch,native_skills:rehearsal?undefined:nativeTaskSkills(r,files),
    search:desired.web_search,access:declaredAccess(desired,info),confirmedPrompt:wake?.prompt??instructions(rehearsal?r:{...r,job:scopedJob(r.job,desired)},files)};
   if(!rehearsal){
    const old=inventory(r);
-   r.context.toolRuntime={...toolInventory(info,launch.structured,!!view),workspaceSync:1,nativeExec:launch.native_exec,applied:toolPolicy(r).version,
+   r.context.toolRuntime={...toolInventory(info,launch.structured,!!view),workspaceSync:2,nativeExec:launch.native_exec,applied:toolPolicy(r).version,
     reload:old?.reload?.state==='preparing'?{...old.reload,state:'failed',message:'上次重载未确认，沿用当前授权'}:old?.reload};
   }
   const declarations=(methods:unknown)=>{
@@ -559,7 +601,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      if(!rehearsal)recordLaunch(next,report,candidate.effective);
      completeRollover(next,confirmedPrompt);
      next.context!.lastHandoff.reason='tools';
-     next.context!.toolRuntime={...toolInventory(report,fresh.structured,!!view),workspaceSync:1,nativeExec:fresh.native_exec,declared,ready:true,
+     next.context!.toolRuntime={...toolInventory(report,fresh.structured,!!view),workspaceSync:2,nativeExec:fresh.native_exec,declared,ready:true,
       dynamicSteps:fresh.dynamic_steps&&!!ready.methods?.includes('relay_step'),applied:version,reload:{operation:request.operation,state:'applied'}};
      next.context!.terminal={...next.context!.terminal,switching:false};
      delete next.context!.awaitingInput;delete next.context!.permissionNotice;

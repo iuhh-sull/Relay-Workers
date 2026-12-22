@@ -25,7 +25,8 @@ const start=async t=>{
 
 test('first execution imports a Linux CLI without enabling network, old and read-only grants keep their scope',async t=>{
  const {api:a,folder}=await start(t)
- fs.copyFileSync('/usr/bin/true',path.join(folder,'localtool'))
+ if(process.platform==='win32')fs.writeFileSync(path.join(folder,'localtool'),Buffer.from([0x7f,69,76,70,2,1,1,0,0]))
+ else fs.copyFileSync('/usr/bin/true',path.join(folder,'localtool'))
  a.localSandbox({op:'save',operation_id:randomUUID(),expected_version:0,memory_gib:11,cpu_percent:325,loopback:false,confirmed:true})
  const first=a.prepareRun({folder,bundle:'fresh',task:'Run localtool'})
  const existing=a.workspace('fresh')

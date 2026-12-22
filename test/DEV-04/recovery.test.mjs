@@ -20,7 +20,7 @@ async function simulated(run){
   'application/collection':`export const finishCollection=()=>{}`,
   gateway:`export const safeEnv=()=>({}),catalog=async()=>[{id:'model'}],connect=async()=>({})`,
   box:`export class Box {
-   async info(){return {available:['codex','codex-code-mode-host']}}
+   async info(){return {image:'default',image_revision:'image.fixture',available:['codex','codex-code-mode-host']}}
    async stage(){} async ask(q){return globalThis.desk.ask(q)} async close(){globalThis.desk.closed++}
   }`,
   handoff:`export const checkpoint=()=>{},transferPreview=()=>'',backupSite=()=>undefined`,

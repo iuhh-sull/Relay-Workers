@@ -71,6 +71,8 @@ PRAGMA user_version=2;
 
 export type Store={db:DatabaseSync,vault:Vault};
 let instance:Store|undefined;
+// Optional scan caches must not initialize a database during a standalone preview.
+export const openStore=()=>instance;
 let fingerprint:string|undefined;
 function checkKey(){
  if(fingerprint!==keyFingerprint(state))fail('数据密钥已更换，禁止写入');
@@ -115,7 +117,10 @@ export function store():Store {
 }
 
 onLocationChange(closeStorage);
+const cleanup=new Set<()=>void>();
+export function onStorageClose(fn:()=>void){cleanup.add(fn)}
 export function closeStorage(){
+ for(const release of cleanup)release();
  if(!instance)return;
  instance.db.close();
  instance.vault.destroy();

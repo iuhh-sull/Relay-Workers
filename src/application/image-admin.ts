@@ -17,7 +17,7 @@ export const imageAdminRequest=z.discriminatedUnion('op',[
  z.strictObject({op:z.literal('list')}),
  z.strictObject({op:z.literal('check')}),
  z.strictObject({op:z.literal('status'),operation_id:operation,retry:z.boolean().default(false)}),
- z.strictObject({op:z.literal('ensure'),...build,from:name.optional(),
+ z.strictObject({op:z.literal('ensure'),...build,from:name.optional(),from_revision:z.string().regex(/^image\.[a-zA-Z0-9_-]{1,64}$/).optional(),
   packages:z.array(z.string().regex(ubuntuPackage)).max(32).default([]),
   wheels:z.array(z.string().regex(/^[a-z][a-z0-9_]{0,39}$/)).max(32).default([]),
   pypi:z.array(z.string().trim().toLowerCase().refine(s=>pypiSpec.test(s)||pypiLock.test(s))).max(16).default([]),
@@ -118,6 +118,7 @@ async function prepare(doc:Record,invoke:Invoke){
  // previously installed tools, even if the caller repeats the seed name.
  const source=current??(q.op==='ensure'&&c.items.find(i=>i.name===(q.from??'default')));
  if(!source)throw new ImageError('missing');
+ if(q.op==='ensure'&&q.from_revision&&source.revision!==q.from_revision)throw new ImageError('revision');
  const cli=q.cli??(q.op==='update'?c.recommended_cli:source.cli);
  if(!c.versions.includes(cli))throw new ImageError('cli');
  const changes={...base,op:'build',from:source.name,from_revision:source.revision,

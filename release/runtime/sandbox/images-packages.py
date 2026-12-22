@@ -5,6 +5,7 @@ from email.parser import BytesParser
 import os
 from pathlib import Path, PurePosixPath
 import re
+import runpy
 import shlex
 import shutil
 import stat
@@ -13,6 +14,8 @@ import tarfile
 import tempfile
 import urllib.request
 import zipfile
+
+installer = runpy.run_path(str(Path(__file__).with_name('install-cli.py')))
 
 # Official releases. The list is intentionally independent of task prompts,
 # pip.conf, npm settings and entries under the selected project directory.
@@ -89,11 +92,7 @@ def cached(base, url, digest, max_bytes, offline, cache_name=None):
         url = url()
     with tempfile.TemporaryDirectory(dir=cache) as work:
         temp = Path(work)/'download'
-        with fetch(url) as response, temp.open('xb') as f:
-            while block := response.read(1024**2):
-                if f.tell()+len(block) > max_bytes:
-                    raise ImageError('checksum')
-                f.write(block)
+        installer['download'](lambda: fetch(url), temp, max_bytes, ImageError('checksum'))
         if sha256(temp) != digest:
             raise ImageError('checksum')
         os.replace(temp, file)

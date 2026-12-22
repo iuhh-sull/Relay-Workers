@@ -1,6 +1,7 @@
 import {allowFiles} from './copy-filter.js';
+import {projectScan,emptyStats,watchAsset} from './scan-index.js';
 import {copyProgress} from './copy-progress.js';
-import {store} from '../storage/database.js';
+import {store,openStore} from '../storage/database.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
@@ -59,7 +60,7 @@ export function* readChunks(filename:string,st:fs.BigIntStats){
  const flags=fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW??0)|(fs.constants.O_NONBLOCK??0);
  const fd=fs.openSync(filename,flags);
  const verify=(now:fs.BigIntStats)=>{
-  if(now.dev!==st.dev||now.ino!==st.ino||now.size!==st.size||now.ctimeNs!==st.ctimeNs||
+  if(now.dev!==st.dev||now.ino!==st.ino||now.size!==st.size||now.ctimeNs!==st.ctimeNs||now.mtimeNs!==st.mtimeNs||
     now.nlink!==1n||!now.isFile())fail(changed);
  };
  try{
@@ -89,7 +90,7 @@ export function readBytes(filename:string,st:fs.BigIntStats){
 // Inspect a bounded window on both sides of every block boundary. The
 // descriptor is validated again when encrypted staging consumes the file.
 type Scan={sha256:string,text:boolean,warning?:CopyFinding,identity:string};
-function streamEntry(file:string,filename:string,st:fs.BigIntStats,scoped:boolean,workspace:boolean,onBytes:(n:number)=>void){
+function streamEntry(file:string,filename:string,st:fs.BigIntStats,scoped:boolean,workspace:boolean,onBytes:(n:number)=>void,watch:boolean){
  const chunks=()=>readChunks(filename,st);
  const validate=()=>{
   const now=ordinary(filename);
@@ -103,9 +104,11 @@ function streamEntry(file:string,filename:string,st:fs.BigIntStats,scoped:boolea
  const key=s?'asset:scan:3:'+Number(workspace)+':'+s.vault.digest(filename):'';
  const identity=digest([st.dev,st.ino,st.birthtimeNs,st.ctimeNs,st.mtimeNs,st.size,file].join('\0'));
  const row=s?.db.prepare('SELECT value FROM meta WHERE key=?').get(key);
- const prior=row?s!.vault.open<Scan>(key,row.value):undefined;
+ let prior:Scan|undefined;
+ if(row)try{prior=s!.vault.open<Scan>(key,row.value)}catch{/* rebuild untrusted cache */}
  let scan=prior?.identity===identity?prior:undefined;
- if(scan&&(process.platform==='win32'||st.ctimeNs%1000000000n===0n)){
+ const observed=s&&watch?watchAsset(key,filename,st,scan?.sha256):undefined;
+ if(scan&&(process.platform==='win32'&&!observed?.warm||st.ctimeNs%1000000000n===0n)){
   const hash=createHash('sha256');
   let processed=0;
   for(const b of chunks()){hash.update(b);onBytes(processed+=b.length)}
@@ -121,9 +124,10 @@ function streamEntry(file:string,filename:string,st:fs.BigIntStats,scoped:boolea
   },{workspace});
   if(!text&&native&&!warning)scan={sha256:hash.digest('hex'),text,warning:{file,reason:'native'},identity};
   else scan={sha256:hash.digest('hex'),text,warning,identity};
-  if(s)s.db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').run(key,s.vault.seal(key,scan));
  }
  validate();
+ if(s&&scan!==prior)s.db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').run(key,s.vault.seal(key,scan));
+ observed?.verified?.(scan.sha256);
  const item:StreamFile={length:Number(st.size),sha256:scan.sha256,chunks,text:scan.text,validate};
  return {item,warning:scan.warning};
 }
@@ -154,6 +158,7 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
  if(ignore.length>131072||ignore.includes('\0'))fail('请核对本次忽略规则');
  const policy=new CopyIgnore(ignore),loaded=new Set<string>();
  const workspace=options.workspace_cli===true;
+ const stats=emptyStats(),scan=projectScan(id,workspace,stats,!options.rulesOnly);
  const includes=allowFiles(options.include),ruleHashes:string[]=[];
  const files:Files=new Map<string,Content>(),notes:Preview[]=[],names=new Set<string>();
  const skipped={ignored:0,oversize:0,limit:0,unsafe:0};
@@ -271,8 +276,14 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
     if(notes.length>=500||previewBytes+size>64*MiB){skipped.limit++;continue}
     previewBytes+=size;
    }else if(files.size+occupied.size>=maxCount||priorBytes+bytes+size>maxBytes){skip(file,'limit');continue}
-   if(!isNote&&(size>32*MiB||resident+size>64*MiB||options.expectedIdentity&&size>=8*MiB&&isBinaryAsset(file))){
-    const {item,warning}=streamEntry(file,filename,st,!!options.expectedIdentity,workspace,n=>copyProgress('scan',files.size,bytes+n,candidates.length));
+   const scoped=!!options.expectedIdentity||!!options.preview&&!!openStore();
+   if(!isNote&&(size>32*MiB||resident+size>64*MiB||scoped&&size>=8*MiB&&isBinaryAsset(file))){
+    let processed=0;
+    const {item,warning}=streamEntry(file,filename,st,scoped,workspace,n=>{
+     processed=n;copyProgress('scan',files.size,bytes+n,candidates.length);
+    },!selected);
+    stats.read_bytes+=processed;
+    if(!processed)stats.reused_bytes+=size;
     if(sha256!==undefined&&item.sha256!==sha256)fail(changed);
     if(excluded(file,warning))continue;
     recordInput(files,file,warning);
@@ -284,19 +295,22 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
     if(!trusted||selected)fail('项目说明总量超过 64 MiB');
     skip(file,'limit');continue;
    }
-   const buf=readBytes(filename,st);
+   const entry=scan.content(file,st,()=>readBytes(filename,st),selected||options.rulesOnly?undefined:filename);
+   const buf=entry.data;
    if(sha256!==undefined&&digest(buf)!==sha256)fail(changed);
    const text=textFile(buf);
    if(text===undefined&&(isNote||!workspace&&!isBinaryAsset(file)))throw new BinaryFinding('unsupported');
    if(!previewOnly){
     const finding:CopyFinding|undefined=text===undefined?checkBinary(buf,file,workspace)??
-      (nativeInput(buf)?{file,reason:'native'}:undefined):textWarning(text,file);
+      (nativeInput(buf)?{file,reason:'native'}:undefined):entry.classify(text);
     if(excluded(file,finding))continue;
     recordInput(files,file,finding);
    }
    if(isNote&&!previewOnly){previewBytes+=size;note_count++}
-   if(isNote&&text!==undefined&&(!trusted||options.preview&&notes.length<500))
-    notes.push({file,text:text.slice(0,4096),truncated:text.length>4096});
+   if(isNote&&text!==undefined&&(!trusted||options.preview&&notes.length<500)){
+    const hidden=previewOnly&&entry.classify(text);
+    notes.push({file,text:hidden?'':text.slice(0,4096),truncated:text.length>4096});
+   }
    if(!previewOnly){files.set(file,buf);bytes+=size;resident+=size}
   }catch(error){
    if(selected||enabled.has(file)){
@@ -309,7 +323,8 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
  }
  if(!options.rulesOnly&&!selected&&[...enabled].some(file=>!files.has(file)&&!existing?.has(file)))fail('项目说明已变化或被忽略，请重新选择');
  if(identity(folder)!==id)fail(changed);
- copyProgress('scan',files.size,bytes,files.size,bytes);
- return {files,rules_sha256,skipped,...(files.copy_report??emptyCopyReport()),notes,note_count,bytes,ignore:suggestions,identity:id,
+ scan.flush();
+ copyProgress('scan',files.size,bytes,files.size,bytes,stats.reused_bytes);
+ return {files,rules_sha256,skipped,...(files.copy_report??emptyCopyReport()),notes,note_count,bytes,ignore:suggestions,identity:id,stats,
   ...(options.rulesOnly?{directoryRules:policy}:{})};
 }

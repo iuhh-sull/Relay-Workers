@@ -1,4 +1,5 @@
 import {createHash,randomUUID} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import {fail} from '../policy.js';
 import {store,transaction,once,type Store} from '../storage/database.js';
 import type {RecordJob} from '../state.js';
@@ -51,6 +52,37 @@ export function checkpointJob(id:string,expectedEvent?:number,operationId?:strin
   return saveCheckpoint(s,record,event,'manual');
  }));
 }
+// Old tasks did not pin the export's input prefix. Walk only this job's
+// published layers, newest first. The sealed approval distinguishes a real
+// publication from a failed or empty sync retaining the same layer list.
+export function answerInputLayers(r:RecordJob):number|undefined{
+ const pinned=r.result?.input_layers,layers=r.context?.workspaceLayers;
+ if(pinned!==undefined||!layers?.length||!r.result?.manifest_sha256)return pinned;
+ const s=store();
+ const history=s.db.prepare(`SELECT c.id AS checkpoint,f.* FROM facts f
+  JOIN checkpoints c ON c.job=f.job AND c.seq=f.seq
+  WHERE f.job=? AND f.kind='approval' AND f.seq<=? ORDER BY f.serial DESC`);
+ let count=layers.length;
+ for(const row of history.iterate(r.id,r.event??0)){
+  const label=['fact',r.id,row.seq,row.generation,row.id,'approval'].join(':');
+  const {data}=s.vault.open<{data:{action?:string,hash?:string,operation?:string}}>(label,row.body);
+  if(data.action!=='workspace_sync'||!data.hash)continue;
+  const expected=layers[count-1];
+  if(data.operation!==expected.operation||data.hash!==expected.hash)break;
+  const cp=readCheckpoint(r.id,String(row.checkpoint));
+  const saved=cp?.record,prior=saved?.context?.workspaceLayers;
+  if(!saved||cp.reason!=='workspace_sync'||saved.id!==r.id||saved.event!==row.seq||
+     saved.staged!==r.staged||saved.context?.workspaceVersion!==r.context?.workspaceVersion||
+     prior?.length!==count||!isDeepStrictEqual(prior,layers.slice(0,count)))break;
+  // A later answer can have byte-identical artifacts. Its reply still
+  // advances and therefore already includes this entire input prefix.
+  if((saved.reply??0)<(r.reply??0))return count;
+  if(saved.reply!==r.reply||saved.result?.manifest_sha256!==r.result.manifest_sha256)break;
+  if(!--count)return 0;
+ }
+ return fail('缺少与旧答复输入版本匹配的同步检查点，请核对原任务');
+}
+
 export function readCheckpoint(id:string,checkpointId?:string){
  const s=store();
  head(s,id);

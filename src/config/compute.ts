@@ -10,6 +10,7 @@ const agents=z.strictObject({max_threads:z.int().min(0).max(8),max_depth:z.int()
 const domain=z.string().trim().toLowerCase().max(253).regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/)
  .refine(v=>!/(^|\.)(?:local|localhost|internal|home|lan|arpa|test|invalid|onion)$/.test(v),'请填写公开软件源域名');
 export const computeSchema=z.strictObject({
+ prepare_tools:z.boolean().optional(),
  memory_gib:memory,cpu_percent:cpu,gpu_access:z.boolean().optional(),packages:z.boolean().optional(),workspace_cli:z.boolean().optional(),cpu_auto:z.boolean().optional(),
  disk_mib:z.union([z.literal(0),z.int().min(128).max(1048576)]),
  package_hosts:z.array(domain).min(1).max(32).optional(),
@@ -37,7 +38,7 @@ export function checkDelegation(request:ComputeInput,grant?:ComputeInput){
  const limit=computeProfile(grant),next=computeProfile(request,limit);
  for(const k of ['max_threads','max_depth','concurrency'] as const)
   if(next.agents[k]>limit.agents[k])fail('子代理超出工作区授权，请先调整项目设置');
- if(next.gpu_access&&!limit.gpu_access||next.packages&&!limit.packages||next.workspace_cli&&!limit.workspace_cli)
+ if(next.prepare_tools&&!limit.prepare_tools||next.gpu_access&&!limit.gpu_access||next.packages&&!limit.packages||next.workspace_cli&&!limit.workspace_cli)
   fail('工作区尚未授权这项 CLI 功能，请先调整项目设置');
  if(next.packages&&(next.package_hosts??packageHosts).some(host=>!(limit.package_hosts??packageHosts).includes(host)))
   fail('软件源超出工作区授权，请先调整项目设置');

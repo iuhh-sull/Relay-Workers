@@ -104,22 +104,48 @@ export function withRetryHeaders(e:unknown,res:Response,now:number){
 export function detectLimit(status:number,obj:any,header?:string|null){
  return classify(status,obj,header?new Headers({'retry-after':header}):undefined).limit()
 }
-export async function httpFailure(res:Response,now=Date.now(),feedback?:(body:unknown)=>void){
+// Use the SDK JSON byte ceiling. A prefix cannot establish retry permission or usage.
+const errorBodyLimit=16*1024*1024;
+export async function httpFailure(res:Response,now=Date.now(),feedback?:(body:unknown)=>void,signal?:AbortSignal){
  const reader=res.body?.getReader();
- let size=0;
- const chunks:Uint8Array[]=[];
+ const cancel=()=>{void reader?.cancel().catch(()=>{})};
+ const uncertain=()=>{
+  const f=classify(res.status,{},res.headers,now);
+  return new Failure(f.category,f.transient,f.retryMs,true,res.status,'错误响应过大或不完整，请核对请求结果与用量')
+ };
+ let size=0,bytes=Buffer.alloc(0);
+ if(reader)signal?.addEventListener('abort',cancel,{once:true});
  if(reader)try{
-  while(size<32768){
+  for(;;){
+   signal?.throwIfAborted();
    const {done,value}=await reader.read();
+   signal?.throwIfAborted();
    if(done)break;
-   chunks.push(value.subarray(0,32768-size));size+=value.length
+   const next=size+value.byteLength;
+   if(next>errorBodyLimit)return uncertain();
+   if(next>bytes.length){
+    const larger=Buffer.allocUnsafe(Math.min(errorBodyLimit,Math.max(next,bytes.length*2,4096)));
+    bytes.copy(larger,0,0,size);
+    bytes=larger
+   }
+   bytes.set(value,size);size=next
   }
- }catch{/* Status and headers remain authoritative on a truncated error body. */}
- finally{void reader.cancel().catch(()=>{})}
- const text=Buffer.concat(chunks).toString('utf8');
+ }catch{
+  signal?.throwIfAborted();
+  return uncertain()
+ }finally{
+  signal?.removeEventListener('abort',cancel);
+  cancel()
+ }
+ let text;
+ try{text=new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,size))}
+ catch{return uncertain()}
  let obj;
- try{obj=JSON.parse(text)}catch{obj={message:text}}
- if(size<32768)feedback?.(obj);
+ try{obj=JSON.parse(text)}catch{
+  if(/^\s*(?:\{|\[)/.test(text))return uncertain();
+  obj={message:text}
+ }
+ feedback?.(obj);
  return classify(res.status,obj,res.headers,now)
 }
 export async function inspectFailure(res:Response,report?:(detail:string)=>void){

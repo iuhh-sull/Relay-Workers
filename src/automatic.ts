@@ -1,7 +1,7 @@
 import {recordLaunch} from './runtime/task-resources.js';
 import {diskSize} from './permissions/file-content.js';
 import {Agent,Runner,tool,webSearchTool,OpenAIResponsesModel,setTracingDisabled} from '@openai/agents';
-import {sdkContext} from './context/sdk.js';
+import {sdkContext,sdkEffortReceipt,sdkReads} from './context/sdk.js';
 import {deliveryNote} from './runtime/delivery-note.js';
 import {finishCollection} from './application/collection.js';
 import {createHash,randomUUID} from 'node:crypto';
@@ -50,6 +50,7 @@ async function execute(r:RecordJob,files:Files,ctrl:AbortController,notify:(even
    if(j.token_budget&&r.meter.used>=j.token_budget)fail('任务预算已用完');
   };
   const tools:any[]=[];
+  const reads=sdkReads();
   if(mode&&box){
    const b=box;
    const measured=async(invoke:()=>Promise<any>)=>{
@@ -80,15 +81,16 @@ async function execute(r:RecordJob,files:Files,ctrl:AbortController,notify:(even
     }
    };
    tools.push(tool({name:'list_files',description:'List files in the isolated workspace',parameters:z.object({}),execute:async()=>{event('list_files');return JSON.stringify(await measured(()=>b.ask({op:'list'}))).slice(0,12000)}}));
-   tools.push(tool({name:'read_file',description:'Read UTF-8 file, relative path',parameters:z.object({path:z.string()}),execute:async({path})=>{
+   tools.push(tool({name:'read_file',description:'Read UTF-8 by relative path. Use cursor=null first, then pass next_cursor with the same path for truncated pages.',
+    parameters:z.object({path:z.string(),cursor:z.string().nullable().default(null)}),execute:async({path,cursor},_context,details)=>{
     event('read_file');
     const name=copyPath(path);
     if(!name)return rejectedFile('outside_work_dir');
     const file=await measured(()=>b.ask({op:'get',name}));
     if(file.unavailable)return rejectedFile('not_found');
-    return Buffer.from(file.data,'base64').toString('utf8').slice(0,32000)
+    return reads.result(details?.toolCall?.callId,path,Buffer.from(file.data,'base64'),cursor)
    }}));
-   if(mode!=='read')tools.push(tool({name:'write_file',description:'Write UTF-8 file to the isolated copy',parameters:z.object({path:z.string(),text:z.string()}),execute:async({path,text})=>{
+   if(mode!=='read')tools.push(tool({name:'write_file',description:'Write UTF-8 file to the isolated copy',parameters:z.object({path:z.string(),text:z.string()}),execute:async({path,text},_context,details)=>{
     event('write_file');
     // Reject bad arguments before recording an execution intent. Once the
     // request reaches the bridge, a missing receipt must still stop the task.
@@ -103,6 +105,7 @@ async function execute(r:RecordJob,files:Files,ctrl:AbortController,notify:(even
       if(result?.ok!==true)fail('写入回执不完整');
       return result;
      });
+     reads.written(details?.toolCall?.callId,path,text);
      write.state='finished';return 'ok'
     }catch(e){write.state='uncertain';ctrl.abort();throw e}
    }}));
@@ -128,9 +131,7 @@ async function execute(r:RecordJob,files:Files,ctrl:AbortController,notify:(even
     detach=observeSdk(client,{
      retry:r.context?.configSnapshot?.continuity??r.job.continuity,
      check:limits,diagnostic:message=>note(r,message),
-     effort(sent,reported,conflict){
-      Object.assign(r.meter,{sent_effort:typeof sent==='string'?sent:undefined,effort_conflict:conflict});
-     },
+     effort:sdkEffortReceipt(r),
      timing:sample=>recordTiming(r,sample),
      attempt(kind,n,auxiliary){
       r.retry=undefined;
@@ -144,7 +145,7 @@ async function execute(r:RecordJob,files:Files,ctrl:AbortController,notify:(even
      },
      wait(_,notice){r.retry=notice;note(r,notice.reason)},
      usage(_,usage){recordUsage(r.meter,usage)},
-     ...sdkContext(r),
+     ...sdkContext(r,reads),
      preview(text){r.preview_text=clean(text).slice(-32000);if(!text||Date.now()-last>=250){last=Date.now();persistPreview(r)}}
     });
     const models=await catalog(client,ctrl.signal);
@@ -167,6 +168,7 @@ async function execute(r:RecordJob,files:Files,ctrl:AbortController,notify:(even
     if(!final.trim())fail('模型未返回有效结果');
     break
    }catch(e){
+    final='';
     error=errCode(e);note(r,error);
    }finally{detach?.();r.retry=undefined}
   }

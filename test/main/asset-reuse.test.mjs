@@ -10,7 +10,8 @@ const MiB=1024**2
 
 test('大素材跨任务复用、完整性核对、内容变化和独立清理',async t=>{
  const base=testTemp('asset-'),outfile=path.join(base,'server','test.mjs')
- t.after(()=>fs.rmSync(base,{recursive:true,force:true}))
+ t.after(()=>{close?.();fs.rmSync(base,{recursive:true,force:true})})
+ let close
  const folder=path.join(base,'project')
  fs.mkdirSync(folder)
  const file=path.join(folder,'scene.blend')
@@ -31,7 +32,7 @@ test('大素材跨任务复用、完整性核对、内容变化和独立清理',
   fixture:{backend:'codex',model:'model',secret:'FIXTURE_KEY',baseURL:'https://test.example.org/v1'}
  },roles:{general:'Review'}}))
  const api=await import(pathToFileURL(outfile))
- t.after(()=>api.closeStorage())
+ close=()=>api.closeStorage()
  const {destination}=api.localWorkspace({op:'list'}).sites[0]
  const bundle='test',task='Validate asset'
  api.localWorkspace({op:'save',provider:'fixture',mode:'confirm',access:'read',destination,folder,bundle,

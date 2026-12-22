@@ -14,8 +14,8 @@ import tempfile
 import uuid
 
 runtime = Path(__file__).resolve().parent
-installer = runpy.run_path(str(runtime/'install-cli.py'))
 tools = runpy.run_path(str(runtime/'images-packages.py'))
+installer = tools['installer']
 ImageError = tools['ImageError']
 NAME = r'[a-z][a-z0-9_-]{0,31}'
 REVISION = r'image\.[a-zA-Z0-9_-]{1,64}'
@@ -92,6 +92,8 @@ def profile(base, name):
                 packages=metadata.get('packages',[]), wheels=metadata.get('wheels',[]),
                 installed_packages=sorted(p for p in installed if re.fullmatch(tools['PACKAGE'], p)),
                 pypi=metadata.get('pypi',[]), package_managers=installer['PACKAGE_MANAGERS'].issubset(installed))
+    if isinstance(metadata.get('source'), str) and re.fullmatch(REVISION, metadata['source']):
+        item['source_revision'] = metadata['source']
     if metadata.get('blender'):
         item['blender'] = metadata['blender']
     if (folder/'previous').is_symlink():
@@ -250,6 +252,7 @@ def prepare(base, source, dst, q):
         tool_versions = tools['install_ubuntu'](base,dst,sorted(apt),offline)
     except subprocess.SubprocessError:
         raise ImageError('ubuntu') from None
+    installer['image_ca_bundle'](dst)
     if version != selected:
         archive = installer['package'](base, selected, offline)
         for rel in installer['FILES']:
@@ -356,7 +359,7 @@ def main():
             raise ImageError('arguments')
         q=json.loads(base64.b64decode(sys.argv[1],validate=True))
         return run(Path.home()/'.local/share/relay-workers-v2',q)
-    except ImageError as e:
+    except (ImageError, installer['DownloadError']) as e:
         return dict(error_code=str(e))
     except BlockingIOError:
         return dict(error_code='busy')

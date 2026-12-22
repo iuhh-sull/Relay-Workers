@@ -42,15 +42,15 @@ async function load(t,backend,manual=false){
    export {closeWindows} from './src/transport/window.ts';`},
   bundle:true,platform:'node',format:'esm',packages:'external',outfile:out,
   plugins:[{name:'disposable-catalog',setup(b){
-   b.onLoad({filter:/\/src\/box\.ts$/},()=>({contents:`
+   b.onLoad({filter:/[\\/]src[\\/]box\.ts$/},()=>({contents:`
     export class Box{
-     async info(){return {available:['codex','codex-code-mode-host']}}
+     async info(){return {image:'default',image_revision:'image.fixture',available:['codex','codex-code-mode-host']}}
      async stage(){}
      async ask(q){return q.op==='open'?{opened:true}:{finished:true,code:0}}
      async close(){}
     }`}));
    b.onResolve({filter:/^\.\/gateway\.js$/},args=>
-    /\/(?:automatic|attend)\.ts$/.test(args.importer)?{path:'local',namespace:'mock'}:undefined);
+    /[\\/](?:automatic|attend)\.ts$/.test(args.importer)?{path:'local',namespace:'mock'}:undefined);
    b.onLoad({filter:/.*/,namespace:'mock'},()=>({resolveDir:process.cwd(),contents:`
     export * from './src/gateway.ts';
     import {clientFor} from './src/gateway.ts';
@@ -150,6 +150,39 @@ test('终端在上游退避时断开，保存现场并同站恢复一次，最�
  assert.equal(requests,2);
  assert.equal(api.requestRecovery(r.id).state,'idle');
 });
+
+for(const stream of [false,true]){
+ test('SDK '+(stream?'SSE':'JSON')+' 空白答复不能标为成功或重发，保留用量和有效原文',async t=>{
+  const {api}=await load(t,'sdk');
+  for(const text of ['  ok  ','',' \r\n\t ', '\u3000']){
+   let calls=0;
+   globalThis.catalogMock=async(url,init)=>{
+    if(String(url)==='https://example.invalid/v1/models')return Response.json({data:[{id:'sim'}]});
+    calls++;
+    assert.equal(String(url),'https://example.invalid/v1/responses');
+    assert.equal(!!JSON.parse(init.body).stream,stream);
+    const response={id:'resp_1',object:'response',model:'sim',status:'completed',usage:{input_tokens:2,output_tokens:1,total_tokens:3},
+     output:[{id:'msg_1',type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text,annotations:[]}]}]};
+    return stream?new Response('data: '+JSON.stringify({type:'response.completed',response})+'\n\n',
+     {headers:{'content-type':'text/event-stream'}}):Response.json(response);
+   };
+   const job=api.jobInput.parse({provider:'demo',approved_providers:['demo'],task:'offline',classification:'public',timeout:10,stream});
+   const {id}=api.startAuto(job,'demo',new Map());
+   for(let n=0;n<500&&api.active.has(id);n++)await delay(10);
+   assert.ok(!api.active.has(id));
+   const saved=api.read(id);
+   assert.equal(calls,1);
+   assert.equal(saved.meter.used,3);
+   if(text.trim()){
+    assert.equal(saved.status,'completed',saved.error);
+    assert.equal(saved.result.answer,text);
+   }else{
+    assert.equal(saved.status,'failed',JSON.stringify(text));
+    assert.equal(saved.result,undefined);
+   }
+  }
+ });
+}
 
 for(const backend of ['codex','sdk']){
  test(backend+' 目录 503 后重试，只记两次网络尝试，一次重试，不增加模型轮数和 Token',async t=>{

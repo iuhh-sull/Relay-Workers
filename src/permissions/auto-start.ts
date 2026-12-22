@@ -65,14 +65,18 @@ function grant(r:RecordJob,s:Store,files?:Map<string,Content>):Permit|undefined{
  const tools=getLocal<{version:number}>(s,'tools:job:'+r.id)?.version??0;
  return {event:r.event,revision:r.revision,staged:r.staged,ceiling:rule.version,project:w?.version,destination:dest,tools};
 }
+// Caller publishes this exact job revision and its receipt in the same
+// transaction. Replaying an operation must not enqueue a second ticket.
+export function queueAutoStart(s:Store,r:RecordJob,files:Map<string,Content>){
+ if(!r.job.bundle||!files.size||r.backend!=='codex'||rehearsal)return false;
+ const match=grant(r,s,files);
+ if(!match)return false;
+ setLocal(s,queueKey(r.id),{permit:match,until:Date.now()+120_000});
+ return true;
+}
 export function requestAutoStart(r:RecordJob,files:Map<string,Content>){
  if(!r.job.bundle||!files.size||r.backend!=='codex'||rehearsal)return false;
- return transaction(s=>{
-  const match=grant(r,s,files);
-  if(!match||current(s,r.id).event!==match.event)return false;
-  setLocal(s,queueKey(r.id),{permit:match,until:Date.now()+120_000});
-  return true;
- });
+ return transaction(s=>current(s,r.id).event===r.event&&queueAutoStart(s,r,files));
 }
 export function pendingAutoStart(id:string){
  return !!getLocal<Ticket>(store(),queueKey(id));

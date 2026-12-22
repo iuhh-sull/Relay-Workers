@@ -114,6 +114,7 @@ function saveFile(result:{name:string;bytes:ArrayBuffer}){
   try {link.click()} finally {window.setTimeout(()=>URL.revokeObjectURL(url),30000)}
 }
 
+const recoveryError=(err:unknown)=>t(err instanceof Error?err.message:String(err))
 export async function recoveryCopies(d:Detail,valid:()=>boolean,dialog:(title:string,html:string)=>void){
   if(!d.recovery_files)throw Error('没有可取回的副本')
   const stamp={id:d.job_id,revision:d.revision,expected_version:d.event,point:d.recovery_files.point}
@@ -141,7 +142,7 @@ export async function recoveryCopies(d:Detail,valid:()=>boolean,dialog:(title:st
     try{
       await downloadArchive(d,()=>root.isConnected&&valid(),true)
       notice.textContent=t('变更包校验通过，已请求浏览器下载。请解压到新目录后审阅。')
-    }catch(err){notice.textContent=String(err)}
+    }catch(err){notice.textContent=recoveryError(err)}
     finally{zip.disabled=false}
   }
   for(const button of root.querySelectorAll<HTMLButtonElement>('[data-do=getRecoveryCopy]')){
@@ -158,7 +159,7 @@ export async function recoveryCopies(d:Detail,valid:()=>boolean,dialog:(title:st
         if(!valid())throw Error('任务已变化，请重新核对清单')
         saveFile(result)
         notice.textContent=t('文件校验通过，已请求浏览器下载。')
-      }catch(err){notice.textContent=String(err)}
+      }catch(err){notice.textContent=recoveryError(err)}
       finally{button.disabled=false}
     }
   }

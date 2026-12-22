@@ -7,7 +7,7 @@ import path from 'node:path';
 import {setImmediate as tick} from 'node:timers/promises';
 
 const scratch=fs.mkdtempSync(path.join(tmpdir(),'relay-runtime-'));
-after(()=>fs.rmSync(scratch,{recursive:true,force:true}));
+after(()=>{closeStorage();fs.rmSync(scratch,{recursive:true,force:true})});
 const mocked={
  'runtime/workspace-sync':`export const applyWorkspaceSync=async()=>{}`,
  'application/recovery-policy':`export const recoveryPolicy=()=>({save_copy:false}),automaticRecovery=()=>true`,
@@ -30,11 +30,12 @@ const mocked={
  policy:`export class WorkerError extends Error{}
  export const inputs=()=>new Map(),textFile=()=>true,safeName=x=>x,jobInput={parse:x=>x},validate=()=>{},checkText=x=>x,clean=x=>x,reason=e=>e.message,
  config={providers:{mock:{backend:'codex'}}},fail=s=>{throw new WorkerError(s)},save=()=>{if(globalThis.sim.saveError)throw Error('disk');return {count:1}};`,
- gateway:`export const connect=async()=>({}),catalog=async()=>[{id:'model'}]`,
+ gateway:`export const connect=async()=>({}),catalog=async()=>[{id:'model'}],safeEnv=()=>({})`,
  state:`const sim=()=>globalThis.sim;
  export const read=()=>structuredClone(sim().r),dir=()=>sim().folder,
  note=(r,s)=>{r.activity.push(s);persist(r)},access=()=>'exec',instructions=()=>'task',checkExtensions=()=>{},
  lease=()=>()=>{sim().released=true},cancelled=()=>!!sim().cancel,snapshot=()=>new Map(),
+ workspaceLayer=()=>{throw Error('unexpected sync layer in the empty runtime fixture')},
  readCheckpoint=()=>{},sleepJob=()=>{},messages=()=>[],claimMessage=()=>{},settleMessage=()=>{},
  saveTerminalSnapshot=(id,data)=>sim().screen=data,
  persist=r=>{sim().r=structuredClone(r);sim().history.push(sim().r)},persistPreview=persist`,
@@ -47,14 +48,14 @@ const mocked={
  canRollover=()=>!globalThis.sim.blocked,handoffText=()=>'continue',
  completeRollover=r=>{r.generation++;r.interactions=0;r.meter.handoffs++}`,
  box:`export class Box {
- async info(){return {available:['codex','codex-code-mode-host']}}
+ async info(){return {image:'default',image_revision:'image.fixture',available:['codex','codex-code-mode-host']}}
  async stage(){} async collect(){return new Map()}
  async ask(q){return globalThis.sim.ask(q)}
  async close(){globalThis.sim.closed=true}
  }`
 };
 const result=await build({platform:'node',format:'esm',bundle:true,write:false,
- stdin:{resolveDir:process.cwd(),contents:['attend','runtime/execution','runtime/frames','runtime/app-server','runtime/rollover','terminal/index']
+ stdin:{resolveDir:process.cwd(),contents:['attend','runtime/execution','runtime/frames','runtime/app-server','runtime/rollover','terminal/index','storage/database']
  .map(p=>"export * from './src/"+p+".ts'").join('\n')},
  plugins:[{name:'local-only',setup(build){
   build.onResolve({filter:/\/task-policy\.js$/},()=>({path:'policy',namespace:'mock'}));
@@ -64,7 +65,7 @@ const result=await build({platform:'node',format:'esm',bundle:true,write:false,
   });
   build.onLoad({filter:/.*/,namespace:'mock'},({path:p})=>({contents:mocked[p]}))
  }}]});
-const {ControlLease,ScreenBuffer,TerminalFilter,KeyBuffer,ExecutionGuard,Frames,AppServer,
+const {closeStorage,ControlLease,ScreenBuffer,TerminalFilter,KeyBuffer,ExecutionGuard,Frames,AppServer,
  prepareSession,handoffPrompt,attend}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].contents).toString('base64'));
 const encode=s=>Buffer.from(s).toString('base64');
 const request=(input,extra={})=>({headers:{},body:encode(JSON.stringify({model:'model',reasoning:{effort:'persistent'},stream:true,input,...extra}))});

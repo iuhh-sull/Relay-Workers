@@ -48,9 +48,13 @@ test('本人派单五档范围，模型配置复用，文件和执行权限逐�
  }
  for(const input of [{access:'read'},{access:'research',files:[sample]},{access:'text',files:[sample]},
   {access:'write',role:'reviewer'},{access:'exec',role:'reviewer'},{access:'exec',files:[sample,sample]},
-  {access:'write',files:[encode('data/extra','9')]},{access:'write',files:[encode('test.txt','password=demo-value')]},
+  {access:'write',files:[encode('data/extra','9')]},
   {access:'exec',fallback:true},{access:'exec',files:[{...sample,path:'project'}]},{access:'not-a-permission'}])
   await post('new',{...req,...input},400);
+ const pending=await post('new',{...req,access:'write',files:[encode('test.txt','password=demo-value')]});
+ assert.equal(pending.id,undefined);
+ assert.equal(pending.copy_review.items[0].reason,'credentials');
+ assert.equal(pending.copy_review.items[0].lines[0].text,'password=demo-value');
 });
 
 test('可信 MCP 按清单派给独立助手，只读只取指定文件，同目录未选文件不进入预览',async t=>{

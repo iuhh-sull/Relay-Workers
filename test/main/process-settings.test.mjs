@@ -105,7 +105,9 @@ test('在途请求单独登记待应用设置，允许撤销，预算与时限�
  assert.equal(r.model,'original')
  assert.ok(r.context.deadline)
  assert.equal(r.revision,1)
- assert.deepEqual(a.get(id).pending.sort(),['model','profile','timeout'])
+ assert.equal(r.job.timeout,600)
+ assert.ok(r.context.deadline>Date.now()+595000)
+ assert.deepEqual(a.get(id).pending.sort(),['model','profile'])
  r.result={answer:'previous reply'};r.reply=1;r.status='answered';r.context.restorable=true
  a.persist(r)
  a.sleepJob(id,r.event,Date.now(),a.prepareRestart(a.requested(r)))

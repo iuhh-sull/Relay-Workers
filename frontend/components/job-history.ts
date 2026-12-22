@@ -109,7 +109,7 @@ export function recordAction(job:Job,op:MenuOp,dialog:Dialog,apply:(op:Operation
     return
   }
   const purge=op==='purge'
-  const copy=purge?'将永久删除本机对话、事件、检查点、队列、该任务的记忆（含固定项）、工作副本及未下载的成果。无法撤销。原项目、已下载文件、助手和项目记忆不受影响。':
+  const copy=purge?'将永久删除本机对话、事件、检查点、队列、该任务的记忆（含固定项）、工作副本、写回恢复点及未下载的成果。无法撤销。原项目、已下载文件、助手和项目记忆不受影响。':
     '移到回收站后可恢复，工作副本和成果暂时保留。'
   dialog(purge?'永久删除会话？':'删除这条会话记录？',info+`<p class="${purge?'alert':''}">${copy}</p>`,
     purge?'永久删除':'移到回收站',()=>apply(op))

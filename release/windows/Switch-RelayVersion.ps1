@@ -3,8 +3,24 @@
 if($Action -notin @('Upgrade','Rollback') -or !$codex){throw '请从 manage.ps1 运行 Upgrade 或 Rollback。'}
 $source=Join-Path $catalog 'plugins/relay-workers'
 $cacheRoot=Split-Path -Parent $cache
-$newVersion='2.4.1'
-$backupPattern='^version-backup-(2[.]3[.]1|2[.]4[.]0)-\d{8}-\d{6}-\d{3}-[a-f0-9]{8}$'
+$newVersion='2.5.0'
+$backupPattern='^version-backup-(2[.]3[.]1|2[.]4[.][012])-\d{8}-\d{6}-\d{3}-[a-f0-9]{8}$'
+
+# Version switching never opens a job database or follows a relocated store.
+# Changes require an explicit data backup and compatibility check.
+function Get-RelayDataStamp {
+ if(Test-Path -LiteralPath (Join-Path $store '.relay-storage-moved')){return 'moved'}
+ $parts=@('local')
+ foreach($file in @('relay.sqlite','relay.sqlite-wal','relay.sqlite-journal')){
+   $item=Join-Path $store $file
+   if(Test-Path -LiteralPath $item){
+     Test-RelayPlainPath $item
+     $stat=Get-Item -LiteralPath $item -Force
+     $parts+="$file/$($stat.Length)/$($stat.LastWriteTimeUtc.Ticks)"
+   }
+ }
+ return $parts -join '|'
+}
 
 function Test-RelayPlainPath([string]$Path) {
  if((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){
@@ -52,6 +68,13 @@ function Get-RelayPreviousRelease([string]$InstalledDigest){
        throw '旧版备份未通过校验，保留当前安装。'
      }
    }
+   $stamp=Get-RelayDataStamp
+   if($stamp -eq 'moved' -or $stamp -cne $info.dataStamp){
+     if(!$ConfirmDataBackup){
+       throw '保存位置已迁移或任务库可能已变化。旧版不支持刷新层和写回恢复点。请先停止后台、备份并导出成果，核对 MIGRATION.md，确认可恢复兼容数据后再使用 manage.ps1 -Action Rollback -ConfirmDataBackup。'
+     }
+     Write-Warning '仅回退程序，启动旧版前请恢复已核对的兼容数据。不要用旧版继续新格式任务。'
+   }
    return @{source=(Join-Path $folder.FullName 'source');version=$previousVersion}
  }
  throw '未找到与当前安装匹配的升级备份。请保留现有文件，核对 MIGRATION.md。'
@@ -67,7 +90,7 @@ function Switch-RelayVersion {
     (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot $marketplace)).Hash){
    throw '本地市场注册清单与发行包不符，已保留原安装。'
  }
- $status=Read-RelayStatus @('2.3.1','2.4.0',$newVersion)
+ $status=Read-RelayStatus @('2.3.1','2.4.0','2.4.1','2.4.2',$newVersion)
  if(!$status.installed){throw '请先使用 manage.ps1 -Action Install 安装插件。'}
  $version=$status.version
  $before=Get-RelayVersionDigest $source $version
@@ -101,6 +124,7 @@ function Switch-RelayVersion {
    $targetVersion=$restore.version
  }
  $after=Get-RelayVersionDigest $candidate $targetVersion
+ $dataStamp=Get-RelayDataStamp
  $id="version-backup-$version-"+(Get-Date -Format 'yyyyMMdd-HHmmss-fff')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8)
  $backup=Join-Path $store $id
  $prior=Join-Path $backup 'source'
@@ -121,7 +145,7 @@ function Switch-RelayVersion {
    $activated=$true
    Invoke-RelayPlugin @('add',$slot,'--json')
    Confirm-RelayVersion $targetVersion $after
-   $record=@{schema=1;before=$before;after=$after;cacheRoot=$cacheRoot}
+   $record=@{schema=1;before=$before;after=$after;cacheRoot=$cacheRoot;dataStamp=$dataStamp}
    $record | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $backup 'complete.json') -Encoding utf8
  }catch{
    $problem=$_.Exception.Message

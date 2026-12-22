@@ -1,3 +1,5 @@
+import {legacyChain,legacyKey} from '../permissions/inherited-access.js';
+import {comparisonKey,preserveSource,preserveComparisons} from './inheritance.js';
 import {computeUsage} from '../orchestration/compute.js';
 import {releaseAssets} from '../permissions/asset-store.js';
 import fs from 'node:fs';
@@ -53,6 +55,16 @@ function ensureStopped(s:Store,id:string,expected:number){
 }
 function erase(s:Store,id:string){
  const {db}=s;
+ // Only decisions outlive a purged source, never backups or journal heads.
+ // Grandchildren can still refer to an already purged intermediate task.
+ const lineage=(r:Scheduled)=>legacyChain(s,r).lineage;
+ // Pin old direct descendants before deleting the only record of a delivery.
+ for(const row of db.prepare('SELECT * FROM tasks WHERE id<>?').iterate(id))
+  preserveSource(s,decode(s,row),id);
+ const held=(job:string)=>'merge-undo:'+job+':held:*';
+ preserveComparisons(s,id);
+ const exists=db.prepare('SELECT 1 FROM meta WHERE key GLOB ? OR key=? LIMIT 1');
+ const orphaned=new Set([id,...lineage(current(s,id))].filter(job=>UUID.test(job)&&exists.get(held(job),comparisonKey(job))));
  // Do not break an admitted dependency, a queued approval or an active handoff.
  for(const row of db.prepare("SELECT * FROM tasks WHERE phase NOT IN ('completed','closed','failed','cancelled')").iterate()){
   const other:Scheduled=decode(s,row);
@@ -74,16 +86,27 @@ function erase(s:Store,id:string){
  for(const table of ['facts','deliveries','messages','checkpoints','screens','outbox','events'])
   db.prepare('DELETE FROM '+table+' WHERE job=?').run(id);
  db.prepare('DELETE FROM operations WHERE scope IN (?,?,?)').run(id,'desk:tools:'+id,'desk:command:'+id);
- db.prepare('DELETE FROM meta WHERE key IN (?,?,?,?,?)').run('process:pending:'+id,'workspace:sync:'+id,'auto:message:'+id,
+ db.prepare('DELETE FROM meta WHERE key IN (?,?,?,?,?,?)').run('workspace:skips:'+id,'process:pending:'+id,'workspace:sync:'+id,'auto:message:'+id,
   'upgrade:send:'+id,'upgrade:draft:'+id);
  db.prepare('DELETE FROM meta WHERE key IN (?,?,?)').run('message:recent:'+id,'auto:recover:'+id,'recovery:review:'+id);
  db.prepare('DELETE FROM meta WHERE key GLOB ?').run('tool-outcome:'+id+':*');
+ db.prepare('DELETE FROM meta WHERE key GLOB ?').run('workspace:sync:'+id+':*');
  db.prepare('DELETE FROM meta WHERE key IN (?,?,?,?) OR key GLOB ? OR key GLOB ? OR key GLOB ?')
   .run('preview:'+id,'transfer:link:'+id,'transfer:preview:'+id,'tool-index:'+id,
    'review:'+id+':*','peer-review:'+id+':*','next-stage:'+id+':*');
  db.prepare('DELETE FROM meta WHERE key IN (?,?,?,?,?)').run('auto:recover:'+id,'collection:'+id,'persistent:'+id,'staging:'+id,'persistent:active:'+id);
+ db.prepare('DELETE FROM meta WHERE key GLOB ? AND key NOT GLOB ?').run('merge-undo:'+id+':*',held(id));
  db.prepare('DELETE FROM meta WHERE key IN (?,?)').run('render:'+id,'sample:'+id);
+ db.prepare('DELETE FROM meta WHERE key=?').run(legacyKey(id));
  db.prepare('DELETE FROM tasks WHERE id=?').run(id);
+ if(orphaned.size){
+  for(const row of db.prepare('SELECT * FROM tasks').iterate()){
+   orphaned.delete(String(row.id));
+   for(const source of lineage(decode(s,row)))orphaned.delete(source);
+   if(!orphaned.size)break;
+  }
+  for(const source of orphaned)db.prepare('DELETE FROM meta WHERE key GLOB ? OR key=?').run(held(source),comparisonKey(source));
+ }
  return fileRecord(s,id,'purged',!!folder);
 }
 

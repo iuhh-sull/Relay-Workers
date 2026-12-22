@@ -1,4 +1,32 @@
-# Relay Workers v2.4.1 发版说明
+# Relay Workers v2.5.0 本地候选
+
+本包合并了 2.4.2 稳定性修复和 2.5.0 体验改动，使用面板协议 44。尚未公开发布。历史下载地址、摘要与测试数字只适用于对应的旧版本。
+
+- 敏感行只在本机工作台按纯文本显示。精确清单不能少项，审查员可在开发工作区按本次只读权限完成确认。
+- 「同步工作区」会刷新助手未改过的文件。双方修改时保留副本，不自动传播删除。中断时保留已确认项，未核对文件暂缓写回。
+- 回收不完整时暂停自动合并。按批逆序撤销，保留用户后改。下一轮不会再次自动写回相同的已撤销版本。
+- 新 All Allow 项目按授权准备开发工具。搜索、依赖下载、私有回环分别生效。交互提醒与调度预留分开。未知执行结果须先核对回执。
+- 修正了 Windows 测试清理顺序、模拟入口、跨盘验证和升级备份识别。回退前备份任务数据并核对兼容性，详见 [迁移说明](release/MIGRATION.md)。
+
+### 副本与恢复
+
+- 同步后手动退回的本机文件会保留。继承任务继续遵守来源的只读限制、文件范围、撤销记录和未核验的同步状态。敏感内容须在新任务中重新核对。
+- 查看旧答复时按当时的输入生成对比。恢复和继承使用已核验的最新副本。同一文件多次刷新后，读取当前副本时会核对各层索引，跳过已被替代的正文。历史层仍保留在磁盘上。
+- SDK 的普通和流式响应若只含空白，不再标为成功。已上报的用量仍计入记录。
+
+### Copy and recovery updates
+
+- Local rollbacks survive collection after sync. Inherited jobs retain read-only limits, file scope, undo decisions and pending sync checks. Review flagged content again for each new job.
+- Past replies show changes against the inputs used for that reply. Recovery and inheritance use the latest verified copy. Reading the current copy checks each layer’s index and skips superseded file contents. Earlier layers remain on disk.
+- Whitespace-only SDK responses no longer count as successful replies, including streamed responses. Reported usage still counts.
+
+## 2.4.2 稳定性阶段记录
+
+工作台会在副本交付前显示待核对的行，默认跳过，可逐文件选择原样带入。明确禁用的路径不会打开。重复导入优先复用已核对的内容。交互任务达到提醒值后继续工作，SDK 自动任务的限制仍然生效。
+
+在独立 Ubuntu 26.04 合成环境验证了类型检查、基础测试、v2 全量测试（624 通过、5 条件跳过）、打包、解压与入口。此处记录的是开发验证，未发布。旧版各节的实测记录仅适用于对应历史版本。
+
+## v2.4.1 历史发版说明
 
 Relay Workers 2.4.1 是面向 Windows + WSL2 的外部 AI 助手隔离工作台与 MCP 调度层。原项目留在本地，只把筛选过的文本或独立副本放进 WSL2 隔离容器里执行，结果默认留在任务库（开启自动合并后可写回无冲突文件）。
 
@@ -167,7 +195,7 @@ npm test
 
 2.0.1 数据默认存放在 `%LOCALAPPDATA%\CodexWorkersV2`，原有 1.1.0 数据仍保留在 `%LOCALAPPDATA%\CodexWorkers`。只从当前新解压目录启动工作台界面（不走已安装插件缓存）时，先停掉原工作台后台再执行 `.\Open-Workbench.ps1 -Local`。详见 [MIGRATION.md](release/MIGRATION.md) 与 [MAINTENANCE.md](release/MAINTENANCE.md)。
 
-## 实测范围与已知限制
+## 历史实测范围与已知限制（对应下列旧版本）
 
 - 2.0.1 版在隔离环境中通过 3 项发行包检查和 20 项基础测试，跳过 1 项需要 Windows 与 WSL 实机的测试。离线工作台首页返回 HTTP 200。
 - **2.0.0 历史联测记录**　Linux 模拟环境自动化回归 `469/472` 通过（3 项条件跳过）；浏览器工作台与官方 Linux CLI `0.177.4` 联测 `22/22` 通过；正式包离线安装与回退 `6/6` 通过。

@@ -1,8 +1,9 @@
 ﻿[CmdletBinding()]
 param(
- [ValidateSet('Install','Upgrade','Rollback','Update','RestoreRuntime','Remove','Check','SetupSandbox','ListKeys','SetKey','RestoreKey','RemoveKey','Resume','Configure')]
+ [ValidateSet('Install','Upgrade','Rollback','Update','RestoreRuntime','Remove','Check','CheckMarket','SetupSandbox','ListKeys','SetKey','RestoreKey','RemoveKey','Resume','Configure')]
  [string]$Action='Check',
  [string]$Name,
+ [switch]$ConfirmDataBackup,
  [ValidateSet('base','extended','data','media','graphics','dev','docs')][string[]]$Groups=@('extended')
 )
 $ErrorActionPreference='Stop'
@@ -11,7 +12,7 @@ $homePath=if($env:CODEX_HOME){$env:CODEX_HOME}else{Join-Path ([Environment]::Get
 $cfg=Join-Path $homePath 'config.toml'
 $catalog=Join-Path $store 'relay-local-v2'
 $plugin=Join-Path $PSScriptRoot 'plugins\relay-workers'
-$cache=Join-Path $homePath 'plugins\cache\relay-local-v2\relay-workers\2.4.1'
+$cache=Join-Path $homePath 'plugins\cache\relay-local-v2\relay-workers\2.5.0'
 $slot='relay-workers@relay-local-v2'
 function Find-RelayCodex {
  foreach($candidate in @('codex.exe','codex.cmd')){
@@ -27,6 +28,10 @@ function Test-RelayOwned {
     ((Get-Item -LiteralPath $marker -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){
    throw '已有同名市场或归属不明。保留原目录与注册信息。'
  }
+}
+if($Action -eq 'CheckMarket'){
+ Test-RelayOwned
+ return
 }
 function Backup-RelayConfig {
  if(Test-Path -LiteralPath $cfg){
@@ -49,7 +54,7 @@ function Test-RelayPath([string]$Actual,[string]$Expected) {
  if($IsWindows){return [String]::Equals($left,$right,[StringComparison]::OrdinalIgnoreCase)}
  return [String]::Equals($left,$right,[StringComparison]::Ordinal)
 }
-function Read-RelayStatus([string[]]$Versions=@('2.4.1')) {
+function Read-RelayStatus([string[]]$Versions=@('2.5.0')) {
  $json=(& $codex plugin list --marketplace relay-local-v2 --json 2>$null | Out-String)
  if($LASTEXITCODE -ne 0){throw '未能读取 Codex 插件状态。请确认 CLI 支持 plugin list --marketplace relay-local-v2 --json。'}
  $list=$json | ConvertFrom-Json
@@ -251,7 +256,7 @@ switch($Action){
     if($distro -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._ -]{0,126}$'){throw 'RELAY_WSL_DISTRO 发行版名称无效'}
     $wslOptions=@('-d',$distro)
   }
-  $linux=(& wsl.exe @wslOptions --exec wslpath -u $plugin | Out-String).Trim()
+  $linux=(@() | & wsl.exe @wslOptions --exec wslpath -u $plugin | Out-String).Trim()
   if($LASTEXITCODE -ne 0 -or !$linux.StartsWith('/') -or $linux -match '[\r\n]'){
     throw '无法定位 WSL 文件。请用 wsl.exe -l -q 检查发行版，并将 RELAY_WSL_DISTRO 设置为 Ubuntu amd64 发行版名称。'
   }

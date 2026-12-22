@@ -18,7 +18,7 @@ export type DeskWork=
  |{op:'save',ref:InputRef,delta:DiskDelta,turn:number,evidence:unknown[]}
  |{op:'stage',ref:InputRef,delta:DiskDelta,checkpoint?:string}
  |{op:'sync-authorized',id:string,revision:number,mid?:string}
- |{op:'sync',id:string,layer:import('../state.js').WorkspaceLayer,checkpoint:string}
+ |{op:'sync',id:string,layer:import('../state.js').WorkspaceLayer,checkpoint:string,delta?:boolean,ranges?:boolean,sparse?:boolean}
  |{op:'rebuild',q:unknown};
 export type Pipe=(q:Record<string,unknown>)=>Promise<any>;
 type Task={work:DeskWork,folder:string,revision:number,pipe?:Pipe,resolve:(v:any)=>void,reject:(e:unknown)=>void};
@@ -32,13 +32,49 @@ export function enableDeskIO(url:URL){
 }
 export const hasDeskIO=()=>!!entry;
 export const diskBusy=()=>!!pending.length||[...slots].some(s=>s.task);
+const schedules=new Set<Promise<unknown>>();
+let switching=false;
+export const storageChanging=()=>switching;
+const userFilesBusy=()=>!!pending.length||[...slots].some(s=>s.task&&s.task.work.op!=='schedule');
+
+async function finishSchedules(message:string){
+ if(!schedules.size)return;
+ let timer:NodeJS.Timeout|undefined;
+ const timeout=new Promise<never>((_,reject)=>{
+  timer=setTimeout(()=>reject(new WorkerError(message)),5000);
+ });
+ try{await Promise.race([Promise.all(schedules),timeout])}finally{clearTimeout(timer)}
+}
+
+// Closing must not wait through a user write. Check active work again
+// in the caller because another operation may start during this tick.
+export async function finishDeskTick(){
+ if(!userFilesBusy())await finishSchedules('调度正在处理，请稍后再关闭工作台');
+}
+
+// The periodic scheduler also uses a disk worker. Drain an existing tick
+// under the migration gate, but never wait through a user file operation.
+export async function withStorageChange<T>(apply:()=>Promise<T>){
+ if(switching)fail('正在迁移，请等待完成');
+ if(userFilesBusy())
+  fail('文件正在处理，请稍后再切换保存位置');
+ switching=true;
+ try{
+  await finishSchedules('调度正在处理，请稍后再切换保存位置');
+  await closeIdleWorkers();
+  if(diskBusy())fail('文件正在处理，请稍后再切换保存位置');
+  return await apply();
+ }finally{switching=false}
+}
 
 export function closeIdleWorkers(){
+ const closing:Promise<number>[]=[];
  for(const slot of slots)if(!slot.task){
   clearTimeout(slot.idle);
   slots.delete(slot);
-  void slot.worker.terminate();
+   closing.push(slot.worker.terminate());
  }
+ return Promise.all(closing);
 }
 function createSlot(){
  const worker=new Worker(entry!,{workerData:{relayDeskIO:1},execArgv:[]});
@@ -75,7 +111,7 @@ function createSlot(){
   worker.unref();
   slot.idle=setTimeout(()=>{
    if(!slot.task&&slots.delete(slot))void worker.terminate();
-  },60000).unref();
+  },120000).unref();
   if(msg.ok)task.resolve(msg.result);
   else task.reject(new WorkerError(msg.error));
   pump();
@@ -101,9 +137,15 @@ function pump(){
 }
 export function deskIO<T>(work:DeskWork,pipe?:Pipe):Promise<T>{
  if(!entry)fail('后台文件服务未就绪');
+ if(switching)fail('正在迁移，请等待完成');
  if(pending.length>=16)fail('后台文件队列已满，请稍后再试');
- return new Promise<T>((resolve,reject)=>{
+ const task=new Promise<T>((resolve,reject)=>{
   pending.push({work,pipe,resolve,reject,folder:dataRoot,revision:storageSettings().revision});
   pump();
- }).finally(()=>{if(work.op==='stage')staging.delete(work.ref.id)});
+ });
+ if(work.op==='schedule')schedules.add(task);
+ return task.finally(()=>{
+  if(work.op==='schedule')schedules.delete(task);
+  if(work.op==='stage')staging.delete(work.ref.id);
+ });
 }

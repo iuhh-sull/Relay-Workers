@@ -5,11 +5,13 @@ description: 根据任务自主调度已授权工作区的外部助手，选择�
 
 # 调度外部助手
 
-## 2.4.1 首选流程
+## 2.5.0 首选流程
+
+复用原操作号后按当前状态和 next 决定下一步。等待本人核对时不重复派单。优先看 workspace_sync、collection 和本轮工具结论，有例外再分页取详情。同步中断先检查已确认和未核对项，执行结果未知时不要重放。已撤销的相同成果留在副本，重新应用交由本人在本机核对。
 
 主 Agent 在已授权范围内可直接派单、等待和追问，全程无需打开工作台。已有任务就沿用原 job_id。缺少工作区名称、站点或证据时再查发现与诊断工具。
 
-优先使用已接入的 MCP。没有 MCP 时，直接在 2.4.1 解压目录运行 `node relay.mjs help`，或在已安装的插件目录运行 `node server.mjs cli help`。日常派单和跟进用 JSON 回执，无需截图、点击页面或读取终端屏幕。保留任务编号，命令退出后后台继续执行。
+优先使用已接入的 MCP。没有 MCP 时，直接在 2.5.0 解压目录运行 `node relay.mjs help`，或在已安装的插件目录运行 `node server.mjs cli help`。日常派单和跟进用 JSON 回执，无需截图、点击页面或读取终端屏幕。保留任务编号，命令退出后后台继续执行。
 
 - `node relay.mjs run "任务" --bundle demo`。首次导入可用 `--folder "D:/Projects/demo"` 代替 `--bundle demo`。
 - `node relay.mjs wait ID` 等简短反馈，`node relay.mjs ask ID "追加要求"` 在原任务追问。等待超时只需再等一次。
@@ -81,7 +83,8 @@ description: 根据任务自主调度已授权工作区的外部助手，选择�
 
 - 需要补证、自查、纠错或用户追加要求时，先找原 job_id。已授权的 `auto` 或 `commands` 项目直接用 `worker_message` 传 `delivery="auto"`、`job_id`、`message`，版本和操作编号由插件处理。运行中会补充要求，休眠或保存结束后在原编号接续。快捷命令只在本人接管的终端使用。
 - 旧工作台仍托管任务时，照常用新版 MCP 追问。收到 `upgrade_pending=true` 表示正在等待本轮结束或交接。新版会按原编号恢复，保留副本和剩余额度。用原操作编号查回执，等 `accepted` 后再等新答复。无需先关闭、取消或重派。修改、撤回、接管或权限变化会停止自动投递。
-- 整目录 auto 项目在自动消息送达前增量带入新增文件，保留同名成果。通常无需单独调用 sync。project_sync 返回 failed 时仍可用原副本，告知用户哪些工作尚无法验证。文件清单任务不自动扩展。
+- 整目录 auto 项目在自动消息送达前增量加入新文件、刷新未改动的副本，保留冲突和删除。通常无需单独调用 sync。project_sync 为 failed 时沿用原副本，并指出尚未验证的内容。文件清单任务不扩大范围。
+- 看到 review_required 或本机核对提示时，保留 job_id。请本人到工作台核对高亮行，自动同步跳过的内容可用「同步工作区」处理。不要索取敏感正文或重复派单。
 - `queued`、`claimed` 都还没确认送达。用 `worker_message(op="receipt",job_id=...,operation_id=原编号)` 查询，完整模式用 `worker_queue`。已送达为 `accepted`。再用 `worker_wait` 等待短摘，需要时才用 `worker_inspect(view="result")` 核对指定片段。需要修正或补证时，Agent 可以直接在原任务发送下一条要求。遇到人工接管、授权变动或结果不明，保留队列并核对，不换号重发。
 - 缺依赖或单次工具调用报错后，先读原回执，换用已声明的工具完成其余步骤。读取副本中的渲染图可用 `image(await tools.view_image({path:"render.png"}))`。不要外发未经授权的材料。
 
@@ -148,6 +151,8 @@ description: 根据任务自主调度已授权工作区的外部助手，选择�
 检查 result、partial、export_pending 和未回收项目。按约定的 commands 和 scope 核对实际工具事件、文件哈希和退出码。review 或 verify 默认 op=inspect。保存证据用 op=record 和版本参数，取回记录用 op=get 和 event。核验不会执行回传脚本。告知本人可在工作台选择「独立审查」「比较方案」或「本人验收」。分别报告答复、执行、测试、核验和验收状态。禁止自动覆盖原件或执行不受信任的脚本。若预计继续对话，可保留已答复的会话。已答复的会话已释放模型席位。需要结束终端时用 close，休眠任务也可直接 close。确需中止时用 cancel。
 
 ## 完整模式兼容
+
+完整模式同样提供 worker_run、worker_continue 和 worker_collect，项目授权和回收规则保持一致。 遇到不确定执行结果时，先核对同站恢复所需的检查点和工具回执。
 
 本人为 MCP 服务设置 `RELAY_MCP_PROFILE=full` 并重启后，沿用下列独立工具。选择对应工具时去掉默认模式的分组字段。工作区快捷操作保留 worker_spawn 的 op=project。队列、核验、配置及记忆子操作保留各自的 op。管理操作直接传 params 里的字段。
 

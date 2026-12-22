@@ -8,6 +8,7 @@ const use=async t=>{
  const f=await fixture(`
   export {DeskSession} from './src/application/delivery.js';
   export {deskAction} from './src/application/workbench.js';
+  export {writeFact} from './src/sessions/facts.js';
   export {confirmEffort} from './src/runtime/effort.js';
   export {runtimeHostV1} from './src/runtime/host.js';
   export {requestStop} from './src/orchestration/control.js';
@@ -15,6 +16,26 @@ const use=async t=>{
  t.after(f.close);
  return f;
 };
+test('历史读取不能把较晚的答复交给旧版详情，刷新后沿原游标只取一次',async t=>{
+ const {api,make}=await use(t);
+ const r=make(), s=api.store(), before=r.event;
+ const q={action:'conversation',job_id:r.id,after:0};
+ const fact=(kind,text,seq)=>api.writeFact(s,r.id,r.event,1,{kind:'interaction',data:{kind,text,seq}});
+ fact('user','第一条',1);
+ r.status='answered';r.result={answer:'第二条'};api.persist(r);
+ assert.ok(r.event>before);
+ fact('assistant','第二条',2);
+ const first=await api.deskAction({...q,through_event:before});
+ assert.deepEqual(first.items.map(v=>v.text),['第一条']);
+ assert.equal(first.newer,true);
+ assert.equal(first.more,false);
+ const after=first.items[0].cursor;
+ const next=await api.deskAction({...q,after,through_event:r.event});
+ assert.deepEqual(next.items.map(v=>v.text),['第二条']);
+ assert.equal(next.newer,undefined);
+ assert.deepEqual((await api.deskAction(q)).items,[...first.items,...next.items]);
+ assert.deepEqual((await api.deskAction({...q,after:next.items[0].cursor})).items,[]);
+});
 test('同一槽位的预留同时约束其他进程创建和排队晋级，异常退出后可收回',async t=>{
  const {api,tmp,url}=await use(t);
  const need=[{provider:'demo',tokens:0,bytes:0}],budget={slots:1};

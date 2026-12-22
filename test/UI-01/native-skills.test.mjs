@@ -35,7 +35,7 @@ test('仅将有有效授权的项目技能复制到私有 CLI 目录，助手同
 })
 
 test('沙箱只写入已核验的单个 Markdown 文件，拒绝路径、摘要、重复名称和超长输入',()=>{
-  execFileSync('python3',['-I','-B','-c',`
+  execFileSync(process.platform==='win32'?'python':'python3',['-I','-B','-c',`
 import hashlib, pathlib, runpy, tempfile
 copy = runpy.run_path('release/runtime/sandbox/client.py')['private_skills']
 def skill(name, text):

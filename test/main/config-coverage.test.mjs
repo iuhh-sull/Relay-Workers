@@ -18,7 +18,7 @@ function argumentsFor(ctx,snapshot){
     'args=runpy.run_path(sys.argv[1])["arguments"]',
     'print(json.dumps(args(json.load(sys.stdin), 0, "mock")))'
   ].join('\n')
-  return JSON.parse(execFileSync('python3',['-I','-B','-c',script,path.join(plugin,'sandbox/client.py')],
+  return JSON.parse(execFileSync(process.platform==='win32'?'python':'python3',['-I','-B','-c',script,path.join(plugin,'sandbox/client.py')],
     {cwd:ctx.root,env:ctx.env,input:JSON.stringify(snapshot),encoding:'utf8'}))
 }
 

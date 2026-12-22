@@ -189,6 +189,16 @@ dialog[open] {display:flex;flex-direction:column;overflow:hidden}
 #form footer button {white-space:normal;overflow-wrap:anywhere}
 #form footer [data-do=dismiss] {flex:none}
 dialog::backdrop {background:#0009}
+.copyReview {width:min(850px,95vw);gap:12px}
+.copyReview h2,.copyReview p {margin:0}
+.copyReview section {min-height:0;overflow:auto;overscroll-behavior:contain}
+.copyReview article {padding:12px 0;border-top:1px solid var(--line);content-visibility:auto;contain-intrinsic-size:auto 110px}
+.copyReview label,.copyReview>div {display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.copyReview code {overflow-wrap:anywhere}
+.copyReview pre {margin:6px 0;padding:9px;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:isolate;background:var(--warning)}
+.copyReview mark {background:#ffe19a;color:#432400;text-decoration:underline 2px #9c4a00;text-underline-offset:2px}
+:root[data-theme=dark] .copyReview mark {background:#694200;color:#ffefc1;text-decoration-color:#ffc35c}
+.copyReview>div small {margin-right:auto}
 #fields {overflow:auto;overscroll-behavior:contain;max-height:65dvh;padding:10px 2px;scroll-padding-block:10px}
 #fields label {display:grid;grid-template-columns:minmax(0,1fr);gap:5px;margin:7px 0;font-size:13px}
 #fields label:has(>input[type=checkbox]),#fields .ack {display:flex;align-items:center;gap:8px}

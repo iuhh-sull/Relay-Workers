@@ -1,12 +1,18 @@
-# Relay Workers 2.4.1
+# Relay Workers 2.5.0
+
+这是 2.5.0 本地候选。核对命中行、撤销写回或处理同步中断时，请打开本机工作台。升级和回退前请先阅读[迁移说明](MIGRATION.md)。
 
 把项目目录和目标告诉主 Agent。Relay 会筛选文件，在独立副本里分工、修改和测试，保留原项目。成果默认留在任务库，只有事先选择「自动合并到本机项目」才会按授权写回无冲突的文件。
+
+追问会继续使用原副本。用 `inherit_from` 分出新任务时，来源的只读限制和文件范围仍然生效。敏感行需在新任务中核对。已撤销的同版成果和未核验的同步文件不会自动写回。要从本机当前版本开始，请用项目名称重新派单。
+
+Follow-ups use the existing copy. A new job started with `inherit_from` keeps the source job’s read-only restrictions and file scope. Review flagged lines again for the new job. Undone versions and files awaiting sync confirmation stay out of automatic merges. To start from the current local files, submit a new job using the workspace name.
 
 ## 最快开始
 
 | 你的情况 | 下一步 |
 |---|---|
-| 已装 2.4.0 或 2.3.1 | 保存任务，正常退出旧工作台后台和使用插件的 Codex。解压到新目录，双击 [一键升级.cmd](windows/一键升级.cmd)，完成后重新打开 Codex。如需恢复，用 [一键回退.cmd](windows/一键回退.cmd)。[查看备份与限制](MIGRATION.md) |
+| 已装 2.4.x 或 2.3.1 | 保存任务，正常退出旧工作台后台和使用插件的 Codex。解压到新目录，双击 [一键升级.cmd](windows/一键升级.cmd)，完成后重新打开 Codex。如需恢复，用 [一键回退.cmd](windows/一键回退.cmd)。[查看备份与限制](MIGRATION.md) |
 | 已有站点和沙箱 | 告诉主 Agent「在 D:/Projects/demo 里检查导出脚本，运行测试，列出改动」。也可直接在首页写任务，点「导入工作区」，选目录和权限后开始 |
 | 首次安装 | 准备好下表中的 Node.js、PowerShell、Codex CLI 和 Ubuntu WSL2 后，解压到新目录，双击 [一键安装.cmd](windows/一键安装.cmd)。脚本检查基础镜像，缺少时下载并验证，注册主端插件后打开工作台。首次登记站点，请用「设置 → 站点与限额」。重新打开 Codex 即可派单 |
 | 先看界面 | 有 Node.js 24+ 和 PowerShell 7 即可双击 **启动本目录新版.cmd**，暂不安装插件和镜像 |
@@ -51,7 +57,7 @@ node .\relay.mjs collect $id
 
 首发单独计数。每轮 5 次仍遇到断流、503 等临时故障时，会按退避和站点等待要求再开一轮。每次尝试都可能计费。已发送的回复继续接收。模式变更从下一次模型请求生效。身份验证失败、明确额度耗尽、站点禁止重试时保留原因，等待处理。详见[故障处理](TROUBLESHOOTING.md#自动重试与手动恢复)。
 
-**继续和恢复**　工作台使用协议 43。兼容的旧终端会先完成当前答复、保存并核对副本，再由新版按原任务编号继续。遇到未核实的投递或执行，先查看回执。原终端中的未保存状态无法随进程迁移。
+**继续和恢复**　工作台使用协议 44。兼容的旧终端会先完成当前答复、保存并核对副本，再由新版按原任务编号继续。遇到未核实的投递或执行，先查看回执。原终端中的未保存状态无法随进程迁移。
 
 ## 常用入口
 
@@ -112,7 +118,7 @@ node.exe --check .\plugins\relay-workers\client.mjs
 
 双击解压根目录的 [打开子代理工作台.cmd](windows/打开子代理工作台.cmd)。启动器优先用 PowerShell 7，找不到时会尝试系统自带的 Windows PowerShell，沿用本机脚本执行策略。管理命令请用 PowerShell 7。仅查看工作台和起草任务可先跳过插件和 WSL。工作台地址只供本机使用。
 
-启动器优先打开已安装的 2.4.1、2.4.0 或 2.3.1 缓存。想直接从这次新解压的目录启动，可运行带 `-Local` 参数的启动器，核对控制台输出的版本和入口路径。
+启动器优先打开已安装的 2.5.0、2.4.2、2.4.1、2.4.x 或 2.3.1 缓存。想直接从这次新解压的目录启动，可运行带 `-Local` 参数的启动器，核对控制台输出的版本和入口路径。
 
 ```powershell
 .\Open-Workbench.ps1 -Local
@@ -169,7 +175,7 @@ node.exe --check .\plugins\relay-workers\client.mjs
 | 任务库、副本、本地记忆与监测记录 | 首次优先 `D:\CodexWorkersV2`，不适用时回到 `%LOCALAPPDATA%\CodexWorkersV2` | 可在「设置 → 保存位置与 WSL」迁到独立空目录。WSL 虚拟磁盘另行管理 |
 | 本机设置、客户端授权和存储位置记录 | `%LOCALAPPDATA%\CodexWorkersV2` | 随 Windows 用户保留 |
 | Windows DPAPI 密钥库 | `%LOCALAPPDATA%\CodexWorkerVaultV2` | 由 Windows DPAPI 按当前用户加密保存（`.dpapi` 与 `.bak`），不随任务目录迁移 |
-| 旧版 1.1.0 数据 | `%LOCALAPPDATA%\CodexWorkers` | 与 2.4.1 完全分开，互不覆盖 |
+| 旧版 1.1.0 数据 | `%LOCALAPPDATA%\CodexWorkers` | 与 2.5.0 完全分开，互不覆盖 |
 
 ## 文档导航
 

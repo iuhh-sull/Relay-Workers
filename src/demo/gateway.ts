@@ -7,7 +7,7 @@ import {runtime} from '../transport/retry.js';
 import {clientFor,catalog} from '../gateway.js';
 export {safeEnv,metric,route,catalog,errCode,observeSdk,recordUsage} from '../gateway.js';
 
-function summarize(input:string,examples:string[]=[]){
+function summarize(input:string,examples:string[]=[],english=false){
  let task=input;
  const marker='同站工作交接 v2。';
  if(input.startsWith(marker)&&!input.includes('\n最新用户输入\n')){
@@ -22,6 +22,14 @@ function summarize(input:string,examples:string[]=[]){
  task=task.split('\n最新用户输入\n').at(-1)!.split('\n任务要求：\n').at(-1)!;
  const values=[task,...examples].join('\n').match(/[+-]?(?:\d+\.\d+|\d+)/g)??[];
  const total=values.reduce((sum,n)=>sum+Number(n),0);
+ if(english){
+  const lines=['Local demo · Text statistics','Characters in this message · '+Array.from(task).length,'Numbers found · '+values.length];
+  if(examples.length)lines.push('Demo text files included · '+examples.length);
+  if(values.length)lines.push(Number.isFinite(total)?'Total '+Number(total.toPrecision(12))+'.':'The result is too large to display.');
+  else lines.push('Try asking for the sum of 3, 5 and 7.');
+  lines.push('Calculated locally without calling a model.');
+  return lines.join('\n');
+ }
  const lines=['本地演练 · 文字统计','本轮共 '+Array.from(task).length+' 个字符，找到 '+values.length+' 个数字。'];
  if(examples.length)lines.push('已包含 '+examples.length+' 个演练文字副本。');
  if(values.length){
@@ -42,7 +50,7 @@ const local:typeof fetch=async (url,init)=>{
  const last=body.input.at(-1);
  if(body.model!==p.model||body.stream!==true||last?.role!=='user'||typeof last.content!=='string')fail('请使用本地演练示例');
  await delay(300,undefined,{signal:init.signal??undefined});
- const text=summarize(last.content,body.examples);
+ const text=summarize(last.content,body.examples,body.englishDemo===true);
  const item={id:randomUUID(),type:'message',role:'assistant',content:[{type:'output_text',text}]};
  const response={id:randomUUID(),status:'completed',reasoning:body.reasoning,output:[item]};
  // Do not fabricate token or test receipts. The real parser commits this SSE.

@@ -301,6 +301,6 @@ test('每站独立 2 席，兼容模式接收超过 2 MiB 的多行流并告警�
  assert.equal(commits,1);assert.equal(r.meter.effort_conflict,true);assert.equal(r.summary,'已完成');
  configure({sites:{demo:{request_mib:2}}});
  await assert.rejects(send(body),/Compact/);assert.equal(sent,1);
- configure({sites:{demo:{request_mib:4,strict_effort:true}}});
+ configure({sites:{demo:{request_mib:4,strict_effort:true,effort_policy:'strict'}}});
  await assert.rejects(send(body),/强度冲突/);assert.equal(sent,2);assert.equal(commits,1);
 });

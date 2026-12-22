@@ -11,6 +11,8 @@ async function setup(t){
  const native=globalThis.fetch
  const f=await fixture([
   "export {localSites} from './src/application/sites.ts'",
+  "export {closeWindows} from './src/transport/window.ts'",
+  "export {shared} from './src/transport/circuit.ts'",
   "export {config} from './src/task-policy.ts'",
   "export {destination} from './src/config/site-access.ts'",
   "export {magpieCandidates,isMagpieImage,probeMagpie} from './src/runtime/magpie-host.ts'",
@@ -22,7 +24,7 @@ async function setup(t){
    baseURL:'http://127.0.0.1:3425/v1',endpoint_scope:'loopback',auth_mode:'none',
    upstream_gateway:true,confirmed_local:true,...fields})
  const info=(id='magpie')=>list().sites.find(s=>s.provider===id)?.magpie
- t.after(()=>{f.close();globalThis.fetch=native})
+ t.after(()=>{a.closeWindows();a.shared.close();f.close();globalThis.fetch=native})
  const count={probe:0,prepare:0,launch:0,pause:0}
  const host={
   async probe(){count.probe++;return count.launch?'listening':'closed'},
@@ -75,7 +77,7 @@ test('旧站点按名称识别，开关和自定义站点持久化，不变更�
   assert.equal(count.launch,1)
   assert.equal(info().status,'disabled')
   assert.equal(info('custom').status,'listening')
- }finally{other.closeStorage()}
+ }finally{other.closeWindows();other.shared.close();other.closeStorage()}
 })
 
 test('工作台与 MCP 并发只启动一次。存活但端口尚未打开的进程不会重复启动',async t=>{
@@ -95,7 +97,7 @@ test('工作台与 MCP 并发只启动一次。存活但端口尚未打开的进
   await a.startMagpie('magpie',{...host,probe:async()=>'closed'})
   assert.equal(count.launch,1)
   assert.equal(info().status,'unavailable')
- }finally{barrier.resolve();other.closeStorage()}
+ }finally{barrier.resolve();other.closeWindows();other.shared.close();other.closeStorage()}
 })
 
 test('真实回环 TCP 检查不发送任何数据，避开工作台端口，拒绝移交回环地址或命令',async t=>{
@@ -105,6 +107,7 @@ test('真实回环 TCP 检查不发送任何数据，避开工作台端口，拒
  listener.listen(0,'127.0.0.1')
  await once(listener,'listening')
  t.after(()=>listener.close())
+ listener.unref()
  const port=listener.address().port,baseURL='http://127.0.0.1:'+port+'/v1'
  register({baseURL})
  assert.equal(connections,0)

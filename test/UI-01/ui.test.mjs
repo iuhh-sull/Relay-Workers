@@ -3,12 +3,13 @@ import assert from 'node:assert/strict'
 import {build} from 'esbuild'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
+import {fileURLToPath} from 'node:url'
 
 const root=new URL('../../frontend/',import.meta.url)
 const html=readFileSync(new URL('index.html',root),'utf8')
-const options={write:false,bundle:true,platform:'browser',target:'es2022',absWorkingDir:root.pathname}
+const options={write:false,bundle:true,platform:'browser',target:'es2022',absWorkingDir:fileURLToPath(root)}
 const app=(await build({...options,entryPoints:['app.ts']})).outputFiles[0].text
-const bundle=(await build({...options,format:'esm',stdin:{resolveDir:root.pathname,
+const bundle=(await build({...options,format:'esm',stdin:{resolveDir:fileURLToPath(root),
   contents:['protocol','actions','view','terminal','timeline','memory','management','receipts','artifacts'].map(m=>`export * from './components/${m}.ts'`).join('\n')}})).outputFiles[0]
 const ui=await import('data:text/javascript;base64,'+Buffer.from(bundle.contents).toString('base64'))
 const detail={job_id:'job1',status:'running',task:'测试任务',event:29,revision:3,usage:{attempts:4,used:0},
@@ -31,6 +32,27 @@ function mock(t,handler) {
   })
   return calls
 }
+
+test('连接中断或返回残缺 JSON 时结果未知，不泄漏异常正文、不再发起写入',async t=>{
+  const errors=[new TypeError('fixture proxy detail'),new DOMException('fixture timeout','TimeoutError'),
+    new DOMException('fixture abort','AbortError'),null]
+  const send=t.mock.method(globalThis,'fetch',async()=>{
+    const error=errors.shift()
+    if(error)throw error
+    return new Response('{"raw":"private')
+  })
+  for(let i=1;i<=4;i++){
+    await assert.rejects(ui.action('local_images',{op:'build'}),err=>{
+      assert.equal(err.message,'尚未收到完整回执，操作结果未知')
+      assert.ok(err instanceof ui.UnconfirmedResponse)
+      return true
+    })
+    assert.equal(send.mock.callCount(),i)
+  }
+  send.mock.mockImplementation(async()=>Response.json({ok:false,error:'工作区已变化'},{status:409}))
+  await assert.rejects(ui.action('local_images',{op:'list'}),/工作区已变化/)
+  assert.equal(send.mock.callCount(),5)
+})
 
 test('独立浏览器 bundle，无远程资源或内联代码，静态元素编号唯一',()=>{
   assert.ok(app.includes('./updates'))
@@ -132,15 +154,15 @@ test('观察页没有终端输入和 resize，接管、归还、过期后仍按�
     constructor(options){this.options=options;term=this;this.cols=90;this.rows=25}
     loadAddon(){} open(){} focus(){} dispose(){} onData(cb){this.data=cb}
   }
-  globalThis.window={Terminal,FitAddon:{FitAddon:class {fit(){}}},setTimeout(fn){timers.push(fn)},clearTimeout(){}}
+  globalThis.window={Terminal,FitAddon:{FitAddon:class {fit(){} proposeDimensions(){return {cols:90,rows:25}}}},setTimeout(fn){timers.push(fn)},clearTimeout(){}}
   globalThis.ResizeObserver=class {observe(){}}
   t.after(()=>{delete globalThis.window;delete globalThis.ResizeObserver})
   const calls=mock(t,path=>path==='./control'?{generation:4,expiresAt:Date.now()+60000}:path==='./screen'?{live:true,n:0,items:[]}:{ok:true})
-  const view=new ui.ConsoleView({replaceChildren(){}},{},()=>{},assert.fail)
+  const view=new ui.ConsoleView({clientWidth:900,clientHeight:500,replaceChildren(){}},{},()=>{},assert.fail)
   view.open('job1',14)
   await tick()
   term.data('观察')
-  assert.deepEqual(calls,[['./screen',{id:'job1',after:0}]])
+  assert.deepEqual(calls,[['./screen',{id:'job1',after:0,viewport:{cols:90,rows:25,focused:false}}]])
   await view.acquire()
   timers.shift()()
   term.data('测试')
@@ -176,8 +198,9 @@ function desk() {
   class EventSource {constructor(url){assert.equal(url,'./updates');updates=this}}
   const data={job1:structuredClone(detail),job2:{...detail,job_id:'job2',task:'第二项',queue:[]}}
   const browser={document,queueMicrotask,history:{replaceState(){}},location:{hash:'',pathname:'/w/test/'},crypto,EventSource,
-    ResizeObserver:class {observe(){}},AbortSignal,matchMedia:()=>({matches:false}),
-    setInterval(){},setTimeout(fn,ms){timers.push({fn,ms});return timers.length},
+    ResizeObserver:class {observe(){}},AbortSignal,AbortController,performance,matchMedia:()=>({matches:false}),
+    setInterval(){},setTimeout(fn,ms){const timer={fn,ms};timers.push(timer);return timer},
+    clearTimeout(timer){const i=timers.indexOf(timer);if(i>=0)timers.splice(i,1)},
     async fetch(path,opts){
       const args=JSON.parse(opts.body)
       calls.push([path,args])
@@ -249,6 +272,30 @@ test('迟到详情不会替换当前任务或自动确认，翻页采用显式�
   assert.equal(calls.filter(([p])=>p==='./confirm').length,0)
 })
 
+test('历史领先时先补读当前详情，保留草稿，不把追问自动排队或发送',async()=>{
+  const {nodes,calls,timers,fire,data,responses}=desk()
+  await tick()
+  const job=data.job1
+  job.queue=[]
+  const version=job.event
+  const rows=[{cursor:1,text:'第一条',seq:1,generation:1,kind:'user'},{cursor:2,text:'第二条',seq:2,generation:1,kind:'assistant'}]
+  responses['./action']=q=>q.action==='conversation'?
+    q.through_event===version?{items:rows.slice(0,1),newer:true,more:false}:{items:rows,more:false}:{job_id:q.job_id}
+  fire('job','job1')
+  await tick()
+  nodes.message.value='仍是草稿'
+  nodes.message.oninput()
+  assert.doesNotMatch(nodes.content.innerHTML,/第二条/)
+  const pending=timers.filter(v=>v.ms<=500)
+  assert.equal(pending.length,1)
+  Object.assign(job,{event:version+1,status:'answered',reply:1,answer:'第二条'})
+  pending[0].fn()
+  await tick()
+  assert.match(nodes.content.innerHTML,/第二条/)
+  assert.deepEqual(calls.filter(([,q])=>q.action==='conversation').map(([,q])=>q.through_event),[version,version+1])
+  assert.equal(nodes.message.value,'仍是草稿')
+  assert.equal(calls.filter(([p,q])=>p==='./draft'||q.action==='worker_enqueue').length,0)
+})
 test('历史交互按游标恢复，保留重复提问，切换后旧回执无效',async t=>{
   const timeline=new ui.Timeline()
   let hold
@@ -298,7 +345,7 @@ test('按键过期后立即禁用，迟到的队列刷新不能重复投递',asy
   assert.equal(calls.filter(([key])=>key==='./draft').length,1)
 })
 test('截断 SSE 恢复后刷新时慢响应不饿死，保留下一次读取',async()=>{
-  const {fire,nodes,data,calls,responses,updates}=desk()
+  const {fire,nodes,calls,responses,updates,timers}=desk()
   await tick()
   let release
   responses['./detail']=()=>new Promise(r=>{release=r})
@@ -312,6 +359,10 @@ test('截断 SSE 恢复后刷新时慢响应不饿死，保留下一次读取',a
   release(detail)
   await tick()
   assert.match(nodes.content.innerHTML,/测试任务/)
+  const queued=timers.filter(({ms})=>ms>=60&&ms<=500)
+  assert.equal(queued.length,1)
+  queued[0].fn()
+  await tick()
   assert.equal(calls.filter(([key])=>key==='./detail').length,2)
 })
 

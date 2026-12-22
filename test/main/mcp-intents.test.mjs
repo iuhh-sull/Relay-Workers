@@ -11,9 +11,13 @@ import {sandbox,desk} from '../demo/helpers.mjs';
 const write=expected_version=>({expected_version,operation_id:randomUUID()});
 const provider='relaytest';
 const job={provider,approved_providers:[provider],task:'公开纯文字计算',classification:'public'};
-async function setup(t,full=false,deskArgs=[]){
+async function setup(t,full=false,deskArgs=[],projectBatch=false){
  const ctx=sandbox(t);
  fs.mkdirSync(path.join(ctx.root,'CodexWorkersV2'));
+ // Project tests request several concurrent starts. Do not depend on the
+ // previous synthetic task releasing one of the two default seats in time.
+ if(projectBatch)fs.writeFileSync(path.join(ctx.root,'CodexWorkersV2/scheduler.json'),
+  JSON.stringify({sites:{[provider]:{concurrency:8}}}));
  const profiles=JSON.parse(fs.readFileSync('test/fixtures/profiles.json','utf8'));
  profiles.providers={[provider]:{baseURL:'https://relaytest.example.test/v1',secret:'RELAY_TEST_API_KEY',model:'gpt-6.3-astra'}};
  fs.writeFileSync(path.join(ctx.root,'CodexWorkersV2/profiles.json'),JSON.stringify(profiles));
@@ -212,7 +216,8 @@ test('worker_control sync 只向自动授权的项目添加新文件，回执幂
  privateNames(receipt)
  const after=await detail(auto)
  assert.deepEqual(after.inputs.map(x=>x.file).sort(),[old,added].sort())
- assert.deepEqual(after.inputs.find(x=>x.file===old),before.inputs[0])
+ assert.equal(receipt.refreshed,1)
+ assert.notDeepEqual(after.inputs.find(x=>x.file===old),before.inputs[0])
  assert.ok(after.revision>before.revision)
  assert.deepEqual(await call('control',request),receipt)
  assert.equal((await detail(auto)).event,after.event)
@@ -223,7 +228,7 @@ test('worker_control sync 只向自动授权的项目添加新文件，回执幂
 })
 
 test('项目一次全开授权，复用时自动执行和搜索，单次可收紧且不扩大旧授权',async t=>{
- const {call,post}=await setup(t)
+ const {call,post}=await setup(t,false,[],true)
  const folder=fs.mkdtempSync(path.join(import.meta.dirname,'project-all-'))
  t.after(()=>fs.rmSync(folder,{recursive:true,force:true}))
  fs.writeFileSync(path.join(folder,'main.py'),'print(42)')
@@ -262,8 +267,38 @@ test('项目一次全开授权，复用时自动执行和搜索，单次可收�
  assert.equal(old.task_scope.network,'disabled')
 })
 
-test('信任工作区后一次导入项目说明，复用和同步遵守范围，取消信任恢复手选',async t=>{
+test('同号追问重取送达和当前状态，取消后仍能查询原回执，不重复入队',async t=>{
  const {call,post}=await setup(t)
+ const folder=fs.mkdtempSync(path.join(import.meta.dirname,'replay-'))
+ t.after(()=>fs.rmSync(folder,{recursive:true,force:true}))
+ fs.writeFileSync(path.join(folder,'main.py'),'print(3)')
+ const site=(await call('discover')).providers.find(p=>p.id===provider)
+ const grant={action:'local_workspace',op:'save',folder,bundle:'again',provider,destination:site.destination,access:'read'}
+ await post('action',{...grant,mode:'confirm',...write(0)})
+ const {job_id}=await call('run',{bundle:'again',task:'read only',operation_id:randomUUID()})
+ await post('action',{...grant,mode:'auto',...write(1)})
+ const params={job_id,message:'check again',operation_id:randomUUID(),wait_ms:0}
+ const first=await call('continue',params)
+ const replay=await call('continue',params)
+ assert.ok(first.message_id)
+ assert.equal(replay.message_id,first.message_id)
+ assert.equal(replay.deduplicated,true)
+ assert.equal(replay.event,first.event)
+ assert.deepEqual(replay.workspace_sync,first.workspace_sync)
+ assert.deepEqual(replay.project_sync,first.project_sync)
+ for(const key of ['status','next'])assert.equal(replay[key],first[key])
+ await post('cancel',{id:job_id})
+ const last=await call('continue',params)
+ const current=await call('inspect',{job_id})
+ assert.equal(last.status,'cancelled')
+ assert.equal(last.next,'worker_inspect')
+ assert.equal(last.message_id,first.message_id)
+ assert.equal(last.event,current.event)
+ await call('continue',{...params,operation_id:randomUUID()},true)
+})
+
+test('信任工作区后一次导入项目说明，复用和同步遵守范围，取消信任恢复手选',async t=>{
+ const {call,post}=await setup(t,false,[],true)
  const folder=fs.mkdtempSync(path.join(import.meta.dirname,'trusted-project-'))
  t.after(()=>fs.rmSync(folder,{recursive:true,force:true}))
  const add=(file,text='Project text')=>{
@@ -319,7 +354,7 @@ test('信任工作区后一次导入项目说明，复用和同步遵守范围�
 })
 
 test('首次派单可限定文件，复用或更新授权不扩到目录，清单外文件与全量同步均被拒绝',async t=>{
- const {call,post}=await setup(t)
+ const {call,post}=await setup(t,false,[],true)
  const folder=fs.mkdtempSync(path.join(import.meta.dirname,'scoped-project-'))
  t.after(()=>fs.rmSync(folder,{recursive:true,force:true}))
  const {provider}=job,bundle='file-list',task='Check Blender mesh'

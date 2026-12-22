@@ -21,5 +21,5 @@ export function taskScope(j:Job){
  const copy_binding=j.bundle&&selected?.length&&selected.every(f=>f.sha256)?copyBinding(j.bundle,selected):undefined;
  return {version:1,...(copy_binding?{copy_binding}:{}),classification:j.classification,workspace:j.workspace,
   tools:j.tools,network:j.network,fallback:j.fallback,approved_providers:j.approved_providers,
-  ...(j.command_review?{command_review:true}:{}),access:access(j)||'text',file_access:j.file_access,timeout:j.timeout,max_turns:j.max_turns,token_budget:j.token_budget};
+  ...(j.command_review?{command_review:true}:{}),access:access(j)||'text',file_access:j.file_access,timeout:j.timeout,max_turns:j.max_turns,token_budget:j.token_budget,...(j.token_reservation!==undefined?{token_reservation:j.token_reservation}:{})};
 }

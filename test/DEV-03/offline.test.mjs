@@ -111,7 +111,7 @@ test('新任务按助手版本与来源冻结 CLI 参数，SDK 不误用 CLI 窗
  assert.ok(s.conflicts.some(c=>c.key==='model'&&c.from==='project'&&c.to==='assistant'));
  assert.equal(resolved.config_version,undefined);
  const {execFileSync}=await import('node:child_process');
- const args=JSON.parse(execFileSync('python3',['-I','-B','-c',[
+ const args=JSON.parse(execFileSync(process.platform==='win32'?'python':'python3',['-I','-B','-c',[
   "import json, sys, runpy",
   "args=runpy.run_path('release/runtime/sandbox/client.py')['arguments']",
   "print(json.dumps(args(json.load(sys.stdin), 0, 'mock')))"
@@ -202,7 +202,7 @@ test('隔离 CLI 参数生成只读检查，无服务或客户端启动',async()
   "args=runpy.run_path('release/runtime/sandbox/client.py')['arguments']",
   "print(json.dumps([args({'model':'mock','effort':level},0,'fixture') for level in ['ultra','persistent','mock_v2']]))"
  ].join('\n');
- const generated=JSON.parse(execFileSync('python3',['-I','-B','-c',script],{encoding:'utf8'}));
+ const generated=JSON.parse(execFileSync(process.platform==='win32'?'python':'python3',['-I','-B','-c',script],{encoding:'utf8'}));
  for(const [i,level] of ['ultra','persistent','mock_v2'].entries()){
   assert.ok(generated[i].includes('model_reasoning_effort='+JSON.stringify(level)));
   assert.ok(generated[i].includes('features.plugins=false'));

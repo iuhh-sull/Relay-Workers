@@ -91,6 +91,7 @@ export function revised(r:RecordJob,changes:Changes,operation:string,live=false)
   delete c.oom;
  }
  next.job.max_turns=max_turns;
+ if(token_budget!==prior.token_budget)next.job.token_reservation??=prior.token_budget;
  next.job.token_budget=token_budget;
  if(idle!==prior.idle||idle_minutes!==prior.idle_minutes){
   next.job.continuity={...next.job.continuity,idle,idle_minutes};
@@ -104,7 +105,12 @@ export function revised(r:RecordJob,changes:Changes,operation:string,live=false)
  }
  if(profile)c.instructionProfile=profile;
  else delete c.instructionProfile;
- if(!live)next.revision++;
+ if(!live){
+  next.revision++;
+  // A restart follows any hot-applied reminder change. Rebase the
+  // absolute reminder on wake, even if only the model remains pending.
+  delete c.deadline;
+ }
  delete c.prepared;
  if(c.binding)c.binding=bindingFingerprint(next);
  c.processSettings={operation,fields:Object.keys(changes),at:Date.now()};

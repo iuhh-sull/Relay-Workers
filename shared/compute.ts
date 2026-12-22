@@ -3,7 +3,7 @@
 export type Device='off'|'cpu'|'auto'|'cuda'|'optix'|'hybrid'
 export type Agents={max_threads:number,max_depth:number,concurrency:number}
 export type Compute={
- memory_gib:number,cpu_percent:number,cpu_auto?:boolean,disk_mib:number,
+ memory_gib:number,cpu_percent:number,cpu_auto?:boolean,disk_mib:number,prepare_tools?:boolean,
  image:string,revision?:string,gpu_access?:boolean,packages?:boolean,package_hosts?:string[],workspace_cli?:boolean,gpu:Device,vram_mib:number,agents:Agents
 }
 export type ComputeInput=Partial<Omit<Compute,'agents'>>&{agents?:Partial<Agents>}
@@ -32,6 +32,7 @@ export function newWorkspaceCompute(input?:ComputeInput):ComputeInput{
 export function presetProfile(preset:Preset):Compute{
  const autonomous=preset==='autonomous'||preset==='all_allow'
  return {...baseline,memory_gib:({review:2,standard:4,autonomous:8,all_allow:32})[preset],
+  ...(preset==='all_allow'?{prepare_tools:true}:{}),
   workspace_cli:preset!=='review',gpu_access:preset==='all_allow',packages:preset==='all_allow',
   cpu_auto:autonomous,gpu:preset==='all_allow'?'auto':'off',
   agents:autonomous?{max_threads:3,max_depth:1,concurrency:3}:{...baseline.agents}}
@@ -41,7 +42,7 @@ export function presetProfile(preset:Preset):Compute{
 // grant. A read-only review can still inherit the image and its CPU budget.
 export function commandProfile<T extends ComputeInput>(input:T,allowed:boolean):T{
  if(allowed||!(input.workspace_cli||input.packages||input.gpu_access||input.gpu&&input.gpu!=='off'||input.vram_mib))return input
- return {...input,workspace_cli:false,packages:false,gpu_access:false,gpu:'off',vram_mib:0}
+ return {...input,prepare_tools:undefined,workspace_cli:false,packages:false,gpu_access:false,gpu:'off',vram_mib:0}
 }
 export function commandNetwork(profile:ComputeInput|undefined,loopback:boolean,automatic:boolean){
  if(automatic&&profile?.packages)return 'packages'

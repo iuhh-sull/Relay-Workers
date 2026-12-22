@@ -388,14 +388,19 @@ function sourceReferences(text:string,name:string){
   const fragment=start+tail.length===text.length&&!tail.trim();
   return packageEntry||fragment?' '.repeat(key.length):key;
  });
- if(name&&!/\.(?:[cm]?[jt]sx?|vue|svelte)$/i.test(name))return text;
+ const python=/\.pyi?$/i.test(name);
+ if(name&&!python&&!/\.(?:[cm]?[jt]sx?|vue|svelte)$/i.test(name))return text;
  // Blank the recognised span only for the classifier. The original copy
  // and outbound bytes remain intact, as do offsets and all adjacent fields.
  let end=0;
  const fragments:string[]=[];
  for(const m of text.matchAll(codeField)){
   const from=m.index+m[0].length;
-  const value=codeValue.exec(text.slice(from,from+1024))?.[0];
+  const rhs=text.slice(from,from+1024);
+  // Only a single property read, or a form lookup with no default. Keep
+  // inline strings, concatenations and adjacent assignments in the scan.
+  const value=(python?/^(?:request\.)?form\.get\([ \t]*["'](?:password|passwd|secret|api_key|token)["'][ \t]*\)/i.exec(rhs):
+   codeValue.exec(rhs))?.[0]??(name?/^[a-zA-Z_$][\w$]*(?:\.[a-zA-Z_$][\w$]*){1,5}/.exec(rhs)?.[0]:undefined);
   if(!value)continue;
   const to=from+value.length;
   const tail=text.slice(to,to+512);
@@ -411,11 +416,14 @@ function sourceReferences(text:string,name:string){
  }
  return end?fragments.join('')+text.slice(end):text;
 }
-function credentialOffset(text:string,sourceName?:string){
- if(text.search(credential)===-1)return -1;
+function credentialView(text:string,sourceName?:string){
  if(sourceName!==undefined)text=sourceReferences(text,sourceName);
  const blank=(v:string)=>' '.repeat(v.length);
- return text.replace(placeholder,blank).replace(shortColumn,blank).search(credential);
+ return text.replace(placeholder,blank).replace(shortColumn,blank);
+}
+function credentialOffset(text:string,sourceName?:string){
+ if(text.search(credential)===-1)return -1;
+ return credentialView(text,sourceName).search(credential);
 }
 export function hasCredential(text:string){
  return text.search(privateBlock)!==-1||credentialOffset(text)!==-1;
@@ -500,6 +508,23 @@ export function locationAt(text:string,index:number){
  let line=1;
  for(let i=0;i<prefix.length;i++)if(prefix.charCodeAt(i)===10)line++;
  return {line,column:index-prefix.lastIndexOf('\n')};
+}
+// Called only for material already flagged by copyFinding. Offsets are
+// UTF-16 units so the local browser can highlight without parsing markup.
+export function reviewRanges(text:string,file:string,limit=2048){
+ const spans:{start:number,end:number}[]=[];
+ function add(start:number,length:number){
+  if(spans.length>=limit)return false;
+  spans.push({start,end:start+length});
+  return true;
+ }
+ const homes=text.replace(addresses,x=>loopbackExample(x)?' '.repeat(x.length):x);
+ for(const [view,pattern] of [[homes,privateHome],[text,privateBlock],[credentialView(text,file),credential]] as const){
+  for(const m of view.matchAll(pattern))if(!add(m.index,m[0].length))return;
+ }
+ for(const m of text.matchAll(addresses))if(!loopbackExample(m[0])&&privateTarget(m[0])&&!add(m.index,m[0].length))return;
+ for(const {pos,part} of identities(text,file))if(!add(pos,part.length))return;
+ return spans.sort((a,b)=>a.start-b.start||b.end-a.end);
 }
 export function copyFinding(s:string,mask=false,name=''){
  const finding=<K extends string>(kind:K,offset:number)=>({kind,...locationAt(s,offset)});

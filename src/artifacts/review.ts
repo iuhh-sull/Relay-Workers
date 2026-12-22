@@ -9,7 +9,8 @@ import {stripVTControlCharacters} from 'node:util';
 import {z} from 'zod';
 import {createTwoFilesPatch} from 'diff';
 import {checkText,clean,fail,inputs,safeName,textFile,type Files} from '../policy.js';
-import {dir,snapshot,type RecordJob} from '../state.js';
+import {answerInputLayers,dir,snapshot,type RecordJob} from '../state.js';
+import {syncedSince} from '../runtime/workspace-sync-state.js';
 import {decisionFor} from './outcome.js';
 import {changesArchive} from './archive.js';
 
@@ -105,16 +106,49 @@ export function exportedArtifact(r:RecordJob,request:unknown){
  return openExport(r,q).read(q.file,q.sha256);
 }
 
+// A synchronization can extend the task after the answer has been sealed.
+// The first such publication pins the prefix against which it was exported.
+export function answerBase(r:RecordJob,current:Files,lazy=false,count=answerInputLayers(r)){
+ if(count===undefined)return current;
+ const layers=r.context?.workspaceLayers??[];
+ if(!Number.isSafeInteger(count)||count<0||count>layers.length)fail('答复输入版本无效');
+ if(count===layers.length)return current;
+ return snapshot({...r,context:{...r.context,workspaceLayers:layers.slice(0,count)}},{lazy});
+}
+
 // Reconstruct a separate copy. Never trust the path in a worker response or apply a patch.
 export function inspect(r:RecordJob,base:Files){
  return reconstruct(r,base,false);
+}
+// Verify every historical artifact (even superseded ones), then replay
+// only changes that were not replaced by an accepted synchronization.
+export function currentCopy(r:RecordJob,base:Files){
+ return resumeCopy(r,base,false);
+}
+function resumeCopy(r:RecordJob,base:Files,offline:boolean){
+ const count=answerInputLayers(r);
+ const input=answerBase(r,base,!!r.result?.patch_sha256||!r.result?.patch,count);
+ const verified=reconstruct(r,input,offline);
+ if(count===undefined||input===base)return verified;
+ const newer=syncedSince(r,count);
+ const changes=verified.changes.filter(c=>!newer.has(c.file));
+ const files:Files=new Map(base);
+ for(const {file,status} of changes){
+  if(status==='deleted')files.delete(file);
+  else{
+   const bytes=verified.files.get(file);
+   if(bytes)files.set(file,bytes);
+  }
+ }
+ if(verified.files.copy_report)files.copy_report=verified.files.copy_report;
+ return {...verified,files,changes};
 }
 // File integrity and answer acceptance are separate. Offline continuation
 // can consume the sealed files of a stopped turn without certifying its tests.
 export function interruptedExport(r:RecordJob,base:Files){
  if(r.status!=='interrupted'||r.pid||!r.result?.manifest_sha256||!r.result?.folder)
   fail('缺少可核对的离线成果清单');
- const {files,unverified}=reconstruct(r,base,true);
+ const {files,unverified}=resumeCopy(r,base,true);
  if(unverified.length)fail(unverified[0]);
  return files;
 }
@@ -184,7 +218,7 @@ function reconstruct(r:RecordJob,base:Files,offline:boolean){
 }
 
 export function followupCopy(r:RecordJob,base=snapshot(r)){
- const {files,unverified}=inspect(r,base);
+ const {files,unverified}=currentCopy(r,base);
  if(unverified.length)fail(unverified[0]);
  // A registered project is bound to the reviewed encrypted snapshot.
  // Later host edits must neither enter nor invalidate the sleeping copy.
@@ -316,7 +350,7 @@ function testsFor(r:RecordJob){
 }
 
 export function review(r:RecordJob,commands:string[]=[],scope?:string[]){
- const base=snapshot(r);
+ const base=answerBase(r,snapshot(r));
  commands.forEach(checkText);
  const {files,changes,unverified,patch_sha256,manifest_sha256}=inspect(r,base);
  if(r.result?.patchSkipped)unverified.push('补丁未覆盖全部变更');

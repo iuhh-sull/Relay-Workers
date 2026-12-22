@@ -22,7 +22,8 @@ let m;
 const before=globalThis.fetch;
 globalThis.fetch=()=>{throw Error('No network allowed')};
 after(()=>{
- m?.closeStorage();globalThis.fetch=before;delete globalThis.transferTest;
+ m?.closeWindows();m?.shared.close();m?.closeStorage();
+ globalThis.fetch=before;delete globalThis.transferTest;
  if(initial===undefined)delete process.env.LOCALAPPDATA;else process.env.LOCALAPPDATA=initial;
  fs.rmSync(root,{recursive:true,force:true});
 });
@@ -37,7 +38,7 @@ const fixture={
   return client;
  };`,
  box:`export class Box{
-  info(){return {available:['codex','codex-code-mode-host']}}
+  info(){return {image:'default',image_revision:'image.transfer',available:['codex','codex-code-mode-host']}}
   stage(files){globalThis.transferTest.staged=files}
   ask(q){return globalThis.transferTest.ask(q)}
   collect(){return globalThis.transferTest.staged}
@@ -49,7 +50,9 @@ await build({
  stdin:{resolveDir:process.cwd(),contents:[
   'application/transfer','attend','state','handoff','limits','orchestration/control'
  ].map(p=>'export * from "./src/'+p+'.ts"').join('\n')+
- '\nexport {jobInput,config,state,save} from "./src/policy.ts";'},
+  '\nexport {jobInput,config,state,save} from "./src/policy.ts";'+
+  '\nexport {closeWindows} from "./src/transport/window.ts";'+
+  '\nexport {shared} from "./src/transport/circuit.ts";'},
  bundle:true,packages:'external',platform:'node',format:'esm',outfile:bundle,
  plugins:[{name:'fake-sites',setup(b){
   b.onResolve({filter:/\/(gateway|box)\.js$/},a=>path.dirname(path.resolve(a.resolveDir,a.path))===path.resolve('src')?
@@ -261,6 +264,7 @@ test('再次中断时必须重新选择目标和材料，只继承原目标与�
  const third=m.read(m.localTransfer(decision(p2)).handoff.id);
  assert.equal(m.snapshot(third).size,0);
  assert.equal(third.job.token_budget,458);
+ assert.equal(third.job.token_reservation,500);
  assert.equal(third.job.max_turns,6);
  assert.equal(third.context.deadline,r.context.deadline);
  assert.deepEqual(list(r).history.map(item=>item.job_id),[r.id,next.id,third.id]);
@@ -269,8 +273,14 @@ test('再次中断时必须重新选择目标和材料，只继承原目标与�
  cancel(third.id);
 });
 
+test('接力保留预留量，不会重新启用已关闭的交互提醒',()=>{
+ const r=create(undefined,{token_budget:0,token_reservation:100});
+ const next=m.read(m.localTransfer(decision(preview(r))).handoff.id);
+ assert.equal(next.job.token_reservation,100);
+ assert.equal(next.job.token_budget,0);
+});
 test('本人确认的范围只有在 Enter 后交给模拟目标站一次，原队列留存，前后结果分站计量',async()=>{
- const r=create(new Map([['one.txt',Buffer.from('已选')],['other.txt',Buffer.from('未选材料')]]));
+ const r=create(new Map([['one.txt',Buffer.from('已选')],['other.txt',Buffer.from('未选材料')]]),{token_reservation:100});
  r.status='interrupted';r.result={answer:'原站进度',partial:true};m.persist(r);
  m.enqueue(r.id,'不应投递的待发消息',randomUUID());
  const p=preview(r,{files:['one.txt'],note:'第一个步骤已核对'});
@@ -280,6 +290,7 @@ test('本人确认的范围只有在 Enter 后交给模拟目标站一次，原�
  assert.equal(receipt.delivered,false);
  assert.equal(next.job.file_access,'read');
  assert.equal(next.job.token_budget,469);
+ assert.equal(next.job.token_reservation,100);
  assert.equal(next.job.max_turns,7);
  assert.equal(next.model,'fixed');assert.equal(next.job.effort,'high');
  assert.deepEqual(next.job.approved_providers,['beta']);
@@ -314,6 +325,7 @@ test('本人确认的范围只有在 Enter 后交给模拟目标站一次，原�
  await start(id);
  const done=m.read(id);
  assert.equal(done.status,'completed',done.error);
+ assert.equal(done.compute.revision,'image.transfer');
  assert.deepEqual([...live.staged.keys()],['one.txt']);
  assert.equal(done.result.answer,'目标站答复');
  assert.deepEqual(m.localTransfer(q),receipt);

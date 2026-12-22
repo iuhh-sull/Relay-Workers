@@ -40,14 +40,14 @@ export function level(s:Selection){
 export function boxDefinitions(s:Selection,declared:readonly BoxName[]=boxNames){
  return activeNames(s,declared).filter(isBox).filter(name=>declared.includes(name)).map(name=>{
   const fields:Record<string,string>=name==='list_files'||name==='view_image'?{path:'string'}:
-   name==='read_file'?{path:'string',start_line:'integer',end_line:'integer',start_column:'integer'}:
+   name==='read_file'?{path:'string',start_line:'integer',end_line:'integer',start_column:'integer',page_version:'string'}:
    name==='write_file'?{path:'string',text:'string'}:
    name==='apply_patch'?{patch:'string'}:
    name==='edit_file'?{path:'string',old_text:'string',new_text:'string'}:
    {[s.run==='confirm'?'argv':'command']:s.run==='confirm'?'array':'string',seconds:'integer',timeout:'integer',cwd:'string'};
   const required=name==='list_files'?[]:name==='read_file'?['path']:name==='run'?[s.run==='confirm'?'argv':'command']:Object.keys(fields);
   const parameters={type:'object',additionalProperties:false,required,
-   properties:Object.fromEntries(Object.entries(fields).map(([k,type])=>[k,type==='array'?{type,items:{type:'string'},minItems:1,maxItems:256}:
+   properties:Object.fromEntries(Object.entries(fields).map(([k,type])=>[k,k==='page_version'?{type,pattern:'^[a-f0-9]{64}$'}:type==='array'?{type,items:{type:'string'},minItems:1,maxItems:256}:
     type==='integer'?name==='run'?{type,minimum:0,maximum:604800}:{type,minimum:1,maximum:33554433}:{type}]))};
   return {name,parameters,scope:name==='run'?'exec':['write_file','edit_file','apply_patch'].includes(name)?'write':'read',location:'isolated-copy' as const};
  });
@@ -76,6 +76,7 @@ export function describeTools(s:Selection,declared:readonly BoxName[]=boxNames,n
   (dynamic?'隔离副本可在同一次调用里用上一步结果作为下一步工具参数，支持变量、条件、循环、数组和字符串处理。例：const r=await tools.exec_command({cmd:"ls"});text(r.output.trim())。独立命令和只读工具可用 Promise.all 并行调用。修改同一文件、依赖前一步结果或操作同一个终端时请依次 await。已授权的搜索使用公开关键词。失败前的步骤可能已完成，请勿重放。':
    '参数用静态对象，可用 const、字符串拼接和 for…of 遍历固定数组。工具结果不能直接作参数。')+'可用的副本工具有 '+
   local.join('、')+'。路径相对 /work，行列从 1 起，end_line 含末行。'+
+  (s.read_file&&declared.includes('read_file')?'read_file 分页优先按返回的 resume 全部参数续读。收到 page_changed 时丢弃旧页，从原范围重读。旧版仅返回 next 坐标，不要添加 page_version。':'')+
   (activeNames(s,declared).includes('edit_file')?'edit_file 只替换唯一匹配。':'')+
   (s.run!=='off'?'seconds 与 timeout 二选一。':''):
   '当前没有副本工具。',s.web_search?'允许公开网页检索，不传私有内容。':'不使用联网检索。'].join('');

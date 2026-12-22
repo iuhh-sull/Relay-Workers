@@ -5,12 +5,14 @@ import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {ptyFixture,until} from './pty-fixture.mjs'
 
-test('工作台同步只添加新文件，保留原任务、官方 CLI 和同名修改',{timeout:30000},async t=>{
+test('工作台同步新增和安全刷新，保留原任务、官方 CLI 和双方不同修改',{timeout:30000},async t=>{
  const f=await ptyFixture(t)
  const folder=fs.mkdtempSync(path.join(import.meta.dirname,'project-hot-'))
  t.after(()=>fs.rmSync(folder,{recursive:true,force:true}))
  const file=(where,name)=>path.join(where,name)
  fs.writeFileSync(file(folder,'original.txt'),'first')
+ fs.writeFileSync(file(folder,'both.txt'),'first')
+ fs.writeFileSync(file(folder,'unchanged.txt'),'first')
  const provider='fixture',bundle='live-copy'
  const {destination}=f.api.localWorkspace({op:'list'}).sites.find(x=>x.provider===provider)
  const save={op:'save',provider,bundle,folder,access:'exec',public_search:true,mode:'auto',destination}
@@ -24,6 +26,8 @@ test('工作台同步只添加新文件，保留原任务、官方 CLI 和同名
  const {page}=await f.open('同步文件')
  const blob=Buffer.alloc(2*1024**2+23,77)
  fs.writeFileSync(file(folder,'original.txt'),'changed on host')
+ fs.writeFileSync(file(f.work,'both.txt'),'worker edit')
+ fs.writeFileSync(file(folder,'both.txt'),'host edit')
  fs.writeFileSync(file(f.work,'keep.txt'),'keep worker output')
  fs.writeFileSync(file(folder,'keep.txt'),'other version on host')
  fs.writeFileSync(file(folder,'new.txt'),'new file')
@@ -38,11 +42,16 @@ test('工作台同步只添加新文件，保留原任务、官方 CLI 和同名
   const d=await detail()
   assert.equal(d.workspace_sync.state,'done')
   assert.equal(d.workspace_sync.added,3)
-  assert.deepEqual(d.workspace_sync.conflicts,['keep.txt'])
+  assert.equal(d.workspace_sync.refreshed,1)
+  assert.deepEqual(d.workspace_sync.conflicts.toSorted(),['both.txt','keep.txt'])
   assert.deepEqual(fs.readFileSync(file(f.work,'model.bin')),blob)
   assert.equal(fs.readFileSync(file(f.work,'new.txt'),'utf8'),'new file')
   assert.equal(fs.statSync(file(f.work,'empty.txt')).size,0)
-  assert.equal(fs.readFileSync(file(f.work,'original.txt'),'utf8'),'first')
+  assert.equal(fs.readFileSync(file(f.work,'original.txt'),'utf8'),'changed on host')
+  assert.equal(fs.readFileSync(file(folder,'original.txt'),'utf8'),'changed on host')
+  assert.equal(fs.readFileSync(file(f.work,'unchanged.txt'),'utf8'),'first')
+  assert.equal(fs.readFileSync(file(f.work,'both.txt'),'utf8'),'worker edit')
+  assert.equal(fs.readFileSync(file(folder,'both.txt'),'utf8'),'host edit')
   assert.equal(fs.readFileSync(file(f.work,'keep.txt'),'utf8'),'keep worker output')
   assert.equal(fs.readFileSync(file(folder,'keep.txt'),'utf8'),'other version on host')
   assert.equal(f.pid(),pid)

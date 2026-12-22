@@ -12,7 +12,8 @@ import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 const root=fs.mkdtempSync(path.resolve('test/DEV-05/local-'));
 const old=process.env.LOCALAPPDATA;
 process.env.LOCALAPPDATA=root;
-after(()=>{
+after(async()=>{
+ await client.close();await m.server.close();m.shared.close();m.closeWindows();m.closeStorage();
  if(old===undefined)delete process.env.LOCALAPPDATA;else process.env.LOCALAPPDATA=old;
  fs.rmSync(root,{recursive:true,force:true});
 });
@@ -30,7 +31,7 @@ const mocks={
  gateway:'export const currentDeskPort=()=>undefined,safeEnv='+disabled+',health='+disabled+',metric=()=>({cooldown:0,requestsRemaining:17,remaining:111,success:3,errors:1,ms:89,attempts:4,retries:1}),route=j=>j.approved_providers',
  box:'export const inspectBox='+disabled,
  attend:'export const attend='+disabled,
- panel:'export const panel=async()=>"mock://desk",serveDesk='+disabled+',stopPanel='+disabled
+ panel:'export const panel=async()=>"mock://desk",serveDesk='+disabled+',stopPanel='+disabled+',followProject='+disabled
 };
 const source=await build({
  stdin:{contents:`export {server} from './src/main.ts';
@@ -38,17 +39,22 @@ const source=await build({
  export * from './src/interfaces/wait.ts';
  export * from './src/orchestration/scheduler.ts';
  export * from './src/state.ts';
+ export {shared} from './src/transport/circuit.ts';
+ export {closeWindows} from './src/transport/window.ts';
  export {bindAppServer} from './src/runtime/connections.ts';
  export {save,inputs,jobInput,state} from './src/policy.ts';`,resolveDir:process.cwd(),loader:'ts'},
  bundle:true,platform:'node',format:'esm',write:false,
  define:{'process.env.RELAY_MCP_PROFILE':JSON.stringify('full'),'import.meta.url':JSON.stringify(pathToFileURL(path.join(root,'offline.mjs')).href)},
  plugins:[{name:'offline',setup(b){
-  b.onResolve({filter:/^(?:@modelcontextprotocol\/sdk\/|zod$|diff$)/},a=>({path:import.meta.resolve(a.path),external:true}));
+  b.onResolve({filter:/^(?:@modelcontextprotocol\/sdk\/|zod$|diff$|ws$)/},a=>({path:import.meta.resolve(a.path),external:true}));
   b.onResolve({filter:/\/(automatic|gateway|box|attend|panel)\.js$/},a=>({path:path.basename(a.path,'.js'),namespace:'offline'}));
   b.onLoad({filter:/.*/,namespace:'offline'},a=>({contents:mocks[a.path]}));
-  b.onLoad({filter:/\/src\/main\.ts$/},a=>({
-   contents:fs.readFileSync(a.path,'utf8').replace(/main\(\)\.catch[\s\S]*$/,'export {server};'),loader:'ts'
-  }));
+  b.onLoad({filter:/[\\/]src[\\/]main\.ts$/},a=>{
+   const source=fs.readFileSync(a.path,'utf8');
+   const entry=/^if\(!isMainThread\)serveDeskIO\(\);[\r\n]+else main\(\)\.catch[^\n]+$/m;
+   assert.match(source,entry);
+   return {contents:source.replace(entry,'export {server};'),loader:'ts'}
+  });
  }}]
 });
 const url='data:text/javascript;base64,'+Buffer.from(source.outputFiles[0].contents).toString('base64');
@@ -58,7 +64,6 @@ const client=new Client({name:'offline-05',version:'1'});
 const [front,back]=InMemoryTransport.createLinkedPair();
 await m.server.connect(back);
 await client.connect(front);
-after(async()=>{await client.close();await m.server.close();m.closeStorage()});
 const call=async(name,args={})=>{
  const res=await client.callTool({name,arguments:args});
  if(res.isError)throw Error(res.content[0].text);
@@ -71,7 +76,8 @@ const write=r=>({job_id:r.id,operation_id:randomUUID(),expected_version:m.read(r
 
 test('真实 MCP 内存传输、工具清单和旧入口兼容',async()=>{
  const names=(await client.listTools()).tools.map(x=>x.name);
- assert.equal(new Set(names).size,35);
+ assert.equal(new Set(names).size,40);
+ for(const name of ['worker_run','worker_continue','worker_collect'])assert.ok(names.includes(name));
  for(const key of Object.keys(m.actions))assert.ok(names.includes(key));
  assert.deepEqual((await call('worker_list')).jobs,[]);
  assert.deepEqual(await m.action('worker_components',{op:'list'}),await call('worker_components',{action:'list'}));

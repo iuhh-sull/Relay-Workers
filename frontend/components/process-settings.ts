@@ -45,7 +45,7 @@ function fields(s:State){
     <textarea rows="4" maxlength="32768" name="agents" aria-label="AGENTS.md"></textarea>
     <div id="taskSkills"></div><button type="button" id="addTaskSkill">${text('添加技能','Add skill')}</button>
    </details>`:''}
-  <details><summary>${text('预算与空闲休眠','Budget and auto-sleep')}</summary>
+  <details><summary>${text('提醒与空闲休眠','Reminders and auto-sleep')}</summary>
    <small>${text('达到提醒值后终端继续运行。填 0 可关闭对应提醒。','The terminal stays open when a reminder is reached. Enter 0 to turn it off.')}</small>
    <p>${text('已用','Used')} · ${e(s.turns)} ${text('轮','turns')} · ${e(s.used)} Tokens</p>
    <div class="grid">${num('max_turns',0,100000)}${num('token_budget',0,50000000)}${num('timeout',0,604800)}</div>

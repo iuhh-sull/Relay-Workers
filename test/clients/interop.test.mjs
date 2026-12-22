@@ -13,6 +13,7 @@ import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {plugin,sandbox,desk,until} from '../demo/helpers.mjs';
 
 const cli=path.join(plugin,'client.mjs');
+const {version}=JSON.parse(fs.readFileSync(path.resolve('package.json'),'utf8'));
 const docs=fs.existsSync(path.resolve(plugin,'../../clients/policy.example.json'))?
   path.resolve(plugin,'../../clients'):path.resolve('release/clients');
 const sample=JSON.parse(fs.readFileSync(path.join(docs,'policy.example.json')));
@@ -42,7 +43,7 @@ function readConfig(ctx,name) {
   assert.equal(out.status,0,out.stderr);
   if(name.startsWith('codex')){
     const py='import json,tomllib,sys;print(json.dumps(tomllib.loads(sys.stdin.buffer.read().decode("utf-8"))))';
-    const parsed=JSON.parse(execFileSync('python3',['-B','-c',py],{input:out.stdout,env:ctx.env}));
+    const parsed=JSON.parse(execFileSync(process.platform==='win32'?'python':'python3',['-B','-c',py],{input:out.stdout,env:ctx.env}));
     const schema=JSON.parse(fs.readFileSync('src/config/codex-0.177.4.json'));
     const validate=new Ajv({strict:false,validateFormats:false}).compile({
       definitions:schema.definitions,...schema.properties.mcp_servers
@@ -93,7 +94,7 @@ async function launch(t,ctx,name) {
   const client=new Client({name:'another-client',version:'1.0'});
   await client.connect(transport);
   t.after(()=>client.close());
-  assert.deepEqual(client.getServerVersion(),{name:'relay-restricted',version:'2.3.1'});
+  assert.deepEqual(client.getServerVersion(),{name:'relay-restricted',version});
   const tools=async()=>(await client.listTools()).tools;
   const list=await tools();
   assert.deepEqual(list.map(x=>x.name),ctx.data.entries[name].tools);

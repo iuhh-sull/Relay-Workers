@@ -201,7 +201,7 @@ export function workspaceFlow(host:Host){
     if(draft)check(draft)
     const duplicate=proposal&&list.items.find(w=>w.folder===proposal.folder&&(!proposal.bundle||w.bundle===proposal.bundle))
     const available=draft?list.items.filter(w=>w.assistant_id===who&&w.provider===where&&(!draft.project||draft.project===w.bundle)&&
-      (draft.role!=='reviewer'||w.access==='read')):[]
+      (draft.role!=='reviewer'||w.access==='read'||w===duplicate&&draft.level==='read')):[]
     const matched=available.find(w=>w===duplicate&&w.access===proposal?.access&&w.mode===proposal.mode&&!!w.public_search===!!proposal.public_search)
     const level=draft?.role==='reviewer'?'read':existing?.access??proposal?.access??(draft?(draft.level||'read'):'exec')
     const mode=existing?.mode??proposal?.mode??(draft?'confirm':'auto')
@@ -238,7 +238,7 @@ export function workspaceFlow(host:Host){
       ${proposedFiles?`<label>仅导入指定文件<textarea id="workScope" rows="3" readonly data-user-content>${e(proposedFiles.join('\n'))}</textarea></label>
         <small>此任务只使用清单内的文件。新工作区会记住这份清单。</small>`:''}
       ${available.length?`<label>使用已授权项目<select id="workUse">${option('',t('导入新目录'),!matched)}
-        ${available.map(w=>option(w.bundle,w.bundle,matched===w)).join('')}</select></label>`:''}
+        ${available.map(w=>option(w.bundle,w.bundle+(draft?.role==='reviewer'?(locale()==='en'?' (read-only for this task)':'（本次只读）'):''),matched===w)).join('')}</select></label>`:''}
       <section id="workReused" hidden></section>
       <fieldset id="workSetup">
         <label>本机项目目录<span class="workFolder">
@@ -354,7 +354,11 @@ export function workspaceFlow(host:Host){
       const setup=field<HTMLFieldSetElement>('workSetup')
       setup.hidden=setup.disabled=!!w
       field('workReused').hidden=!w
-      if(w)field('workReused').innerHTML=localize(`<p data-user-content>${e(summary(w))}</p><code>${e(w.folder)}</code><p>${e(modeHint[w.mode])}</p>`)
+      if(w){
+        const readOnly=draft?.role==='reviewer'||draft?.level==='read'
+        const label=locale()==='en'?'Read-only for this task. Workspace permissions':'本次只读。工作区授权上限'
+        field('workReused').innerHTML=localize(`${readOnly?'<strong>'+e(label)+'</strong>':''}<p data-user-content>${e(summary(w))}</p><code>${e(w.folder)}</code><p>${e(modeHint[w.mode])}</p>`)
+      }
       const policy=assistants.find(a=>a.assistant_id===select('workAssistant').value)?.ceiling?.policy
       const ceiling=draft?.role==='reviewer'?'read':policy?.max_access??'exec'
       for(const id of ['workStandard','workAuto'])field<HTMLButtonElement>(id).disabled=ceiling!=='exec'

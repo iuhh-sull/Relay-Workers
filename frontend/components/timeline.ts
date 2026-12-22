@@ -30,7 +30,7 @@ export class Timeline {
     if(index===this.pages.length && index)cursor=this.pages[index-1].cursor
     try {
       for(;;){
-        const result=await action('conversation',{job_id:d.job_id,after:cursor})
+        const result=await action('conversation',{job_id:d.job_id,after:cursor,through_event:d.event})
         if(seq!==this.request)return
         if(!Array.isArray(result.items))throw Error('无法识别对话记录')
         const lines:Line[]=[]
@@ -43,10 +43,11 @@ export class Timeline {
             text:String(item.kind==='tool'?item.name??'工具调用':item.text??''),seq:Number(item.seq),generation:Number(item.generation)})
         }
         this.error=''
-        if(!lines.length&&index>0){this.pages[index-1].more=false;break}
+        if(!lines.length&&index>0){this.pages[index-1].more=false;return result.newer===true}
         this.pages[index]={cursor,lines,more:result.more===true}
         if(index)this.pages[index-1].more=true
         this.position=index
+        if(result.newer===true)return true
         // Open at the latest committed page. Keep older pages user-controlled.
         if(move || !this.more || !lines.length || index>=24)break
         index++

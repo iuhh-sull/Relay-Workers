@@ -221,7 +221,8 @@ test('六次 503 后手动恢复原轮，仅确认完整响应后提示一次恢
   }});
  const payload={body:Buffer.from(JSON.stringify({model:'sim',reasoning:{effort:'disabled'},stream:true,
   store:false,input:[{role:'user',content:r.job.task}]})).toString('base64')};
- await assert.rejects(send(payload),/已暂停/);
+ await assert.rejects(send(payload),/503/);
+ assert.equal(requests,6);
  r.status='interrupted';api.persist(r);
  const before=api.notifications(id,0).events.flatMap(kinds);
  assert.equal(before.filter(n=>n==='recovery.503').length,6);

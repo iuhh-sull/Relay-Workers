@@ -80,7 +80,7 @@ export function listJobs(offset=0,limit=60,view:unknown='main',after?:number){
  if(!Number.isSafeInteger(limit)||limit<1||limit>200)fail('分页数量无效');
  const bucket=validator.enum(['main','archive','trash']).parse(view);
  const delta=historyDelta(after);
- const rows=deskRecords(limit+1,offset,bucket),sites=readBudgetAt(state)?.sites;
+ const rows=deskRecords(limit+1,offset,bucket),budget=readBudgetAt(state),sites=budget?.sites;
  const jobs=rows.slice(0,limit).map(r=>({id:r.id,project:projectOf(r),assistant_id:r.assistant_id,from:r.from,handoff:r.handoff,
   event:r.event,bucket:r.bucket,record_version:r.record_version,
   title:clean(r.job.task).slice(0,110),provider:r.provider,model:r.model,role:r.job.role,effort:r.job.effort,
@@ -88,7 +88,7 @@ export function listJobs(offset=0,limit=60,view:unknown='main',after?:number){
   status:cancelled(r.id)?'cancelled':r.status,updated:r.updated,created:r.created,tokens:r.meter.used,reply:r.reply??0}));
  const defaults=rehearsal?undefined:sandboxSettings();
  return {demo:rehearsal,compute_defaults:defaults?{memory_gib:defaults.memory_gib,cpu_percent:defaults.cpu_percent??200,cpu_auto:!!defaults.cpu_auto}:undefined,workspaces:rehearsal?undefined:allWorkspaces().map(publicWorkspace),storage:rehearsal?undefined:{folder:dataRoot,fallback:storageSettings().fallback},profile_issue:profileIssue,jobs,bucket,...delta,cleanup:bucket==='trash'?pendingCleanup():undefined,
-  hasMore:rows.length>limit,roles:Object.keys(config.roles),
+  hasMore:rows.length>limit,roles:Object.keys(config.roles),finite_token_pool:budget?.tokens!==undefined,
   providers:Object.entries(config.providers).filter(([,p])=>p.backend==='codex').map(([id,p])=>({id,...siteFlags(p),model:p.model,paused:sites?.[id]?.paused,models:sites?.[id]?.models,
    effective_continuity:effectiveContinuity(id,p.relay_default,sites?.[id]?.continuity,undefined,p.upstream_gateway),
    host:rehearsal?undefined:new URL(p.baseURL).host}))};
@@ -223,15 +223,21 @@ export async function deskAction(q:any){
  }
  if(name==='local_config')return localConfigAction(args);
  if(name==='conversation'){
+  const through=args.through_event;
+  if(through!==undefined&&(!Number.isSafeInteger(through)||through<0))fail('历史版本无效');
   const rows=factsSince(args.job_id,args.after??0,'interaction');
+  // Detail and history are separate reads. Keep later facts behind the
+  // current cursor until the client has the matching task controls.
+  const boundary=through===undefined?-1:rows.findIndex(row=>row.event>through);
+  const visible=boundary<0?rows:rows.slice(0,boundary);
   const s=store();
-  return {items:rows.map(({cursor,data,generation})=>{
+  return {items:visible.map(({cursor,data,generation})=>{
    const item=data as Interaction;
    const result=item.kind==='tool'&&item.call_id?outcome(s,args.job_id,item.call_id):undefined;
    if(!result)return {cursor,generation,...item};
    const {resolved,...status}=result;
    return {cursor,generation,...item,preview:resolved??item.preview,outcome:status};
-  }),more:rows.length===80};
+  }),more:visible.length===80,...(boundary<0?{}:{newer:true})};
  }
  return action(name,q);
 }

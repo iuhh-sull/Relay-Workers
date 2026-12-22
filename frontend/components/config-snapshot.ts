@@ -94,7 +94,7 @@ export function configuration(d:Detail,current?:Data){
   if(Array.isArray(s?.conflicts))for(const row of s.conflicts){
     if(isRecord(row)&&typeof row.key==='string')conflicts.push([field(row.key),source(row.to)+' 覆盖 '+source(row.from)])
   }
-  const effort:Rows=[]
+  const effort:Rows=[['本次指定',d.effort]]
   if(d.backend!=='sdk')effort.push(['CLI 请求',d.usage.cli_effort])
   effort.push(['实际发送',d.usage.sent_effort],['上游报告',d.usage.effort??'未报告'],['兼容状态',effortStatus(d)])
   return {details,options,ignored,conflicts,notices,changed,effort}

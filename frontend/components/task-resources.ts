@@ -63,7 +63,9 @@ export function taskResources(d:Detail):string{
  ].filter(Boolean).join(' / '):''
  const render=c.gpu==='off'?enabled(false):c.gpu==='auto'?tr('自动选择','Automatic'):
   c.gpu==='hybrid'?'GPU + CPU':c.gpu.toUpperCase()
- return warning+'<details class="rwResources"><summary>'+e(title)+' <small>'+e(summary)+'</small></summary>'+
+ const diskWarning=s?.disk_free_bytes!=null&&s.disk_free_bytes<64*1048576?
+  '<p class="alert">'+e(tr('工作盘不足 64 MiB，请先保留成果，暂停新增依赖或大型构建。','Less than 64 MiB free in the workspace. Save your changes before installing dependencies or starting a large build.'))+'</p>':''
+ return warning+diskWarning+'<details class="rwResources"><summary>'+e(title)+' <small>'+e(summary)+'</small></summary>'+
   '<div class="rwResourcePanel"><div class="rwResourceGrid">'+
   resourceBar('CPU',used!==undefined?coreCount(used)+' / '+cpu:cpu,used,c.cpu_percent)+
   resourceBar(tr('内存','Memory'),memory,s?.memory_bytes,limit)+'</div>'+

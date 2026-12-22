@@ -3,6 +3,7 @@ import {executionPhase} from './runtime/execution-phase.js';
 import {packageHosts,type Compute} from '../shared/compute.js';
 import {persistentInstruction} from './permissions/persistent-plan.js';
 import {releaseAssets} from './permissions/asset-store.js';
+import {contentHash} from './permissions/file-content.js';
 import {profileFor,profileText,profileSummary} from './extensions/instruction-profile.js';
 import {boundWorkspace,workspace} from './permissions/workspaces.js';
 import {isProjectInstruction} from './permissions/project-source.js';
@@ -32,15 +33,17 @@ export {UUID,dir,cancelled,eventsSince,subscribeEvents,flushOutbox} from './sess
 export {read,persist,persistPreview,previewChanges,listRecords,lease,capacity,sleepJob,recoverOrphans} from './sessions/tasks.js';
 export {factsSince,type Fact} from './sessions/facts.js';
 export {enqueue,messages,claimMessage,settleMessage,clearMessages,removeMessage,editMessage,reorderMessages} from './sessions/queue.js';
-export {checkpointJob,readCheckpoint,saveTerminalSnapshot,readTerminalSnapshot,type TerminalSnapshot} from './sessions/checkpoints.js';
+export {answerInputLayers,checkpointJob,readCheckpoint,saveTerminalSnapshot,readTerminalSnapshot,type TerminalSnapshot} from './sessions/checkpoints.js';
 export {memoryAction} from './memory/index.js';
 
 export const terminal=['completed','failed','cancelled','closed'];
 export type RecordJob={
+ demoLocale?:'en',
  compute?:Compute,
  id:string,provider:string,model:string,backend:string,job:Job,status:string,created:string,updated:string,
  activity:string[],meter:{
-  turns:number,used:number,tools:number,effort?:string,attempts?:number,titles?:number,retries?:number,input?:number,
+  turns:number,used:number,tools:number,effort?:string,sent_effort?:string,effort_conflict?:boolean,
+  attempts?:number,titles?:number,retries?:number,input?:number,
   output?:number,cached?:number,compactions?:number,handoffs?:number
  },
  interactions?:number,preview_text?:string,retry?:{attempt:number,nextAt:number,reason:string,retry_id?:string,in_flight?:boolean},timing?:Timing,
@@ -103,13 +106,26 @@ export function snapshot(rec:RecordJob,options?:SnapshotOptions):Files{
  // Retain the original draft snapshot. Only the committed task can select
  // the immutable, content-addressed snapshot created by a later binding.
  const name=rec.context?.bundleBind?'snapshot-'+rec.staged+'.json':'snapshot.json';
- const all=readSnapshot(path.join(dir(rec.id),name),rec.id,rec.staged,store().vault,options);
  const layers:WorkspaceLayer[]=rec.context?.workspaceLayers??[];
- for(const layer of layers){
-  for(const [name,data] of workspaceLayer(rec.id,layer,options)){
-   if(all.has(name))fail('同步文件与原副本重复');
+ // A historical answer may use only a prefix of these layers. Defer bodies
+ // replaced inside this prefix, never a refresh rejected by the worker.
+ const latest=new Map<string,number>();
+ if(!options?.lazy)for(const [i,layer] of layers.entries()){
+  const omit=new Set(layer.omit);
+  for(const [file] of layer.refresh??[])if(!omit.has(file))latest.set(file,i);
+ }
+ const at=(i:number)=>latest.size?{...options,defer:(file:string)=>(latest.get(file)??-1)>i}:options;
+ const all=readSnapshot(path.join(dir(rec.id),name),rec.id,rec.staged,store().vault,at(-1));
+ for(const [i,layer] of layers.entries()){
+  const expected=new Map(layer.refresh);
+  for(const file of layer.omit??[])expected.delete(file);
+  for(const [name,data] of workspaceLayer(rec.id,layer,at(i))){
+   const prior=all.get(name);
+   if((prior?contentHash(prior):undefined)!==expected.get(name))fail('同步文件与原副本基线不一致');
+   expected.delete(name);
    all.set(name,data);
   }
+  if(expected.size)fail('同步文件与原副本基线不一致');
  }
  const included=rIncluded(rec);
  if(!included)return all;
@@ -121,7 +137,7 @@ export function snapshot(rec:RecordJob,options?:SnapshotOptions):Files{
  }
  return selected;
 }
-export type WorkspaceLayer={operation:string,hash:string,omit?:string[]};
+export type WorkspaceLayer={operation:string,hash:string,omit?:string[],refresh?:[string,string][]};
 export function workspaceLayer(id:string,layer:WorkspaceLayer,options?:SnapshotOptions){
  if(!/^[a-f0-9]{64}$/.test(layer.hash))fail('同步快照编号无效');
  const delta=readSnapshot(path.join(dir(id),'sync-'+layer.hash+'.json'),id,layer.hash,store().vault,options);

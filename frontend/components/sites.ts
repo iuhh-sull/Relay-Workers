@@ -53,7 +53,7 @@ export function readPolicy(fields:Record<string,string>,allowEmpty=false){
  const continuity=readContinuity(fields)
  const request_mib=num('request_mib',1)
  if(request_mib!==undefined&&request_mib>32)throw Error('单次请求上限可设置为 1 至 32 MiB')
- const policy={concurrency,...(request_mib?{request_mib}:{}),...(fields.strict_effort==='yes'?{strict_effort:true}:{}),...(fields.paused==='yes'?{paused:true}:{}),...(models.length?{models}:{}),
+ const policy={concurrency,...(request_mib?{request_mib}:{}),...(fields.effort_policy==='strict'?{effort_policy:'strict'}:fields.strict_effort==='yes'?{strict_effort:true}:{}),...(fields.paused==='yes'?{paused:true}:{}),...(models.length?{models}:{}),
   ...(continuity?{continuity}:{}),reserved:main===undefined?undefined:{main,other},requests:rule('requests'),tokens:rule('tokens')}
  if(Object.values(policy).every(x=>x===undefined)){
   if(allowEmpty)return null
@@ -178,8 +178,9 @@ export async function sitesDialog(dialog:Dialog,provider?:string,refresh?:()=>vo
   <p>预留两项都留空时沿用原设置。手填时只计入尚未由插件统计的占用。新站点默认各有 2 席，填写并发上限后按本站单独计数。全局资源和原有插件上限仍生效。</p>
   <details><summary>网关兼容与请求大小</summary>
   <label>单次请求上限（MiB）<input name="request_mib" type="number" min="1" max="32" step="1" value="${e(p.request_mib??'')}" placeholder="默认 8，可设 1 至 32"></label>
-  <label class="ack"><input name="strict_effort" type="checkbox" value="yes" ${p.strict_effort?'checked':''}>提醒我核对站点返回的推理档位</label>
-  <small>站点返回的推理档位与请求不一致时，只作提醒，完整答复仍交给终端。</small></details>
+  <label class="ack"><input name="effort_policy" type="checkbox" value="strict" ${p.effort_policy==='strict'?'checked':''}>严格核对推理档位，冲突时停止交付</label>
+  ${p.strict_effort&&!p.effort_policy?'<input type="hidden" name="strict_effort" value="yes"><small>旧设置沿用交互提醒和 SDK 严格核对。</small>':''}
+  <small>交互任务默认提醒并继续。严格模式阻止已知不匹配的请求，站点未报告时显示未知。</small></details>
   <div class="grid">${inputs}</div>
   <p>次数和 Token 可以分开设限。留空表示该项不设窗口上限。达到上限后等待窗口释放。</p>
   <p>当前自动压缩 · ${e(continuitySummary(row.effective_continuity))}</p>
@@ -187,7 +188,7 @@ export async function sitesDialog(dialog:Dialog,provider?:string,refresh?:()=>vo
   ${row.policy?'<label class="ack"><input type="checkbox" name="reset" value="yes">移除本站独立设置并恢复原配置</label>':''}
   ${usageView(row.rolling)}`,'保存本站设置',async fields=>{
    const operation_id=crypto.randomUUID()
-   const policy=readPolicy(fields,!!row.policy&&Object.keys(row.policy).every(key=>['paused','models','continuity','request_mib','strict_effort'].includes(key)))
+   const policy=readPolicy(fields,!!row.policy&&Object.keys(row.policy).every(key=>['paused','models','continuity','request_mib','strict_effort','effort_policy'].includes(key)))
    const result:Data=await action('local_sites',{op:'save',provider,expected_hash:hash,operation_id,policy})
    if(!result.ok||result.operation_id!==operation_id||result.provider!==provider||typeof result.hash!=='string')
     throw Error('未收到匹配的保存回执，请重新读取')

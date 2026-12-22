@@ -3,6 +3,11 @@ import hashlib, uuid, base64, io, json, os, pathlib, signal, subprocess, sys, te
 import contextlib, errno, fcntl, re, select, shlex, socket, stat, time
 import threading
 from concurrent.futures import ThreadPoolExecutor
+try:
+    import zlib
+except ImportError:
+    zlib = None
+
 root = pathlib.Path('/work')
 CODEX = '/usr/local/bin/codex'
 PRIVATE_LOOPBACK = os.environ.get('RELAY_PRIVATE_LOOPBACK') == '1'
@@ -56,6 +61,7 @@ def error_code(exc):
                 'patch rejected':'patch_rejected','patch conflict':'patch_conflict',
                 'patch incomplete':'patch_incomplete',
                 'invalid range':'invalid_range',
+                'page changed':'page_changed',
                 'invalid command decision':'invalid_poll'}.get(str(exc),'invalid_arguments')
     return 'invalid_arguments' if isinstance(exc,(TypeError, KeyError)) else 'bridge_error'
 
@@ -66,6 +72,9 @@ _reserved = re.compile(r'^(?:credentials?|auth|settings|secrets?|passwords?|toke
                        r'id_rsa|id_ed25519|con|prn|aux|nul|com\d|lpt\d)(?:\.|$)', re.I | re.ASCII)
 _dangerous = re.compile(r'\.(?:dpapi|pem|key|pfx|p12|kdbx|env|lnk|url|bat|cmd|vbs|com|scr|'
                         r'exe|dll|msi|reg|hta|cpl|sys)$', re.I | re.ASCII)
+
+
+_source_module = re.compile(r'(?:auth|settings)\.(?:[cm]?[jt]sx?|pyi?|vue|svelte|go|rs|java|kt|cs|rb|php|swift|[ch](?:pp)?)', re.I | re.ASCII)
 
 
 def copy_parts(name, directory=False):
@@ -88,7 +97,8 @@ def copy_parts(name, directory=False):
             raise ValueError('invalid relative path')
         if part.startswith('.') and index != agents and (folder or part not in ('.gitignore','.editorconfig','.gitattributes')):
             raise ValueError('hidden path')
-        if _dangerous.search(part) or (part.lower() != ('auth' if folder else 'settings.css') and _reserved.match(part)):
+        allowed = part.lower() == ('auth' if folder else 'settings.css') or (not folder and _source_module.fullmatch(part))
+        if _dangerous.search(part) or (not allowed and _reserved.match(part)):
             raise ValueError('invalid relative path')
     return parts
 
@@ -178,8 +188,95 @@ def image_preview(name):
     return {'type':'image', 'mimeType':media, 'data':base64.b64encode(output.getvalue()).decode('ascii')}
 
 
+# The host checks complete tool results. A page can split a match into
+# unrecognisable fragments, including a manually selected column. Guard the
+# intersecting spans in source coordinates, without moving the next cursor.
+# Match the host's ECMAScript whitespace without changing ASCII word
+# boundaries (in particular, U+FEFF is a space and U+0085 is not).
+_space = r'\x09-\x0d\x20\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'
+_page_token = re.compile(
+    r'(?<!\w)(?:(?:sk|pk|ghp|gho|ghs|github_pat|hf)[_-][\w-]{10,}|'
+    r'AKIA[A-Z0-9]{16}\b|'
+    rf'Bearer[{_space}]+[^{_space}"\x27,;]+|https?://[^{_space}/@]+:[^{_space}/@]+@[^{_space}/]+)',
+    re.ASCII | re.I)
+_page_column = re.compile(r'(?:sk|pk)_(?!(?:live|test|prod|secret)_)[a-z]{2,8}_[a-z]{2,8}',re.ASCII)
+_page_assignment = re.compile(
+    r'\b(?:authorization|cookie|password|passwd|api[_-]?key|secret|(?:access|refresh|id)[_-]?token)'
+    rf'(?![{_space}]*:[{_space}]*(?:string|number|boolean|unknown|never|null|undefined)[{_space}]*[,;}})])'
+    rf'["\x27]?[{_space}]*[:=][{_space}]*(?P<value>"[^"\r\n]*"|\x27[^\x27\r\n]*\x27|[^\r\n]+)',re.ASCII | re.I)
+_page_example = re.compile(
+    r'(?:""|\x27\x27|["\x27]?\[redacted\]["\x27]?|process\.env\.[a-z_]\w*|'
+    r'(?:os\.environ|process\.env)\[\s*["\x27]\w+["\x27]\s*\]|'
+    r'(?:os\.getenv|os\.environ\.get)\(\s*["\x27]\w+["\x27]\s*\))\s*[,;]?',re.ASCII | re.I)
+_page_private = re.compile(r'-----BEGIN ([A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE))-----.*?(?:-----END \1-----|\Z)',re.S)
+
+
+# Only positions, never source text. Bound both the number of revisions
+# and the number of matches retained for a revision.
+_page_spans = {}
+
+
+def private_spans(data):
+    # Required literals are a prefilter only. Always use original coordinates
+    # for the actual match, even when Unicode case folding changes the length.
+    if '-----BEGIN ' in data:
+        for m in _page_private.finditer(data):
+            yield m.span()
+    probe = data.lower() if len(data) > 262144 and data.isascii() else None
+    if probe is None or any(s in probe for s in ('sk','pk','gh','github_pat','hf','akia','bearer','http')):
+        for m in _page_token.finditer(data):
+            if not _page_column.fullmatch(data, m.start(), m.end()):
+                yield m.span()
+    if probe is None or any(s in probe for s in ('authorization','cookie','passw','api','secret','token')):
+        for m in _page_assignment.finditer(data):
+            if not _page_example.fullmatch(m.group('value').strip()):
+                yield m.span()
+
+
+def protect_page(data, start, text, meta, version):
+    stop = start + len(text)
+    if not text or (not start and stop == len(data)):
+        return text
+    # Search whole values, including whitespace and line breaks between a
+    # label and its value. A fixed amount of overlap is not sufficient.
+    masks = []
+    spans = _page_spans.get(version)
+    fresh = [] if spans is None else None
+    for left, right in private_spans(data) if spans is None else spans:
+        if fresh is not None:
+            if len(fresh) < 4096:
+                fresh.append((left,right))
+            else:
+                fresh = None
+        if left < start < right or left < stop < right:
+            masks.append((max(left,start)-start,min(right,stop)-start))
+    if fresh is not None:
+        if len(_page_spans) >= 8:
+            _page_spans.pop(next(iter(_page_spans)), None)
+        _page_spans[version] = tuple(fresh)
+    if masks:
+        meta['masked'] = True
+        chars = list(text)
+        for a,b in masks:
+            for i in range(a,b):
+                if chars[i] not in '\r\n':
+                    chars[i] = '*'
+        return ''.join(chars)
+    return text
+
+
 def read_page(args):
-    data = read_copy(args['path'], 33554432).decode('utf-8')
+    expected = args.get('page_version')
+    if 'page_version' in args and (not isinstance(expected, str) or not re.fullmatch('[a-f0-9]{64}', expected)):
+        raise ValueError('invalid arguments')
+    # Fingerprint the bytes actually paged. Equal length and mtime do not
+    # identify a revision. Never reopen the path to compute the validator.
+    raw = read_copy(args['path'], 33554432)
+    version = hashlib.sha256(raw).hexdigest()
+    if expected is not None and expected != version:
+        raise ValueError('page changed')
+    data = raw.decode('utf-8')
+    del raw
     total = data.count('\n') + int(bool(data) and not data.endswith('\n'))
     first = args.get('start_line', 1)
     last = min(total, args.get('end_line', total))
@@ -222,7 +319,13 @@ def read_page(args):
         next_line = first+text.count('\n')
         next_column = column+len(text) if '\n' not in text else len(text)-text.rindex('\n')
         meta['next'] = dict(start_line=next_line, start_column=next_column)
-    return text, meta
+        # Old adapters reject unknown arguments. Keep next unchanged and
+        # emit a guarded continuation only inside the requested range.
+        if meta['truncated']:
+            meta['resume'] = dict(path=args['path'], page_version=version, **meta['next'])
+            if 'end_line' in args:
+                meta['resume']['end_line'] = args['end_line']
+    return protect_page(data, start, text, meta, version), meta
 
 
 def edit_copy(name, old, new):
@@ -495,7 +598,7 @@ def discard_sync():
         upload['stream'].close()
 
 
-def publish_sync(upload, expected):
+def publish_sync(upload, expected, previous=None):
     stream, name, size = upload['stream'], upload['name'], upload['size']
     if upload['hash'].hexdigest() != expected:
         raise ValueError('invalid arguments')
@@ -505,7 +608,43 @@ def publish_sync(upload, expected):
     if before.st_nlink or before.st_size != size:
         raise ValueError('file changed')
     conflict = dict(ok=False, next=size, conflict=True)
-    with parent(name, True) as (fd, leaf):
+    with parent(name, 'base_identity' not in upload) as (fd, leaf):
+        if previous is not None:
+            # A refreshed copy may have been edited or removed since enqueue.
+            # Keep the old file until the complete incoming file is verified.
+            try:
+                current = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+                regular(current)
+                if 'base_identity' in upload and staged_identity(current) != upload['base_identity']:
+                    return conflict
+                digest = copy_digest(name, current.st_size)
+                if digest not in (previous, expected):
+                    return conflict
+                if staged_identity(os.stat(leaf, dir_fd=fd, follow_symlinks=False)) != staged_identity(current):
+                    return conflict
+                if digest == expected:
+                    return dict(ok=True, next=size, identical=True)
+                temp = '.relay-sync-' + uuid.uuid4().hex
+                os.link('/proc/self/fd/' + str(stream.fileno()), temp,
+                        dst_dir_fd=fd, follow_symlinks=True)
+                try:
+                    if staged_identity(os.stat(leaf, dir_fd=fd, follow_symlinks=False)) != staged_identity(current):
+                        return conflict
+                    os.replace(temp, leaf, src_dir_fd=fd, dst_dir_fd=fd)
+                    temp = None
+                finally:
+                    if temp:
+                        os.unlink(temp, dir_fd=fd)
+                entry = os.fstat(stream.fileno())
+                if (entry.st_nlink != 1 or entry.st_size != size or entry.st_mtime_ns != before.st_mtime_ns or
+                        staged_identity(os.stat(leaf, dir_fd=fd, follow_symlinks=False)) != staged_identity(entry)):
+                    return conflict
+                staged_files.pop(name, None)
+                if upload['checkpoint']:
+                    staged_files[name] = (upload['checkpoint'], staged_identity(entry))
+                return dict(ok=True, next=size, refreshed=True)
+            except (ValueError, OSError):
+                return conflict
         try:
             # The source fd belongs to this bridge. No host path or
             # caller-supplied link target is accepted.
@@ -536,12 +675,141 @@ def publish_sync(upload, expected):
         return result
 
 
+def sync_literal_size(copies, size, limit):
+    """Each instruction copies source bytes into a disjoint target interval."""
+    if type(copies) is not list or not 1 <= len(copies) <= 64:
+        raise ValueError('invalid arguments')
+    source_end = target_end = 0
+    remaining = size
+    for entry in copies:
+        if type(entry) is not list or len(entry) != 3 or any(type(v) is not int for v in entry):
+            raise ValueError('invalid arguments')
+        src, dst, count = entry
+        if (src < source_end or dst < target_end or count <= 0 or
+                src + count > limit or dst + count > size):
+            raise ValueError('invalid arguments')
+        source_end, target_end = src + count, dst + count
+        remaining -= count
+    return remaining
+
+
+def sync_xor_mask(text, size, limit):
+    if zlib is None or not isinstance(text, str) or len(text) > 4 * ((limit + 2) // 3):
+        raise ValueError('invalid arguments')
+    packed = base64.b64decode(text, validate=True)
+    if len(packed) > limit or base64.b64encode(packed).decode('ascii') != text:
+        raise ValueError('invalid arguments')
+    try:
+        stream = zlib.decompressobj()
+        # A zero max_length would disable the bound. One extra byte detects overflow.
+        mask = stream.decompress(packed, size + 1)
+    except zlib.error as error:
+        raise ValueError('invalid arguments') from error
+    if len(mask) != size or not stream.eof or stream.unused_data or stream.unconsumed_tail:
+        raise ValueError('invalid arguments')
+    return mask
+
+
+def sync_delta(q):
+    """Host-only refresh. Never create a missing base or trust a pathname alone."""
+    discard_sync()
+    ranged = 'copies' in q
+    sparse = 'xor_zlib' in q
+    fields = {'op', 'name', 'checkpoint_id', 'sha256', 'previous_sha256', 'size', 'data'}
+    if sparse:
+        fields.add('xor_zlib')
+    else:
+        fields.update(('copies',) if ranged else ('prefix_bytes', 'suffix_bytes'))
+    if set(q) != fields or '/'.join(copy_parts(q['name'])) != q['name']:
+        raise ValueError('invalid arguments')
+    size = q['size']
+    checkpoint, expected, previous = q['checkpoint_id'], q['sha256'], q['previous_sha256']
+    limit = 1024**2
+    if (type(size) is not int or not 0 <= size <= limit or
+            not isinstance(checkpoint, str) or not 1 <= len(checkpoint) <= 128 or
+            any(not isinstance(x, str) or not re.fullmatch('[a-f0-9]{64}', x) for x in (expected, previous))):
+        raise ValueError('invalid arguments')
+    if sparse:
+        if type(q['xor_zlib']) is not int or q['xor_zlib'] != 1:
+            raise ValueError('invalid arguments')
+        mask = sync_xor_mask(q['data'], size, limit)
+    elif ranged:
+        copies = q['copies']
+        length = sync_literal_size(copies, size, limit)
+    else:
+        prefix, suffix = q['prefix_bytes'], q['suffix_bytes']
+        if any(type(x) is not int or x < 0 for x in (prefix, suffix)) or prefix + suffix > size:
+            raise ValueError('invalid arguments')
+        length = size - prefix - suffix
+    if not sparse:
+        if not isinstance(q['data'], str) or len(q['data']) != 4 * ((length + 2) // 3):
+            raise ValueError('invalid arguments')
+        literals = base64.b64decode(q['data'], validate=True)
+        if len(literals) != length or base64.b64encode(literals).decode('ascii') != q['data']:
+            raise ValueError('invalid arguments')
+    name = q['name']
+    conflict = dict(ok=False, next=size, conflict=True)
+    try:
+        with parent(name) as (fd, leaf):
+            identity = staged_identity(os.stat(leaf, dir_fd=fd, follow_symlinks=False))
+            base = read_copy(name, limit)
+            if staged_identity(os.stat(leaf, dir_fd=fd, follow_symlinks=False)) != identity:
+                return conflict
+    except (ValueError, OSError):
+        return conflict
+    actual = hashlib.sha256(base).hexdigest()
+    if actual not in (previous, expected):
+        return conflict
+    if sparse:
+        if len(base) != size:
+            raise ValueError('invalid arguments')
+        # On replay the same mask must recover the exact previous version.
+        literals = (int.from_bytes(base, 'little') ^ int.from_bytes(mask, 'little')).to_bytes(size, 'little')
+        if actual == expected:
+            if hashlib.sha256(literals).hexdigest() != previous:
+                raise ValueError('invalid arguments')
+            return dict(ok=True, next=size, identical=True)
+        copies = ()
+    elif not ranged:
+        if prefix + suffix > len(base):
+            raise ValueError('invalid arguments')
+        copies = ((0, 0, prefix), (len(base)-suffix, size-suffix, suffix))
+    data = bytearray()
+    used = 0
+    for src, dst, count in copies:
+        # On replay only the verified target exists. Its unchanged ranges
+        # are already in target positions, possibly beyond the old offsets.
+        start = dst if actual == expected else src
+        if start + count > len(base):
+            raise ValueError('invalid arguments')
+        gap = dst - len(data)
+        data.extend(literals[used:used+gap])
+        used += gap
+        data.extend(base[start:start+count])
+    data.extend(literals[used:])
+    if len(data) != size:
+        raise ValueError('invalid arguments')
+    if actual == expected:
+        if data != base:
+            raise ValueError('invalid arguments')
+        return dict(ok=True, next=size, identical=True)
+    temp = os.open(root, os.O_TMPFILE | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(temp, 'wb') as stream:
+        stream.write(data)
+        upload = dict(name=name, size=size, stream=stream, hash=hashlib.sha256(data),
+                      checkpoint=checkpoint, base_identity=identity)
+        try:
+            return publish_sync(upload, expected, previous)
+        except (FileNotFoundError, NotADirectoryError):
+            return conflict
+
+
 def sync_copy(q):
     """Host only, one file in flight. Terminal polls may interleave blocks."""
     global sync_pending
     try:
         block = q['op'] == 'sync_block'
-        fields = {'op', 'name', 'data', 'checkpoint_id', 'sha256'}
+        fields = {'op', 'name', 'data', 'checkpoint_id', 'sha256', 'previous_sha256'}
         if block:
             fields.update(('size', 'offset'))
         if set(q) - fields or '/'.join(copy_parts(q['name'])) != q['name']:
@@ -558,6 +826,8 @@ def sync_copy(q):
             if size > 33554432:
                 raise ValueError('file too large')
         end = offset + len(data)
+        if 'previous_sha256' in q and (end != size or not re.fullmatch('[a-f0-9]{64}', q['previous_sha256'])):
+            raise ValueError('invalid arguments')
         if end == size and not re.fullmatch('[a-f0-9]{64}', q.get('sha256', '')):
             raise ValueError('invalid arguments')
         if not offset:
@@ -576,7 +846,7 @@ def sync_copy(q):
         upload['hash'].update(data)
         if end < size:
             return {'next':end}
-        result = publish_sync(upload, q['sha256'])
+        result = publish_sync(upload, q['sha256'], q.get('previous_sha256'))
         discard_sync()
         return result
     except BaseException:
@@ -885,6 +1155,7 @@ def dispatch(q):
             desc = json.loads(image_data.read_text())
             installed = sorted(set(installed + desc.get('packages', []) + desc.get('wheels', []) + desc.get('pypi', [])))
         return dict(workspace_cli=bool(isolated and WORKSPACE_CLI),
+                    venv_ready='python3-venv' in installed and pathlib.Path('/etc/ssl/certs/ca-certificates.crt').is_file(),
                     packages_enabled=bool(isolated and registry_service), packages_reason=PACKAGE_REASON,
                     components=components,command_isolation=isolated,native_exec=1 if isolated else 0,parallel_steps=1,
                     memory_gib=int(os.environ.get('RELAY_MEMORY_GIB', '2')),
@@ -895,7 +1166,8 @@ def dispatch(q):
                     disk_mode=os.environ.get('RELAY_DISK_MODE'),
                     resources=resource_sample(True), **gpu_info(isolated),
                     loopback_requested=PRIVATE_LOOPBACK,loopback=PRIVATE_LOOPBACK and isolated,
-                    structured_commands=1,landlock_abi=abi if abi>0 else None,
+                    structured_commands=1,sync_delta=1,sync_ranges=1,landlock_abi=abi if abi>0 else None,
+                    **({'sync_sparse': 1} if zlib is not None else {}),
                     control_check=control_check() if q.get('check_pty') else None,available=[x for x in tools if shutil.which(x)], packages=installed,
                     loopback_only=[name for _, name in socket.if_nameindex()]==['lo'],
                     clean=clean_mounts())
@@ -914,6 +1186,8 @@ def dispatch(q):
         return put_block(q)
     if op in ('sync_put', 'sync_block'):
         return sync_copy(q)
+    if op=='sync_delta':
+        return sync_delta(q)
     if op=='digest':
         try:
             return {'sha256':copy_digest(q['name'],q['size'])}
@@ -1053,7 +1327,7 @@ def mcp(access, event_id, channel=None, tool_socket=None, *, dynamic_steps=False
     if dynamic_steps and (access != 'exec' or structured or not tool_socket):
         raise ValueError('dynamic steps require a gated execution copy')
     fields={'list_files':{'path':'string'}, 'view_image':{'path':'string'},
-            'read_file':{'path':'string','start_line':'integer','end_line':'integer','start_column':'integer'}}
+            'read_file':{'path':'string','start_line':'integer','end_line':'integer','start_column':'integer','page_version':'string'}}
     required={'list_files':[], 'read_file':['path'], 'run':['argv' if structured else 'command']}
     if access in ('write','exec'):
         fields['write_file']={'path':'string','text':'string'}
@@ -1069,7 +1343,7 @@ def mcp(access, event_id, channel=None, tool_socket=None, *, dynamic_steps=False
         'run': ('Request approval to run an executable. Supply literal argv including the program name. '
                 'No shell interpretation. ' if structured else 'Run a Linux command inside the isolated copy. ') +
                'cwd is relative to /work. Set either seconds or timeout in seconds, default 0 (no limit).',
-        'read_file':'Read UTF-8 text. Optional 1-based start_line, end_line inclusive, start_column. Follow next for more.',
+        'read_file':'Read UTF-8 text. Optional 1-based start_line, end_line inclusive, start_column. When truncated, pass resume unchanged as the next arguments. Restart on page_changed. Legacy next contains only coordinates.',
         'view_image':'Preview a PNG, JPEG, WebP or GIF inside /work. Returns the first frame as an MCP image, without metadata. Use image(result.content[0]) on success.',
         'write_file':'Write UTF-8 text to a relative path in this task.',
         'edit_file':'Replace exactly one occurrence of nonempty old_text with new_text in a UTF-8 file.',
@@ -1077,6 +1351,8 @@ def mcp(access, event_id, channel=None, tool_socket=None, *, dynamic_steps=False
         'list_files':'List files recursively under an optional directory path relative to /work.'
     }
     def property_schema(name, kind):
+        if name == 'page_version':
+            return dict(type='string', pattern='^[a-f0-9]{64}$')
         if kind == 'array':
             return dict(type='array', items={'type':'string'}, minItems=1, maxItems=256)
         if kind == 'integer':
@@ -1276,6 +1552,7 @@ def mcp(access, event_id, channel=None, tool_socket=None, *, dynamic_steps=False
                         'patch_conflict':'No change. Check current file paths and contents before editing.',
                         'patch_incomplete':'Some changes were written. Check the copy before continuing.',
                         'invalid_range':'Use 1-based lines and columns within the file.',
+                        'page_changed':'Discard earlier pages. Restart the original read without page_version.',
                         'approval_timeout':'Nothing ran. Continue without this command until the user approves a new one.',
                         'approval_pending':'Nothing ran. Wait for the previous request to be reviewed before sending another.',
                         'invalid_argv_32k':'Shorten the argument list to 32 KiB or less.',

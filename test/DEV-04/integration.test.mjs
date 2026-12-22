@@ -11,13 +11,13 @@ test('真实 relay + SQLite，503 和断流后仅交付一次完整响应',async
  const folder=fs.mkdtempSync('test/DEV-04/state-');
  const fixture={
  'runtime/delivery-note':`export const deliveryNote=async()=>{}`,
-  'artifacts/review':`export const followupCopy=()=>new Map()`,
+  'artifacts/review':`export const followupCopy=()=>new Map(),sealedArtifacts=()=>{throw Error("unexpected saved artifacts")}`,
  'extensions/runtime':`export const loadInstructions=()=>({text:'',receipts:[],issues:[]}),checkInstructionReceipts=()=>{}`,
   'config/paths':`export const state=${JSON.stringify(folder)},dataRoot=state,root=state,onLocationChange=()=>{},requireCurrentLocation=()=>{},storageSettings=()=>({})`,
-  'core/errors':`export class WorkerError extends Error{};export const fail=s=>{throw Error(s)}`,
+  'core/errors':`export class WorkerError extends Error{};export const fail=s=>{throw Error(s)},reason=e=>e.message`,
   policy:`export const root='.',state=${JSON.stringify(folder)},config={providers:{sim:{backend:'codex',model:'model'}},roles:{general:'fixture'}},
     resolveJobConfig=job=>({job,assistant_id:'fixture',version:1}),jobInput={parse:x=>x},validate=()=>{},clean=x=>x,safeName=x=>x,checkText=x=>x,
-    fail=s=>{throw new WorkerError(s)},reason=e=>e.message,save=()=>{};
+    fail=s=>{throw new WorkerError(s)},reason=e=>e.message,save=()=>{},inputs=()=>[],textFile=b=>b.toString('utf8');
     export class WorkerError extends Error{}`,
   gateway:`import {connections} from './src/providers/client.ts';
     import {MemoryCircuits} from './src/transport/circuit.ts';
@@ -28,7 +28,7 @@ test('真实 relay + SQLite，503 和断流后仅交付一次完整响应',async
      return client
     }`,
   box:`export class Box {
-   async info(){return {available:['codex','codex-code-mode-host']}}
+   async info(){return {image:'default',image_revision:'image.fixture',available:['codex','codex-code-mode-host']}}
    async stage(){} async ask(q){return globalThis.harness.ask(q)} async close(){}
   }`,
   handoff:`export const checkpoint=()=>{},transferPreview=()=>'',backupSite=()=>undefined`,
@@ -68,6 +68,7 @@ test('真实 relay + SQLite，503 和断流后仅交付一次完整响应',async
   const result=await build({platform:'node',format:'esm',bundle:true,write:false,
    stdin:{resolveDir:process.cwd(),contents:"export * from './src/attend.ts';export * from './src/state.ts'"},
    plugins:[{name:'no-network',setup(build){
+    build.onResolve({filter:/^ws$/},a=>({path:import.meta.resolve(a.path),external:true}));
     build.onResolve({filter:/\/task-policy\.js$/},()=>({path:'policy',namespace:'local'}));
     build.onResolve({filter:/\.js$/},({path:p})=>{
      const key=p==='./paths.js'?'config/paths':p.replace(/^(?:\.\.?\/)+/,'').slice(0,-3);

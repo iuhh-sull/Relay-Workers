@@ -28,7 +28,7 @@ export const imageRequest=z.discriminatedUnion('op',[
 const digest=z.int().nonnegative();
 const result=z.strictObject({
  available:z.boolean(),versions:z.array(version),recommended_cli:version,recommended_blender:version,
- items:z.array(z.strictObject({name,revision,cli:version,blender:version.optional(),package_managers:z.boolean(),gpu_mounts:z.boolean().optional(),
+ items:z.array(z.strictObject({name,revision,source_revision:revision.optional(),cli:version,blender:version.optional(),package_managers:z.boolean(),gpu_mounts:z.boolean().optional(),
   packages:z.array(pkg),installed_packages:z.array(pkg).optional(),wheels:z.array(moduleName),pypi:z.array(lock),previous:revision.optional()})),
  resolved:z.array(lock).max(16).optional(),
  cached_cli:z.array(version),cached_blender:z.array(version),wheels:z.record(moduleName,version),
@@ -38,7 +38,7 @@ const result=z.strictObject({
 });
 export type ImageCatalog=z.infer<typeof result>;
 const errors=new Set(['arguments','blender','build','busy','cache','checksum','cli','conflict','duplicate',
- 'interrupted','missing','package','path','previous','probe','pypi','python','revision','source','ubuntu','wheel']);
+ 'interrupted','missing','network','package','path','previous','probe','proxy','pypi','python','revision','source','ubuntu','wheel']);
 
 // A distinct, fixed helper runs only in the selected local distribution.
 // Arguments contain tool names and versions. They carry no project paths,
@@ -58,8 +58,10 @@ export async function localImages(input:unknown){
  if(data.length>16384)fail('工具镜像选项过多');
  try{
   const timeout=q.data.op==='list'?20000:q.data.op==='check'?40000:3500000;
-  const {stdout}=await promisify(execFile)(command,[...wslArgs(),'--exec','/usr/bin/python3','-I','-B',script,data],
+  const request=promisify(execFile)(command,[...wslArgs(),'--exec','/usr/bin/python3','-I','-B',script,data],
     {env,windowsHide:true,encoding:'utf8',timeout,maxBuffer:2*1024**2});
+  request.child.stdin?.end();
+  const {stdout}=await request;
   const body=JSON.parse(stdout.trim());
   if(typeof body?.error_code==='string'&&errors.has(body.error_code))return {error_code:body.error_code};
   return result.parse(body);

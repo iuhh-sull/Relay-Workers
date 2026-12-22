@@ -57,7 +57,7 @@ elif args==['plugin','add',slot,'--json']:
  assert (home/'market').exists()
  version=json.loads((catalog/'plugins/relay-workers/.codex-plugin/plugin.json').read_text())['version']
  dest=cache/version
- assert version in ('2.3.1','2.4.0','2.4.1')
+ assert version in ('2.3.1','2.4.0','2.4.1','2.4.2','2.5.0')
  for old in versions:shutil.rmtree(old)
  shutil.copytree(catalog/'plugins/relay-workers',dest)
  if version==os.getenv('FAIL_ADD_AFTER_COPY'):sys.exit(3)

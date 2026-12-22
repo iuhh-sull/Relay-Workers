@@ -1,8 +1,10 @@
 # Relay Workers
 
-A trusted host can run `worker_run({folder:"D:/artwork",task:"Check the project"})` to import the specified folder and start in an isolated copy. Include provider when multiple sites are configured. Automatic projects import new files before follow-ups. Use `worker_continue({job_id})` to resume, or open the local CLI from the dashboard.
+**2.5.0 local candidate**　Review flagged lines in the local workbench. Inclusion applies only to the content you reviewed for this request. Reviewers keep read-only access. After an interrupted sync, run Sync workspace again. Unconfirmed files stay out of the merge. Undo preserves later edits and keeps the undone version in the copy across turns. Use Reapply on the local review screen to write it back. Back up the task data before switching versions. See [migration instructions](release/MIGRATION.md).
 
-Version 2.4.1 includes `worker_run`, `worker_continue` and `worker_collect`. Extended automatic recovery is enabled by default. Opt in per workspace to merge conflict-free additions and edits into the local project.
+A trusted host can run `worker_run({folder:"D:/artwork",task:"Check the project"})` to import the specified folder and start in an isolated copy. Include provider when multiple sites are configured. Automatic whole-folder projects import additions and refresh unchanged copies before follow-ups. Conflicts and deletions preserve the working copy. Use `worker_continue({job_id})` to resume, or open the local CLI from the dashboard.
+
+Version 2.5.0 includes `worker_run`, `worker_continue` and `worker_collect`. Extended automatic recovery is enabled by default. Opt in per workspace to merge conflict-free additions and edits into the local project.
 
 [中文](README.md) | **English**
 
@@ -21,11 +23,29 @@ When mixing open-source models, local gateways, or third-party OpenAI-compatible
 
 ## Delegate from the command line
 
-In 2.4.1, a trusted agent can use MCP or run `node relay.mjs help` from the extracted folder. With a configured workspace, try `node relay.mjs run "Run the tests" --bundle demo`. Use the returned job ID with `wait` or `ask`. Jobs keep running after the command exits. The default answer preview is limited to 240 characters. Use `result` with the returned `reply` and `next_offset` for more detail. No browser is needed for these commands.
+In 2.5.0, a trusted agent can use MCP or run `node relay.mjs help` from the extracted folder. With a configured workspace, try `node relay.mjs run "Run the tests" --bundle demo`. Use the returned job ID with `wait` or `ask`. Jobs keep running after the command exits. The default answer preview is limited to 240 characters. Use `result` with the returned `reply` and `next_offset` for more detail. No browser is needed for these commands.
+
+## Continue a job, branch from a copy, or start fresh
+
+| Goal | Call | Files used |
+|---|---|---|
+| Continue with the same worker | `worker_continue({job_id})` | The existing copy. Authorized automatic sync still runs before follow-ups. |
+| Start a separate job at the same point | `worker_run({inherit_from:job_id,task:"Review changes"})` | The source job’s current verified copy. Read-only access and file restrictions carry over. |
+| Start from the current local project | `worker_run({bundle:"demo",task:"Review changes"})` | Local files within the workspace grant. |
+
+If the inherited copy contains flagged lines, review them for the new job in the local workbench. You can skip a file for a whole project. An exact list must remain complete. If the source reply or files change during review, submit the job again.
+
+Open a past reply to see its original changes. If you restored an earlier local file after sync, check for conflicts before collecting results. An inherited copy keeps an undone version out of automatic merges. Files with unconfirmed sync receipts stay on hold.
 
 ## Keep retrying after a disconnect
 
 Choose continuous retries in the workbench or add `--retry continuous` to a run. For an existing job, use `node relay.mjs retry-mode JOB_ID continuous`. After the initial request, temporary failures trigger repeated rounds of five retries. Each attempt may incur charges. Use `node relay.mjs stop-retry JOB_ID` to stop the current retry cycle. The terminal stays open and any reply already in flight can finish. Existing site settings apply unless you override them.
+
+### Direct connections and proxies in WSL
+
+Check the result of the specific download inside your selected WSL distribution. A startup warning about a localhost proxy under NAT can appear even when local checks succeed. If you use a proxy, verify that the distribution can reach it and that it accepts the request. Relay does not switch to a direct connection when the proxy fails. Keep proxy credentials private.
+
+When downloading a pinned CLI, wheel or Blender archive, Relay retries once if the connection resets before the response or a gateway returns 502, 503 or 504 without a retry delay. An interrupted body or a failed integrity check leaves the active image unchanged. Refresh the image list before starting a new build. Offline mode requires a verified cache.
 
 ## Run project tools directly
 
@@ -34,7 +54,7 @@ New workspaces with automatic command execution can run compatible Linux tools f
 ## What It Includes
 
 - **Steer a running task.** Type below the live terminal or schedule a message for the next reply. You can also open the same CLI session in a separate Windows console.
-- **Continue with the same task ID.** Sync new project files without overwriting existing work. Send a message to wake a saved session. If a tool receipt is missing, review the saved copy and continue without replaying old commands.
+- **Continue with the same task ID.** Sync additions and clean updates while preserving local edits. Send a message to wake a saved session. If a tool receipt is missing, review the saved copy and continue without replaying old commands.
 
 - **Local Workbench (EN / ZH)**: Workbench, Task Board, Schedule Queue, and Assistants views with offline Markdown/code rendering, session archiving, and trash management.
 - **Local copy filtering & redaction**: Applies nested `.gitignore`, `.relayignore`, and `.relayprivacy` rules before launch and shows exact file counts, bytes, and SHA-256. Project copies support **Standard**, **Large project** (up to 10,000 files, 8 GiB per file, 16 GiB total), and **Custom** limits.
@@ -68,7 +88,7 @@ Runtime dependencies and frontend assets are pre-bundled. No `npm install` neede
 
 ### 1. Download and open the Workbench
 
-Extract a trusted `Relay-Workers-2.4.1.zip` to an empty folder, keeping hidden directories such as `.agents`. Open `启动本目录新版.cmd` to preview the workbench. With Codex CLI and Ubuntu WSL2 ready, run `一键安装.cmd` for a fresh install. For 2.4.0 or 2.3.1, save your tasks, exit the running workbench and related Codex processes, then run `一键升级.cmd`. Use `一键回退.cmd` from the same folder to roll back.
+Extract a trusted `Relay-Workers-2.5.0.zip` to an empty folder, keeping hidden directories such as `.agents`. Open `启动本目录新版.cmd` to preview the workbench. With Codex CLI and Ubuntu WSL2 ready, run `一键安装.cmd` for a fresh install. For 2.4.x or 2.3.1, save your tasks, exit the running workbench and related Codex processes, then run `一键升级.cmd`. Use `一键回退.cmd` from the same folder to roll back.
 
 <details>
 <summary>Optional: verify SHA256SUMS, unblock scripts, or launch from the extracted folder</summary>

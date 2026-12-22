@@ -248,12 +248,13 @@ export function gatewayView({btn,e,pairs,tab,label,blank}:Ui) {
       ['网络尝试',local('attempts',u.attempts)],['近 60 秒尝试',n(l.attempts_last_60s)],
       ['重试总数（含手动）',local('retries',u.retries)],
       [!all&&items.length?'近 '+items.length+' 次中的自动重试':'自动重试',autoKnown?automatic:'—'],
-      ['总 Token',tokens],['剩余任务预算',t.budget===null?'未设限':n(t.remaining_budget)]
+      ['总 Token',tokens],[d.backend==='sdk'?'SDK 剩余 Token':'距 Token 提醒',t.budget===null?'未设置':n(t.remaining_budget)]
     ])+'<small>按本机记录统计。网络尝试包括目录与标题，同一请求重试不增加逻辑轮。</small></section>'+
+    (t.budget?'<small>'+(d.backend==='sdk'?'SDK 按站点已报告用量检查，单次响应可能超过剩余额度。':'提醒值不限制执行或费用。')+'</small>':'')+
     shared(extra)+recent(d,extra)+
     '<section><h3>站方上报 · 本任务</h3>'+pairs([
       ['输入 Token',n(old?u.input:t.input)],['输出 Token',n(old?u.output:t.output)],
-      ['缓存 Token',n(old?u.cached:t.cached)],['任务 Token 预算',t.budget===null?'未设限':n(t.budget)],
+      ['缓存 Token',n(old?u.cached:t.cached)],[d.backend==='sdk'?'SDK Token 限制':'Token 提醒',t.budget===null?'未设置':n(t.budget)],
       ['余额','—'],['分组余额','—'],[locale()==='en'?'Reported charges':'费用 · 已上报小计',
         costLabel(fields(extra?.billing).reported_charges??d.execution_phase?.charges)]
     ])+'<small>'+(locale()==='en'?'A dash means unknown. Input includes cached tokens. Only charges with a reported amount and currency are included. Check the provider invoice for the final cost.':

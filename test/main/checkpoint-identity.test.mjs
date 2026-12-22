@@ -9,7 +9,7 @@ import {pathToFileURL} from 'node:url'
 import {build} from 'esbuild'
 import {testTemp} from '../temp.mjs'
 
-test('中间检查点只列一次原文件，回拨时间仍读取改动，旧桥和最终回收完整校验',async t=>{
+test('中间检查点只列一次原文件，回拨时间仍读取改动，旧桥和最终回收完整校验',{skip:process.platform==='win32'&&'POSIX dir_fd and checkpoint identities run in WSL'},async t=>{
  const tmp=testTemp('checkpoint-identity-')
  t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}))
  const box=path.join(tmp,'work'),outfile=path.join(tmp,'entry.mjs')
@@ -49,7 +49,7 @@ test('中间检查点只列一次原文件，回拨时间仍读取改动，旧�
  await task.collect('checkpoint')
  assert.deepEqual(calls.splice(0),['list','digest','digest'])
  legacy=false
- execFileSync('python3',['-I','-B','-c',[
+ execFileSync(process.platform==='win32'?'python':'python3',['-I','-B','-c',[
   'import os, pathlib, sys',
   'p=pathlib.Path(sys.argv[1]); before=p.stat()',
   'p.write_bytes(b"new")',
@@ -66,7 +66,7 @@ test('中间检查点只列一次原文件，回拨时间仍读取改动，旧�
  bridge.stdin.end()
 })
 
-test('同副本重复素材只传一次，克隆独立可写，跨副本或摘要变化拒绝，旧桥传两份',async t=>{
+test('同副本重复素材只传一次，克隆独立可写，跨副本或摘要变化拒绝，旧桥传两份',{skip:process.platform==='win32'&&'POSIX dir_fd and checkpoint identities run in WSL'},async t=>{
  const tmp=testTemp('checkpoint-clone-')
  t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}))
  const box=path.join(tmp,'work'),outfile=path.join(tmp,'entry.mjs')

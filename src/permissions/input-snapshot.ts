@@ -101,7 +101,7 @@ export function writeSnapshot(file:string,id:string,files:Files,vault:Vault,forc
 
 // In lazy mode a v2 entry exposes only its authenticated metadata until a
 // consumer asks for chunks. Legacy snapshots have one envelope for all files.
-export type SnapshotOptions={lazy?:boolean,lazyLarge?:boolean};
+export type SnapshotOptions={lazy?:boolean,lazyLarge?:boolean,defer?:(name:string)=>boolean};
 export function readSnapshot(file:string,id:string,staged:string,vault:Vault,options?:SnapshotOptions):Files{
  const {fd,size}=open(file);
  const label='snapshot:'+id;
@@ -144,7 +144,7 @@ export function readSnapshot(file:string,id:string,staged:string,vault:Vault,opt
     }
     if(digest.digest('hex')!==sha256)fail(invalid);
    }
-   if(!options?.lazy&&!(options?.lazyLarge&&size>256*MiB)&&length<=32*MiB&&resident+length<=64*MiB){
+   if(!options?.lazy&&!options?.defer?.(name)&&!(options?.lazyLarge&&size>256*MiB)&&length<=32*MiB&&resident+length<=64*MiB){
     files.set(name,Buffer.concat([...parts(fd)]));
     resident+=length;
    }else files.set(name,{length,sha256,text,*chunks(){

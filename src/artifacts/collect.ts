@@ -67,7 +67,7 @@ export async function collectCopy(ask:Ask,originals:ReadonlySet<string>=new Set(
  if(baseline&&!Object.values(excluded).some(Boolean)){
   let deleted=0;
   for(const name of baseline.keys())if(!files.has(name))deleted++;
-  if(deleted>500)excluded.limits+=deleted;
+  if(outputs+deleted>500)excluded.limits+=deleted;
  }
  if(Object.values(excluded).some(Boolean))files.excluded=excluded;
  return files;

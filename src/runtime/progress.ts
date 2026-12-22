@@ -9,6 +9,7 @@ import {access,dir,type RecordJob} from '../state.js';
 import {atomicFile} from '../storage/crypto.js';
 import {store} from '../storage/database.js';
 import {settings} from '../context/continuity.js';
+import {syncedSince} from './workspace-sync-state.js';
 
 // Count regular model requests, not PTY polls, title requests or retries.
 // The first request of each session establishes a recoverable starting point.
@@ -26,7 +27,7 @@ export function checkpointSchedule(large:boolean){
 type Changes=[string,string|null][];
 export type WorkPoint={
  schema:1,at:number,scope:string,sha256:string,changed:number,items:number,
- evidenceCount:number,slot?:0|1,localScope?:string,excluded?:Files['excluded']
+ evidenceCount:number,slot?:0|1,localScope?:string,excluded?:Files['excluded'],inputLayers?:number
 };
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const target=(id:string,slot?:0|1)=>path.join(dir(id),slot===1?'progress.next.enc':'progress.enc');
@@ -51,15 +52,19 @@ function localScope(r:RecordJob){
 export function rebindProgress(previous:RecordJob,next:RecordJob){
  const c=next.context;
  if(!c)return;
+ const layers=previous.context?.workspaceLayers?.length??0;
+ const appended=(c.workspaceLayers?.length??0)>layers;
  if(c.workPoint){
   if(c.workPoint.scope!==scope(previous))fail('工作副本与原任务设置不符，未修改检查点');
   c.workPoint={...c.workPoint,scope:scope(next),localScope:localScope(next)};
+  if(appended)c.workPoint.inputLayers??=layers;
  }
  if(c.localPoint){
   const point=c.localPoint;
   if(point.localScope?point.localScope!==localScope(previous):point.scope!==scope(previous))
    fail('保存的副本与原任务设置不符，未修改检查点');
   c.localPoint={...point,localScope:localScope(next)};
+  if(appended)c.localPoint.inputLayers??=layers;
  }
 }
 export function retireWork(r:RecordJob){
@@ -115,12 +120,15 @@ export function thawWork(r:RecordJob,base:Files){
  return decodeWork(r,base,point);
 }
 export function savedFiles(r:RecordJob,base:Files){
+ return savedWork(r,base).files;
+}
+export function savedWork(r:RecordJob,base:Files){
  if(r.context?.workPoint){
   const point=r.context.workPoint;
   if(point.schema!==1||point.scope!==scope(r))fail('中断副本与当前任务不符');
-  return decodeWork(r,base,point).files;
+  return decodeWork(r,base,point);
  }
- return previousWork(r,base).files;
+ return previousWork(r,base);
 }
 export function previousWork(r:RecordJob,base:Files){
  const point:WorkPoint|undefined=r.context?.localPoint;
@@ -130,6 +138,7 @@ export function previousWork(r:RecordJob,base:Files){
 }
 function decodeWork(r:RecordJob,base:Files,point:WorkPoint){
  const files:Files=new Map(base);
+ let superseded=0;
  let evidence:any[]=[];
  if(point.changed||point.evidenceCount){
   const file=target(r.id,point.slot),stat=fs.lstatSync(file);
@@ -140,10 +149,12 @@ function decodeWork(r:RecordJob,base:Files,point:WorkPoint){
   if(changes.length!==point.changed||saved.evidence.length!==point.evidenceCount||
     hash(JSON.stringify(saved))!==point.sha256)fail('工作副本检查点校验失败');
   evidence=saved.evidence;
+  const refreshed=point.inputLayers===undefined?undefined:syncedSince(r,point.inputLayers);
   for(const [name,value] of changes){
+   if(refreshed?.has(name)){superseded++;continue}
    if(value===null)files.delete(name);
    else files.set(name,Buffer.from(value,'base64'));
   }
  }
- return {point,files,evidence};
+ return {point,files,evidence,superseded};
 }

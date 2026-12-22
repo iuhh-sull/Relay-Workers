@@ -18,7 +18,7 @@ class Session {
  private paste=false;
  private frames='';
  private banner=true;
- constructor(private launch:Launch,private files:Files){
+ constructor(private launch:Launch&{englishDemo?:boolean},private files:Files){
   this.queued.push(launch.confirmedPrompt);
  }
  private decode(keys:string){
@@ -51,7 +51,7 @@ class Session {
   let text='';
   if(this.banner){
    this.banner=false;
-   text='Relay Workers · 本地演练\r\n只统计文字与数字。不会运行输入的命令。\r\n';
+   text=this.launch.englishDemo?'Relay Workers · Local demo\r\nCounts text and numbers. Commands will not run.\r\n':'Relay Workers · 本地演练\r\n只统计文字与数字。不会运行输入的命令。\r\n';
   }
   for(const f of frames){
    this.frames+=Buffer.from(f.data,'base64').toString('utf8');
@@ -66,9 +66,9 @@ class Session {
     text+=plain(answer)+'\r\n';
     if(this.launch.access==='exec'||this.launch.access==='write'){
      this.files.set('summary.md',Buffer.from('# '+answer+'\n'));
-     text+='已生成 summary.md\r\n';
+     text+=this.launch.englishDemo?'Saved summary.md\r\n':'已生成 summary.md\r\n';
     }
-   }else text+='本轮未完成，请查看任务状态。\r\n';
+   }else text+=this.launch.englishDemo?'This turn did not finish. Check task status.\r\n':'本轮未完成，请查看任务状态。\r\n';
    this.frames='';text+='\r\n> ';
   }
   if(keys)text+=this.decode(keys);
@@ -82,10 +82,10 @@ class Session {
     const text=textFile(b);
     return text===undefined?[]:[text]
    }).filter((_,i)=>i<4):[];
-   const body=encode(JSON.stringify({model:this.launch.model,stream:true,store:false,examples,
+   const body=encode(JSON.stringify({model:this.launch.model,stream:true,store:false,examples,englishDemo:this.launch.englishDemo,
     reasoning:{effort:this.launch.effort},input:this.input,tools:[]}));
    request={body,headers:{}};
-   text+='正在本机统计…\r\n';
+   text+=this.launch.englishDemo?'Counting locally…\r\n':'正在本机统计…\r\n';
   }
   return {terminal:encode(text),request};
  }

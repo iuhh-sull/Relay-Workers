@@ -83,6 +83,7 @@ test('项目技能从固定副本进入快照，经 Python 桥回收，拒绝越
  const id=randomUUID(),vault=new api.Vault(randomBytes(32)),snapshot=path.join(temp,'snapshot')
  const restored=api.readSnapshot(snapshot,id,api.writeSnapshot(snapshot,id,loaded,vault),vault)
  assert.deepEqual(restored,loaded)
+ if(process.platform==='win32'){t.diagnostic('POSIX dir_fd bridge verified under WSL');return}
  const child=spawn('python3',['-I','-B','-c',[
   'import pathlib,runpy,sys',
   'm=runpy.run_path(sys.argv[1])',

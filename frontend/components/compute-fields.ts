@@ -18,6 +18,7 @@ export function computeFields(){
   <small id="run-limited" hidden>${tr('允许自动执行副本命令后，可使用工作区 CLI、软件源和 GPU。','Enable automatic command execution to use the workspace CLI, registries and GPU.')}</small>
   <label class="ack"><input type="checkbox" id="run-cli">${tr('工作区 CLI · 允许副本中的 Linux 工具直接运行','Workspace CLI · run Linux tools in the copy')}</label>
   <label class="ack"><input type="checkbox" id="run-packages">${tr('允许从白名单软件源下载依赖','Allow dependency downloads from approved registries')}</label>
+  <small id="run-auto-tools" hidden>${tr('All Allow 会按项目需要从 Ubuntu 软件源补齐 pip、venv 或 npm，使用独立镜像。固定版本不变。','All Allow can add pip, venv or npm from Ubuntu in a separate image. Pinned revisions stay unchanged.')}</small>
   <details id="run-sources"><summary>${tr('软件源白名单','Approved package sources')}</summary>
     <small>${tr('pip 和 npm 默认走官方源。自定义源可用 $RELAY_REGISTRY_URL/域名/路径。每行填写一个公开 HTTPS 域名，只允许下载。软件源会收到请求路径。','pip and npm default to their official registries. For custom sources use $RELAY_REGISTRY_URL/host/path. Enter one public HTTPS host per line. Downloads only. Sources receive request paths.')}</small>
     <textarea id="run-hosts" maxlength="8192" rows="5" spellcheck="false" data-user-content></textarea>
@@ -116,6 +117,7 @@ export function mountCompute(root:HTMLElement,initial?:ComputeInput,defaults:Com
   field('limited').hidden=direct
   for(const id of ['cli','packages','direct-gpu','gpu','studio'])field(id).disabled=!direct
   field('sources').hidden=!direct||!field('packages').checked
+  field('auto-tools').hidden=!prepareTools||!direct||!field('packages').checked||!!field('revision').value
   field('hosts').disabled=!direct||!field('packages').checked
   field('vram').disabled=!direct||!field('direct-gpu').checked&&['cpu','off'].includes(field('gpu').value)
   const disk=Number(field('disk').value)
@@ -125,7 +127,9 @@ export function mountCompute(root:HTMLElement,initial?:ComputeInput,defaults:Com
   offerTools()
   if(!loaded&&!failed&&wantsTools())void loadImages()
  }
+ let prepareTools=!!initial?.prepare_tools
  function fill(input?:ComputeInput){
+  prepareTools=!!input?.prepare_tools
   if(!building&&!failed)status.textContent=''
   const v={...baseline,...defaults,...input},agents={...baseline.agents,...defaults.agents,...input?.agents}
   const entries={agents:agents.max_threads,depth:agents.max_depth,concurrency:input?.agents?.concurrency??Math.min(8,agents.max_threads+1),
@@ -217,6 +221,7 @@ export function mountCompute(root:HTMLElement,initial?:ComputeInput,defaults:Com
   const hosts=[...new Set(field('hosts').value.trim().toLowerCase().split(/\s+/).filter(Boolean))]
   if(direct&&field('packages').checked&&!hosts.length)throw Error(tr('请填写软件源或恢复默认值','Enter package sources or restore the defaults'))
   const v:Compute={package_hosts:field('packages').checked?hosts:undefined,gpu_access:field('direct-gpu').checked||undefined,workspace_cli:field('cli').checked||undefined,
+   prepare_tools:prepareTools&&field('packages').checked||undefined,
    packages:field('packages').checked||undefined,memory_gib:n('memory'),cpu_percent:field('mode').value==='free'?0:Math.round(n('cores')*100),
    cpu_auto:field('mode').value==='auto'||undefined,disk_mib:n('disk'),gpu:field('gpu').value as Device,
    vram_mib:field('vram').disabled?0:n('vram'),image:field('image').value,revision:field('revision').value||undefined,

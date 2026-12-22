@@ -15,13 +15,28 @@ test('文件预览可关闭，旧请求不覆盖新窗口，进度显示数量�
  const bundle=await build({write:false,bundle:true,platform:'browser',format:'iife',globalName:'ui',stdin:{
   resolveDir:path.resolve('frontend/components'),contents:`
     export {fileProgress} from './file-progress.ts'
+    export {confirmCopy} from './copy-review.ts'
     export {editTaskScope} from './scope.ts'
     export {workspaceFlow} from './workspace.ts'
     export {setLocale} from './i18n.ts'
   `}})
+ // Preview allocates a progress id via crypto.randomUUID, as on loopback.
+ await page.route('https://relay.invalid/**',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="zh"><body></body></html>'}))
+ await page.goto('https://relay.invalid/')
  await page.setContent('<dialog id="modal"><form id="form"><div id="fields"></div><p id="formError"></p><footer><button id="submit"></button></footer></form></dialog>')
  await page.addStyleTag({path:path.resolve('frontend/style.css')})
  await page.addScriptTag({content:bundle.outputFiles[0].text})
+ await page.evaluate(()=>{
+  const items=Array.from({length:81},(_,i)=>({file:i+'.txt',lines:[],unavailable:i===80}))
+  window.review=ui.confirmCopy({items,minimum:0}).catch(()=>{})
+ })
+ const more=page.locator('.copyReview section button')
+ await more.press('Enter')
+ assert.equal(await page.locator('.copyReview article:nth-child(41) input').evaluate(el=>el===document.activeElement),true)
+ await more.press('Enter')
+ assert.equal(await page.locator('.copyReview article:nth-child(81)').evaluate(el=>el===document.activeElement),true)
+ await page.keyboard.press('Escape')
+ await page.evaluate(()=>window.review)
  await page.evaluate(()=>{
   const fields=document.querySelector('#fields'),modal=document.querySelector('#modal')
   const dialog=(_,html)=>{fields.innerHTML=html;if(!modal.open)modal.showModal()}
@@ -67,7 +82,7 @@ test('文件预览可关闭，旧请求不覆盖新窗口，进度显示数量�
    throw Error('unexpected request')
   }
   await ui.workspaceFlow({form,dialog:(_,html)=>{fields.innerHTML=html},assistant:()=>'local',provider:()=>'site',
-   working:()=>false}).handle('add')
+   page:()=>({workspaces:[]}),working:()=>false}).handle('add')
   document.querySelector('#workFolder').value='example'
   document.querySelector('#workPreview').click()
  })

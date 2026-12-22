@@ -45,7 +45,7 @@ async function perform(work:DeskWork,pipe:Pipe){
   case 'collect':return collectResult(work.q);
   case 'schedule':return dispatch();
   case 'sync-authorized':return refreshForMessage(work.id,work.revision,work.mid);
-  case 'sync':return sendWorkspaceLayer(work.id,work.layer,work.checkpoint,pipe);
+  case 'sync':return sendWorkspaceLayer(work.id,work.layer,work.checkpoint,pipe,work.delta,undefined,work.ranges,work.sparse);
   case 'action':
    if(!diskAction(work.q))fail('不支持的后台文件操作');
    return deskAction(work.q);

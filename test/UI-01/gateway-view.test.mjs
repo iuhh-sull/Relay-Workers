@@ -4,6 +4,17 @@ import {build} from 'esbuild'
 
 const out=await build({entryPoints:['frontend/components/view.ts'],platform:'browser',bundle:true,format:'esm',write:false})
 const ui=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].contents).toString('base64'))
+test('同步完成显示刷新数，存在未确认、未发或需处理项时仅显示详情入口',()=>{
+  const done={available:true,state:'done',added:0,refreshed:1}
+  assert.match(ui.workspaceSyncSuccess(done),/新增 0.*刷新 1/)
+  assert.equal(ui.workspaceSyncStatus({workspace_sync:done}),'')
+  for(const extra of [{unknown:1},{unsent:1},{warnings:1},{skipped:1},{conflicts:['a']},
+    {review_required:1},{missing_count:1},{state:'queued'},{state:'applying'},{state:'failed'}]){
+    const sync={...done,...extra}
+    assert.equal(ui.workspaceSyncSuccess(sync),'')
+    assert.match(ui.workspaceSyncStatus({workspace_sync:sync}),/data-do="syncReport"/)
+  }
+})
 const raw='private-example-do-not-render'
 const d={job_id:'one',status:'running',role:'developer',provider:'keyruo',model:'sim',
   task:raw,usage:{used:0,attempts:20,retries:7},history:[raw],error:raw,

@@ -82,37 +82,73 @@ export function projectOutput(w:Workspace,j:Job,included?:string[]){
   const dest=locate(file,true),parent=path.dirname(dest);
   const before=ordinary(parent,true);
   const temp=path.join(parent,'.relay-'+randomUUID()+'.tmp');
-  let pending=false;
+  let pending:fs.BigIntStats|undefined;
+  function ownedTemp(){
+   const now=fs.lstatSync(temp,{bigint:true,throwIfNoEntry:false});
+   return !!pending&&!!now&&now.isFile()&&now.nlink===1n&&now.dev===pending.dev&&
+    now.ino===pending.ino&&now.ctimeNs===pending.ctimeNs&&now.size===pending.size;
+  }
   try{
    const fd=fs.openSync(temp,'wx',0o600);
-   pending=true;
    try{
     fs.writeFileSync(fd,data);
     fs.fsyncSync(fd);
-   }finally{fs.closeSync(fd)}
+   }finally{
+    try{pending=fs.fstatSync(fd,{bigint:true})}finally{fs.closeSync(fd)}
+   }
    const staged=ordinary(temp);
+   if(!pending||staged.dev!==pending.dev||staged.ino!==pending.ino)fail('写回缓存有变化');
+   // A replacement or an in-place edit between closing our descriptor
+   // and verifying the path must not become eligible for cleanup.
+   pending=undefined;
    if(!readBytes(temp,staged).equals(data))fail('写回缓存有变化');
+   pending=staged;
    const now=inspect(file);
    const end=ordinary(parent,true);
    if(before.dev!==end.dev||before.ino!==end.ino||now.hash!==expected)fail('写回前本机文件有变化');
+   if(!ownedTemp())fail('写回缓存有变化');
    if(now.hash===null){
     // Exclusive creation cannot overwrite a file added during inspection.
     // The temporary content is independent of both task and input storage.
     fs.copyFileSync(temp,dest,fs.constants.COPYFILE_EXCL);
    }else{
     fs.chmodSync(temp,now.mode);
+    const ready=ordinary(temp);
+    if(ready.dev!==staged.dev||ready.ino!==staged.ino)fail('写回缓存有变化');
+    pending=ready;
     const st=ordinary(dest);
     if(st.dev!==now.stamp?.dev||st.ino!==now.stamp.ino||st.ctimeNs!==now.stamp.ctimeNs)
      fail('写回前本机文件有变化');
     fs.renameSync(temp,dest);
-    pending=false;
+    pending=undefined;
    }
   }finally{
    if(pending){
     const after=ordinary(parent,true);
-    if(before.dev===after.dev&&before.ino===after.ino)fs.unlinkSync(temp);
+    if(before.dev===after.dev&&before.ino===after.ino&&ownedTemp())fs.unlinkSync(temp);
    }
   }
  }
- return {inspect,write,allowInheritance:(name:string)=>locate(name,false,true)};
+ function beforeWrite(file:string,expected:string|null){
+  const dest=locate(file);
+  if(expected===null){
+   if(fs.lstatSync(dest,{throwIfNoEntry:false}))fail('写回前本机文件有变化');
+   return null;
+  }
+  const st=ordinary(dest);
+  if(st.size>Math.min(limit,32*MiB))fail('原文件超出可恢复容量，请手动核对');
+  const data=readBytes(dest,st);
+  if(createHash('sha256').update(data).digest('hex')!==expected)fail('写回前本机文件有变化');
+  return data;
+ }
+ // Called only for a confirmed local reversal of a file created by this batch.
+ function removeAddition(file:string,expected:string){
+  const dest=locate(file),prior=inspect(file);
+  if(!prior.stamp||prior.hash!==expected)fail('文件已有后续修改');
+  const st=ordinary(locate(file));
+  if(st.dev!==prior.stamp.dev||st.ino!==prior.stamp.ino||st.ctimeNs!==prior.stamp.ctimeNs)
+   fail('文件已有后续修改');
+  fs.unlinkSync(dest);
+ }
+ return {inspect,write,beforeWrite,removeAddition,allowInheritance:(name:string)=>locate(name,false,true)};
 }

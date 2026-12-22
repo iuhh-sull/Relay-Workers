@@ -10,6 +10,36 @@ const file=(name,value)=>({file:name,data:Buffer.from(value).toString('base64')}
 const files=[file('public.csv','11,23'),file('optional.txt','42')];
 const lookup=operation_id=>({action:'local_submission_receipt',operation_id});
 
+test('本机演练按确认时选择的语言生成答复与下载，不影响另一任务',async t=>{
+ const env=sandbox(t);
+ let {post,stop}=await desk(t,env);
+ for(const en of [true,false]){
+  const {id}=await post('new',{...base,task:'11 + 17 + 29',role:'general'});
+  const details=()=>post('detail',{id});
+  const {revision}=await details();
+  await post('confirm',{id,revision,...(en?{demo_locale:'en'}:{})});
+  const result=await until(async()=>{const d=await details();return d.status==='answered'&&d});
+  assert.match(result.answer,en?/Total 57\./:/合计 57/);
+  if(en)assert.doesNotMatch(result.answer,/\p{Script=Han}/u);
+  const {sha256}=result.files.find(x=>x.file==='summary.md');
+  const file=await post('artifact',{id,reply:1,file:'summary.md',sha256});
+  assert.equal(file.toString('utf8'),'# '+result.answer+'\n');
+  if(en){
+   const message='3 + 5';
+   const sent=await post('action',{action:'worker_enqueue',job_id:id,message,operation_id:randomUUID(),expected_version:result.event});
+   await stop();
+   ({post,stop}=await desk(t,env));
+   const before=await details();
+   await post('draft',{id,text:message,messageId:sent.message_id,operation_id:randomUUID(),expected_version:before.event});
+   const next=await until(async()=>{const d=await details();return d.reply===2&&d.status==='answered'&&d});
+   assert.match(next.answer,/Total 8\./);
+   assert.doesNotMatch(next.answer,/\p{Script=Han}/u);
+  }
+  await post('close',{id});
+  await until(async()=>(await details()).status==='completed');
+ }
+});
+
 test('工作台创建回执绑定操作、选定副本和调度参数，多页重试与重启均无重复',async t=>{
  const env=sandbox(t),first=await desk(t,env,false);
  const operation_id=randomUUID(),q={...base,files,operation_id};

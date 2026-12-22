@@ -1,6 +1,7 @@
 import {contentHash,smallContent} from '../permissions/file-content.js';
 import {maskCopyIdentity} from '../privacy.js';
-import {recordInput,textWarning} from '../permissions/copy-report.js';
+import {recordInput} from '../permissions/copy-report.js';
+import {uploadWarning} from '../permissions/scan-index.js';
 import {checkBinary,isBinaryAsset,nativeInput} from '../permissions/binary-scan.js';
 import {CopyIgnore} from '../../shared/copy-ignore.js';
 import {z} from 'zod';
@@ -19,7 +20,7 @@ const submitted=z.strictObject({task:z.string(),provider:z.string(),role:z.strin
  config_version:z.int().nonnegative().optional(),model:z.string().optional(),effort:z.string().optional(),continuity:jobInput.shape.continuity,
  command_review:jobInput.shape.command_review,command_rules:z.string().max(32768).optional(),
  cli:jobInput.shape.cli,access:z.enum([...levels,'research']).default('text'),fallback:z.boolean().default(false),
- backup:z.string().optional(),auto_backups:z.array(z.string()).min(1).max(7).optional(),search:z.boolean().default(false),token_budget:jobInput.shape.token_budget,timeout:jobInput.shape.timeout,max_turns:jobInput.shape.max_turns,
+ backup:z.string().optional(),auto_backups:z.array(z.string()).min(1).max(7).optional(),search:z.boolean().default(false),token_reservation:jobInput.shape.token_reservation,token_budget:jobInput.shape.token_budget,timeout:jobInput.shape.timeout,max_turns:jobInput.shape.max_turns,
  project_id:jobInput.shape.project_id,project_version:jobInput.shape.project_version,
  instruction_ids:z.array(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.@-]{0,95}$/)).min(1).max(16).optional(),
  mask_identity:z.boolean().optional(),
@@ -68,7 +69,7 @@ export function deskSubmission(input:unknown,content?:readonly Buffer[]){
    const cli=level==='exec'&&!values.command_review&&!!values.compute?.workspace_cli;
    if(!cli&&!isBinaryAsset(name))fail('不支持的二进制文件，请在副本内执行时开启工作区 CLI');
    recordInput(files,name,checkBinary(bytes,name,cli)??(nativeInput(bytes)?{file:name,reason:'native'}:undefined));
-  }else recordInput(files,name,textWarning(txt,name,!!mask_identity));
+  }else recordInput(files,name,uploadWarning(bytes,txt,name,!!mask_identity));
   const copy=mask_identity&&txt!==undefined?Buffer.from(maskCopyIdentity(txt,name)):bytes;
   size+=copy.length;
   if(copy.length>32*1024*1024||size>64*1024*1024)fail('遮蔽后副本单个最多 32 MiB，合计最多 64 MiB');

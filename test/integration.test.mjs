@@ -5,6 +5,7 @@ import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import http from 'node:http';
 import {once} from 'node:events';
 import fs from 'node:fs';
+import {createHash} from 'node:crypto';
 import path from 'node:path';
 const runRoot=import.meta.dirname;
 fs.mkdirSync(runRoot,{recursive:true});
@@ -39,6 +40,7 @@ profiles.providers.sim={backend:'sdk',baseURL:'http://127.0.0.1:'+server.address
 fs.writeFileSync(path.join(data,'profiles.json'),JSON.stringify(profiles));
 const env=Object.fromEntries(['SystemRoot','WINDIR','PATH','Path','TEMP','TMP','USERPROFILE','ProgramFiles','COMSPEC','APPDATA','PATHEXT'].map(k=>[k,process.env[k]]).filter(pair=>pair[1]));
 Object.assign(env,{HOME:here,TMPDIR:here,USERPROFILE:here,APPDATA:here});
+if(process.env.RELAY_TEST_WSL==='1'&&process.env.RELAY_WSL_DISTRO)env.RELAY_WSL_DISTRO=process.env.RELAY_WSL_DISTRO;
 const client=new Client({name:'relay-test',version:'1.0'});
 const transport=new StdioClientTransport({command:process.execPath,args:[path.join(target,'server.mjs')],env:{...env,LOCALAPPDATA:here,RELAY_MCP_PROFILE:'full'},stderr:'pipe'});
 transport.stderr?.on('data',x=>console.error('server diagnostic',String(x).split('\n').filter(l=>l.length<140).slice(-5)));
@@ -112,12 +114,20 @@ test('MCP end-to-end',async t=>{
  },async()=>{
   const h=await call('health',{provider:'sim'});assert.ok(h.providers[0].ok);assert.ok(h.sandbox?.loopback_only&&h.sandbox?.clean,'WSL unavailable');
   const j=await call('spawn',{...spec,role:'developer',tools:['filesystem','shell','testing'],bundle:'demo',workspace:'isolated-copy',classification:'approved-copy'});
-  const result=await finish(j);assert.equal(result.tests[0].code,0);
-  assert.match(fs.readFileSync(path.join(result.folder,'tests.json'),'utf8'),/42\\noffline/);
-  assert.match(fs.readFileSync(path.join(result.folder,'changes.patch'),'utf8'),/\+count=2/);
+  const result=await finish(j);
+  const folder=path.join(data,'jobs',j.job_id);
+  const verified=(name,digest)=>{
+   const raw=fs.readFileSync(path.join(folder,name));
+   assert.equal(createHash('sha256').update(raw).digest('hex'),digest);
+   return raw.toString('utf8')
+  };
+  const tests=verified('tests.json',result.tests_sha256);
+  assert.equal(JSON.parse(tests)[0].code,0);
+  assert.match(tests,/42\\noffline/);
+  assert.match(verified('changes.patch',result.patch_sha256),/\+count=2/);
   assert.equal(fs.readFileSync(path.join(inbox,'sample.ini'),'utf8'),'count=1\n');
-  assert.equal(fs.readFileSync(path.join(result.folder,'files','sample.ini'),'utf8'),'count=2\n');
-  fs.writeFileSync(path.join(result.folder,'files','sample.ini'),'tampered');
+  assert.equal(fs.readFileSync(path.join(folder,'files','sample.ini'),'utf8'),'count=2\n');
+  fs.writeFileSync(path.join(folder,'files','sample.ini'),'tampered');
   await call('message',{job_id:j.job_id,message:'continue'},true)
  });
  await t.test('running cancellation',async()=>{

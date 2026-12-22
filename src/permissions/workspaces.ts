@@ -179,11 +179,11 @@ export function projectSourceOptions(w:Workspace){
  return {excludePrivate:true,workspace_cli:w.access==='exec'&&w.mode!=='commands'&&!!w.compute?.workspace_cli,expectedIdentity:w.identity,include:w.include,rules_sha256:w.rules_sha256,notes:w.notes,ignore:w.ignore,capacity:w.capacity,
   include_skills:w.include_skills??false,trust_instructions:w.trust_instructions};
 }
-export function projectFiles(w:Workspace,j:Job,provider?:Provider){
+export function projectFiles(w:Workspace,j:Job,provider?:Provider,forReview=false){
  const issue=workspaceIssue(w,j,provider);
  if(issue)fail(issue);
  if(j.compute)checkDelegation(j.compute,w.compute);
- const {files}=readProjectSource(w.folder,{...projectSourceOptions(w),selected:j.selected_files});
+ const {files}=readProjectSource(w.folder,{...projectSourceOptions(w),selected:j.selected_files,excludePrivate:!forReview});
  verifyPins(w.pins,files,!!j.selected_files);
  if(!files.size)fail('未找到可交付的项目文件，请检查忽略规则或在工作台重新导入');
  return files;

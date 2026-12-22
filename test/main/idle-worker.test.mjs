@@ -15,7 +15,7 @@ test('后台校验休眠及唤醒副本，只传变更并拒绝过期队列和�
   export {save} from './src/task-policy.js'
  `)
  const {api}=f
- t.after(()=>{api.closeIdleWorkers();f.close()})
+ t.after(async()=>{await api.closeIdleWorkers();f.close()})
  const bytes=Buffer.alloc(65536,7)
  const source=new Map([['kept.bin',{length:bytes.length,sha256:sha(bytes),text:false,*chunks(){yield bytes}}],
   ['remove.txt',Buffer.from('remove')],['change.txt',Buffer.from('before')]])

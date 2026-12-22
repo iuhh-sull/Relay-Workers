@@ -61,6 +61,12 @@ class ReleaseManifest(unittest.TestCase):
                 self.assertTrue((package / entry).is_file(), entry)
             self.assertEqual((package / 'LICENSE').read_bytes(), (ROOT / 'LICENSE').read_bytes())
             plugin = package / 'plugins/relay-workers'
+            notices = (plugin/'THIRD-PARTY.txt').read_text(encoding='utf-8').splitlines()
+            locked = json.loads((ROOT/'package-lock.json').read_text(encoding='utf-8'))['packages']
+            for entry, meta in locked.items():
+                if entry and not meta.get('dev') and not meta.get('optional'):
+                    name = entry.removeprefix('node_modules/')
+                    self.assertTrue(name in notices, f'Missing runtime notice for {name}')
             self.assertEqual(json.loads((plugin / '.codex-plugin/plugin.json').read_text())['version'], version)
             self.assertEqual(json.loads((plugin / 'profiles.json').read_text())['providers'], {})
             skill = 'skills/relay-workers/SKILL.md'

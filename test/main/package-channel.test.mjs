@@ -1,7 +1,9 @@
 import {test} from 'node:test'
+import {createHash} from 'node:crypto'
 import assert from 'node:assert/strict'
 import {once} from 'node:events'
 import path from 'node:path'
+import {pathToFileURL} from 'node:url'
 import fs from 'node:fs'
 import {Readable} from 'node:stream'
 import {createInterface} from 'node:readline'
@@ -16,7 +18,7 @@ async function setup(t){
  t.after(()=>fs.rmSync(tmp,{force:true,recursive:true}))
  const module=path.join(tmp,'client.mjs')
  await build({entryPoints:['src/transport/package-download.ts'],format:'esm',platform:'node',packages:'external',bundle:true,outfile:module})
- return {...await import(module),tmp}
+ return {...await import(pathToFileURL(module)),tmp}
 }
 function contents(bytes){
  const data=Buffer.from(bytes)
@@ -52,6 +54,69 @@ test('only authorized public hosts are eligible, files stream by request ID and 
  c.close()
 })
 
+test('reuse only approved and digest-verified archives within a dependency and image scope',async t=>{
+ const {PackageDownloads}=await setup(t)
+ const integrity='sha512-'+createHash('sha512').update('archive').digest('base64')
+ let count=0,allowed=true,bytes='bad'
+ const fetch=async (key,revision='image.a')=>{
+  const replies=[]
+  const client=new PackageDownloads(undefined,()=>allowed,async f=>{replies.push(f)},async url=>{
+   if(url.pathname.endsWith('.tgz')){count++;return contents(bytes)}
+   return contents(JSON.stringify({dist:{integrity,tarball:'https://registry.npmjs.org/x/-/x.tgz'}}))
+  })
+  client.cachePackages(key,revision)
+  for(const suffix of ['','/-/x.tgz'])await client.handle({id:'a'.repeat(32),path:'/registry.npmjs.org/x'+suffix})
+  client.close()
+  if(allowed)assert.equal(Buffer.from(replies.at(-2).data,'base64').toString(),bytes)
+  else assert.equal(replies.at(-1).status,403)
+ }
+ await fetch('one')
+ bytes='archive'
+ await fetch('one')
+ await fetch('one')
+ assert.equal(count,2)
+ await fetch('two')
+ await fetch('one','image.b')
+ assert.equal(count,4)
+ allowed=false
+ await fetch('one')
+ assert.equal(count,4)
+})
+test('a full digest table still replaces or revokes an existing registry digest',async t=>{
+ const {PackageDownloads}=await setup(t)
+ const integrity=data=>'sha512-'+createHash('sha512').update(data).digest('base64')
+ const dist=(name,data)=>({dist:{tarball:'https://registry.npmjs.org/'+name+'/-/'+name+'.tgz',
+  ...(data?{integrity:integrity(data)}:{})}})
+ const frames=[]
+ let bytes='first',downloads=0,metadata={...dist('x',bytes),versions:Array.from({length:2047},(_,i)=>dist('item'+i,bytes))}
+ const client=new PackageDownloads(undefined,()=>true,async f=>{frames.push(f)},async url=>{
+  if(url.pathname.endsWith('.tgz')){downloads++;return contents(bytes)}
+  return contents(JSON.stringify(metadata))
+ })
+ t.after(()=>client.close())
+ client.cachePackages('full-table','image.a')
+ const get=async suffix=>{
+  await client.handle({id:'a'.repeat(32),path:'/registry.npmjs.org/x'+suffix})
+  assert.equal(frames.at(-1).end,true)
+  if(suffix)assert.equal(Buffer.from(frames.at(-2).data,'base64').toString(),bytes)
+ }
+ await get('')
+ await get('/-/x.tgz')
+ await get('/-/x.tgz')
+ assert.equal(downloads,1)
+ bytes='replacement'
+ metadata=dist('x',bytes)
+ await get('')
+ await get('/-/x.tgz')
+ await get('/-/x.tgz')
+ assert.equal(downloads,2)
+ bytes='unverified'
+ metadata=dist('x')
+ await get('')
+ await get('/-/x.tgz')
+ await get('/-/x.tgz')
+ assert.equal(downloads,4)
+})
 const sources=process.env.RELAY_PACKAGE_FIXTURES
 test('real pip and npm install over concurrent guest downloads using verified offline registry fixtures',{skip:!sources,timeout:35000},async t=>{
  const {PackageDownloads,tmp}=await setup(t)

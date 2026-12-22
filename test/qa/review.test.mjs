@@ -46,7 +46,8 @@ test('已构建 MCP 进程和源码进程共享事件、队列、幂等回执',a
   try{
     await client.connect(transport);
     const tools=(await client.listTools()).tools;
-    assert.equal(new Set(tools.map(x=>x.name)).size,35);
+    assert.equal(tools.length,40);
+    assert.equal(new Set(tools.map(x=>x.name)).size,40);
     const args={job_id:r.id,operation_id:'once',expected_version:r.event,message:'仅一次'};
     const send=async()=>client.callTool({name:'worker_enqueue',arguments:args});
     const a=await send();

@@ -33,13 +33,14 @@ test('queued auto message waits for the live copy, refreshes sleeping copies and
  }
  const r=read();
  r.status='answered';r.pid=process.pid;
- r.context.toolRuntime={terminal:'desk',workspaceSync:1};
+ r.context.toolRuntime={terminal:'desk',workspaceSync:2};
  a.persist(r);
  const base=a.snapshot(read());
- put('seed.txt','do not replace');
+ put('seed.txt','new host version');
  put('part-a.py','a');
  put('.env','private');
  put('secret.txt','-----BEGIN PRIVATE KEY-----');
+ put('check.py','password="demo123"');
  put('excluded.txt','ignored');
  const one=send('Read the first addition');
  assert.equal(claim(),undefined);
@@ -48,11 +49,20 @@ test('queued auto message waits for the live copy, refreshes sleeping copies and
  assert.equal(a.messageSyncResult(id,one.message_id).state,'queued');
  const added=[];
  await a.applyWorkspaceSync(read(),base,{syncCheckpoint:'test',ask:async q=>{
+  if(q.name==='seed.txt'){
+   assert.match(q.previous_sha256,/^[a-f0-9]{64}$/);
+   return {ok:true,refreshed:true,next:Buffer.from(q.data,'base64').length};
+  }
   added.push(q.name);
   return {ok:true,added:true,next:Buffer.from(q.data,'base64').length};
  },addInputs:()=>{}});
  assert.deepEqual(added,['part-a.py']);
- assert.equal(base.get('seed.txt').toString(),'seed');
+ assert.equal(a.messageSyncResult(id,one.message_id).refreshed,1);
+ assert.ok(a.messageSyncResult(id,one.message_id).review_required>=1);
+ assert.doesNotMatch(JSON.stringify(a.messageSyncResult(id,one.message_id)),/demo123|check\.py/);
+ assert.equal(a.snapshot(read()).has('check.py'),false);
+ assert.equal(Buffer.concat([...base.get('seed.txt').chunks()]).toString(),'new host version');
+ assert.equal(a.snapshot(read()).get('seed.txt').toString(),'new host version');
  assert.equal(a.messageSyncResult(id,one.message_id).state,'done');
  a.settleMessage(id,claim().delivery_id,'accepted');
 

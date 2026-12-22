@@ -1,4 +1,4 @@
-"""Exercise the 2.4.0 upgrade without touching the user's installation or tasks."""
+"""Exercise upgrades from pinned release fixtures in an isolated home."""
 import hashlib
 import json
 import os
@@ -8,9 +8,12 @@ import unittest
 import zipfile
 import test_windows as common
 
-OLD = '2.4.0'
+OLD = os.environ.get('RELAY_TEST_OLD_VERSION','2.4.0')
+OLD_DIGEST = {
+    '2.4.0': 'c9908fb0c099ae07486ba892b85f49901ba26adfc7d5a5c76884cddc03d41504',
+    '2.4.1': '3f864f9f7b0a43e5f11ad64f4351fd56fe2b23ee66884fa6ab487547cd20f969',
+}[OLD]
 OLD_PACKAGE = common.ROOT/'dist'/f'Relay-Workers-{OLD}.zip'
-OLD_DIGEST = 'e79107b097877be6f11ceb52147f35f8648e03f6a332e78fb3ded19106420b66'
 CLI = common.ROOT/'development/tools/cli-rehearsal/usr/local/bin/codex'
 
 
@@ -57,7 +60,7 @@ class VersionSwitch(unittest.TestCase):
         f.invoke('-Action','Upgrade')
         self.assert_version(common.VERSION)
         f.invoke('-Action','Check')
-        backups=list(f.store.glob('version-backup-2.4.0-*'))
+        backups=list(f.store.glob(f'version-backup-{OLD}-*'))
         self.assertEqual(len(backups),1)
         for tag in ('cache','source'):
             self.assertEqual((backups[0]/tag/'SHA256SUMS').read_bytes(),
@@ -66,6 +69,49 @@ class VersionSwitch(unittest.TestCase):
         self.assert_version(OLD)
         f.invoke('-Action','Check',script=str(self.old/'manage.ps1'))
         self.assertEqual(len(list(f.store.glob(f'version-backup-{common.VERSION}-*'))),1)
+        f.invoke('-Action','Remove',script=str(self.old/'manage.ps1'))
+        self.assertEqual((f.store/'jobs/fixture').read_text(),'unchanged')
+        self.assertEqual((f.store/'profiles.json').read_text(),'{"fixture":true}')
+        # Unregistering leaves the owned market behind. Installing from a
+        # fresh package must keep the old files and the user's job data.
+        f.invoke('-Action','Install')
+        f.invoke('-Action','Check')
+        self.assert_version(common.VERSION)
+        self.assertTrue(list(f.store.glob('relay-local-v2-backup-*')))
+        f.invoke('-Action','Remove')
+        self.assertEqual((f.store/'jobs/fixture').read_text(),'unchanged')
+        self.assertEqual((f.store/'profiles.json').read_text(),'{"fixture":true}')
+
+    def test_rollback_requires_data_review_after_database_change(self):
+        f=self.fix
+        self.install()
+        data=f.store/'relay.sqlite'
+        data.write_bytes(b'fixture-only')
+        f.invoke('-Action','Upgrade')
+        wal=f.store/'relay.sqlite-wal'
+        wal.write_bytes(b'new-layer-fixture')
+        self.assertIn('ConfirmDataBackup', f.invoke('-Action','Rollback',fail=True))
+        self.assert_version(common.VERSION)
+        f.invoke('-Action','Rollback','-ConfirmDataBackup')
+        self.assert_version(OLD)
+        self.assertEqual(data.read_bytes(),b'fixture-only')
+        self.assertEqual(wal.read_bytes(),b'new-layer-fixture')
+
+    def test_moved_data_requires_review_and_remove_keeps_data(self):
+        f=self.fix
+        self.install()
+        marker=f.store/'.relay-storage-moved'
+        marker.write_text('storage.json\n')
+        f.invoke('-Action','Upgrade')
+        self.assertIn('ConfirmDataBackup',f.invoke('-Action','Rollback',fail=True))
+        self.assert_version(common.VERSION)
+        f.invoke('-Action','Remove')
+        self.assertTrue((f.cli_home/'disabled').is_file())
+        self.assertTrue((f.cli_home/'unregistered').is_file())
+        self.assertEqual(marker.read_text(),'storage.json\n')
+        self.assertEqual((f.store/'jobs/fixture').read_text(),'unchanged')
+        self.assertEqual((f.store/'profiles.json').read_text(),'{"fixture":true}')
+        self.assertEqual(len(list(f.store.glob(f'version-backup-{OLD}-*/complete.json'))),1)
 
     def test_failed_activation_restores_market_and_cli_cache(self):
         f=self.fix
@@ -88,7 +134,7 @@ class VersionSwitch(unittest.TestCase):
         self.assertFalse(list(f.store.glob('version-backup-*')))
         f.invoke('-Action','Upgrade')
         self.assert_version(common.VERSION)
-        backup=next(f.store.glob('version-backup-2.4.0-*'))
+        backup=next(f.store.glob(f'version-backup-{OLD}-*'))
         (backup/'cache/client.mjs').write_text('damaged')
         f.invoke('-Action','Rollback',fail=True)
         self.assert_version(common.VERSION)

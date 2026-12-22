@@ -165,7 +165,7 @@ function capacitySnapshot(resources:Resources){
  for(const r of active){
   limits.byProvider[r.provider]--;
   if(usesSharedPool(limits,r.provider))limits.sharedSlots=limits.sharedSlots!-1;
-  if(Number.isFinite(limits.tokens))limits.tokens-=r.job.token_budget||Infinity;
+  if(Number.isFinite(limits.tokens))limits.tokens-=(r.job.token_reservation??r.job.token_budget)||Infinity;
   if(Number.isFinite(limits.bytes))limits.bytes-=r.schedule?.input_bytes??
    [...snapshot(r,{lazy:true}).values()].reduce((n,b)=>n+b.length,0);
   if(r.schedule){
@@ -224,7 +224,7 @@ function reasons(r:Scheduled,now:number,snap:Snapshot,dependency:ReturnType<type
  if(usesSharedPool(limits,r.provider)&&limits.sharedSlots!<=0)blocked.push('shared_slots');
  if((limits.byGroup.get(p.group)??0)>=limits.perGroup)blocked.push('group_slots');
  if(p.input_bytes>limits.bytes)blocked.push('input_bytes');
- if(limits.tokens!==Infinity&&(!r.job.token_budget||r.job.token_budget>limits.tokens))blocked.push('tokens');
+ if(limits.tokens!==Infinity&&(!(r.job.token_reservation??r.job.token_budget)||(r.job.token_reservation??r.job.token_budget)>limits.tokens))blocked.push('tokens');
  return blocked;
 }
 export function pendingJobs(now=Date.now(),resources:Resources={}){
@@ -293,7 +293,7 @@ export function dispatch(now=Date.now(),resources:Resources={}){
    continue;
   }
   records.set(r.id,r);
-  candidates.push({...p,id:r.id,provider:r.provider,created:Date.parse(r.created),tokens:r.job.token_budget,bytes:p.input_bytes});
+  candidates.push({...p,id:r.id,provider:r.provider,created:Date.parse(r.created),tokens:(r.job.token_reservation??r.job.token_budget),bytes:p.input_bytes});
  }
  const promoted:string[]=[];
  for(const c of select(candidates,limits,now)){
@@ -361,13 +361,19 @@ function checkDemand(tasks:readonly Demand[],{limits,guard}:Snapshot){
 export function withAdmission<T>(tasks:readonly Demand[],create:()=>T,resources:Resources={}):T{
  if(!tasks.length)return create();
  const key='scheduler:hold:'+randomUUID();
- const snap=capacitySnapshot(resources);
- checkDemand(tasks,snap);
- transaction(s=>{
-  if(!sameOccupancy(snap))fail('调度占位已变化，请刷新后重试或排队');
-  for(const stale of snap.holds.stale)s.db.prepare('DELETE FROM meta WHERE key=?').run(stale);
-  s.db.prepare('INSERT INTO meta(key,value) VALUES(?,?)').run(key,s.vault.seal(key,{pid:process.pid,tasks}));
- });
+ // Only retry the preflight. No task, lease or hold exists until the
+ // current occupancy and the budgets match inside the writer transaction.
+ for(let attempt=0;;attempt++){
+  const snap=capacitySnapshot(resources);
+  checkDemand(tasks,snap);
+  if(transaction(s=>{
+   if(!sameOccupancy(snap))return false;
+   for(const stale of snap.holds.stale)s.db.prepare('DELETE FROM meta WHERE key=?').run(stale);
+   s.db.prepare('INSERT INTO meta(key,value) VALUES(?,?)').run(key,s.vault.seal(key,{pid:process.pid,tasks}));
+   return true;
+  }))break;
+  if(attempt>=1)fail('调度占位已变化，请刷新后重试或排队');
+ }
  try{return create()}
  finally{transaction(s=>{s.db.prepare('DELETE FROM meta WHERE key=?').run(key)})}
 }

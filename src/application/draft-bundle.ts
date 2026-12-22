@@ -17,6 +17,7 @@ import {loadInstructions} from '../extensions/runtime.js';
 import {lookupWorkspace} from '../permissions/workspaces.js';
 import {pendingProposal} from './project-intent.js';
 import {deskSubmission,inputManifest} from './scope.js';
+import {splitReview,reviewCopy} from './copy-review.js';
 import type {Scheduled} from '../orchestration/scheduler.js';
 
 const binding=z.strictObject({job_id:z.uuid(),revision:z.int().positive(),expected_version:z.int().positive(),
@@ -42,11 +43,15 @@ const exists=(name:string)=>!!fs.lstatSync(name,{throwIfNoEntry:false});
 // directory and sealed snapshot off-lock. A single SQLite transaction switches
 // the task to the new snapshot and records the exact authorization receipt.
 export function bindDraftBundle(input:unknown,content?:readonly Buffer[]){
- const q=binding.parse(input);
+ const {request,choice}=splitReview(input);
+ const q=binding.parse(request);
  if(!content||content.length!==q.files.length)fail('请重新选择本机副本，上传清单不完整');
  const r=read(q.job_id);
+ if(r.context?.reviewWorkspace?.inherit)fail('继承副本需在工作区核对，不能用上传文件替换');
  const {files}=deskSubmission({task:r.job.task,provider:r.provider,access:'read',
   mask_identity:q.mask_identity,files:q.files},content);
+ const review=reviewCopy(files,['bind',q,r.provider,r.context?.destination],choice,false,!!pendingProposal(r)?.selected_files);
+ if(review)return review;
  const selected_files=inputManifest(files).map(({file,sha256})=>({file,sha256}));
  const proposed=pendingProposal(r)?.selected_files;
  if(proposed){
@@ -113,6 +118,7 @@ export function commitDraft<T>(r:RecordJob,q:Pick<Payload,'expected_version'|'re
    if(job.compute)next.compute=taskCompute(job.compute);
    if(files.copy_report)next.context!.copyReport=files.copy_report;
    delete next.context!.projectProposal;
+   delete next.context!.reviewWorkspace;
    if(!job.command_review)delete next.context!.commandRules;
    if(workspaceVersion!==undefined)next.context!.extensions=loadInstructions(instructionScope(next),files);
    if(prior.schedule)next.schedule={...prior.schedule,input_bytes:size};

@@ -15,6 +15,12 @@ test('工作台重启后取回副本，恢复回包断开时只读回执，保�
  const env=sandbox(t)
  Object.assign(process.env,env.env)
  const first=await desk(t,env)
+ // A real disconnect normally resumes before the browser can inspect the
+ // interrupted copy. Exercise the explicit, persistent manual policy here.
+ const policy=await first.post('action',{action:'local_recovery_policy',op:'get'})
+ assert.equal(policy.mode,'autonomous')
+ const manual=await first.post('action',{action:'local_recovery_policy',op:'save',mode:'manual',expected_version:policy.version})
+ assert.equal(manual.mode,'manual')
  const {id}=await first.post('new',{provider:'xingchi',task:'资料统计 71 和 13',access:'exec',effort:'persistent'})
  await first.post('confirm',{id,revision:1})
  const ready=await until(async()=>{
@@ -31,7 +37,9 @@ test('工作台重启后取回副本，恢复回包断开时只读回执，保�
  })
  await first.stop()
  const next=await desk(t,env)
+ assert.deepEqual(await next.post('action',{action:'local_recovery_policy',op:'get'}),manual)
  const after=await next.post('detail',{id})
+ assert.equal(after.status,'interrupted')
  const queued=await next.post('action',{action:'worker_enqueue',message:'尚未发送的内容 230',...stamp(after)})
  const base=next.base
  const {default:binary}=await import(path.join(pkg,'@sparticuz/chromium/build/esm/index.js'))

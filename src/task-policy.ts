@@ -74,6 +74,7 @@ export const jobInput=z.object({
  tools:z.array(z.enum(toolNames)).max(13).default([]),network:z.enum(['disabled','public-search']).default('disabled'),
  timeout:z.number().int().min(0).max(604800).default(0),max_turns:z.number().int().min(0).max(100000).default(0),
  max_tokens:z.number().int().min(64).max(1000000).optional(),token_budget:z.number().int().min(0).max(50000000).default(0),
+ token_reservation:z.int().min(0).max(50000000).optional(),
  output:z.array(z.enum(['patch','artifacts','test_report'])).default(['patch','artifacts','test_report']),
  command_review:z.boolean().optional(),continuity:continuity.optional(),stream:z.boolean().default(false),fallback:z.boolean().default(false),
  persistent:z.union([z.boolean(),z.strictObject({
@@ -197,7 +198,8 @@ function publishResults(stage:string,folder:string){
 }
 function writeResults(folder:string,before:Files,after:Files,j:Job,tests:unknown[]){
  const artifacts:Array<{file:string,bytes:number,sha256:string,status:string}>=[];
- let diff='',skipped=0;
+ let diff='',skipped=j.output.includes('patch')&&after.excluded?
+  Object.values(after.excluded).reduce((n,count)=>n+count,0):0;
  for(const file of new Set([...before.keys(),...after.keys()])){
   const a=before.get(file),b=after.get(file);
   if(!b&&after.excluded)continue;

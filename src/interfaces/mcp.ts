@@ -139,6 +139,40 @@ function combine(input:Input,defaultOp?:string):Tool['inputSchema']{
  return {type:'object',properties,additionalProperties:false,oneOf,...(required.length?{required}:{})};
 }
 
+// Reuse identical nested schemas within this tool. Keep top-level fields
+// concrete for clients that read types without resolving references.
+function compactBranches(root:Input){
+ const seen=new Map<string,{first:Input,key?:string}>();
+ const definitions:Input={};
+ function visit(node:Input,replace:boolean){
+  if(!node||typeof node!=='object'||node.$ref)return;
+  const signature=JSON.stringify(node);
+  if(signature.length<56)return;
+  if(replace){
+   const prior=seen.get(signature);
+   if(prior){
+    if(!prior.key){
+     prior.key=String(Object.keys(definitions).length);
+     definitions[prior.key]={...prior.first};
+     for(const key of Object.keys(prior.first))delete prior.first[key];
+     prior.first.$ref='#/definitions/'+prior.key;
+    }
+    for(const key of Object.keys(node))delete node[key];
+    node.$ref='#/definitions/'+prior.key;
+    return;
+   }
+   seen.set(signature,{first:node});
+  }
+  for(const child of Object.values<Input>(node.properties??{}))visit(child,true);
+  if(node.items)visit(node.items,true);
+  for(const key of ['oneOf','anyOf','allOf'])
+   node[key]?.forEach((child:Input)=>visit(child,true));
+ }
+ for(const child of Object.values<Input>(root.properties))visit(child,false);
+ root.oneOf?.forEach((row:Input)=>visit(row,false));
+ if(Object.keys(definitions).length)root.definitions=definitions;
+}
+
 function intents(defs:Map<string,Definition>){
  const result=new Map<string,Intent>();
  const schema=(name:string)=>defs.get(name)!.schema;
@@ -161,7 +195,7 @@ function intents(defs:Map<string,Definition>){
  const discover=group('worker_discover','按 view 查询 list 站点、角色、任务、已登记 bundle 名称和占用详情，health 健康，assistants 助手，capabilities 能力。仅 health 显式指定 provider 时查询模型目录。','view','list');
  for(const [choice,target] of Object.entries({list:'worker_list',health:'worker_health',assistants:'assistant_list',capabilities:'assistant_capabilities'}))discover(choice,target);
 
- const spawn=group('worker_spawn','op=project 一键派单，已有工作区传 bundle 和 task，首次传 folder、provider 和 task，工作台一次确认后沿用。授权内可自主派单，access 选 read、write 或 exec，selected_files 在首次导入时限定工作区，复用时可进一步缩小本单范围。新项目默认关闭搜索，已有项目沿用授权，network 选 public-search 或 disabled。可加 capacity 设置 files、file_mib、total_mib。op=spawn 自定义任务，batch 提交 jobs，enqueue 排队。副本查 worker_discover(view=list) 的 bundles。错误见 issues。','op','spawn');
+ const spawn=group('worker_spawn','op=project 传 task 和 bundle，首次用 folder、provider。access 为 read/write/exec，selected_files 限范围，network 默认沿用授权。自定义用 spawn，批量 batch，排队 enqueue。副本见 worker_discover(view=list)。','op','spawn');
  for(const [op,target] of [['spawn','worker_spawn'],['batch','worker_batch'],['project','worker_project']]){
   spawn(op,target,{...shape(target),...write,expected_version:z.literal(0)});
  }
@@ -180,7 +214,7 @@ function intents(defs:Map<string,Definition>){
   remove:{...job,...write,message_id:q.message_id.unwrap()},clear:{...job,...write},reorder:{...job,...write,ids:q.ids.unwrap()}}))
   msg(op,'worker_queue',fields,v=>v);
 
- const control=group('worker_control','按 op 查 status，retry_mode 设置已有任务的 retry_mode 为 continuous、limited 或 off，stop_retry 停止本轮重试并保留终端和在途答复。sync 仅将已授权整份目录的自动工作区新增文件加入当前副本，不覆盖已有文件。render 传 params={op,job_id,...}，支持 list、probe、start、status、cancel。也可 pause、resume、retry、cancel、close、compact、checkpoint、recover 或 handoff。恢复不重放未知结果。','op','status');
+ const control=group('worker_control','按 op 查 status、暂停、恢复、取消或交接。retry_mode 可选 continuous/limited/off，stop_retry 保留终端。sync 在自动授权整目录内新增和刷新未改副本，保留冲突和删除。render 传 params={op,job_id,...}。未知结果先核对。','op','status');
  control('status','worker_control',job);
  control('stop_retry','worker_control',{...job,operation_id:write.operation_id.optional(),expected_version:write.expected_version.optional()},v=>v);
  control('retry_mode','worker_control',{...job,...retryFields,operation_id:write.operation_id.optional(),expected_version:write.expected_version.optional()},v=>v);
@@ -192,7 +226,7 @@ function intents(defs:Map<string,Definition>){
  }
 
  group('worker_panel','获取本机工作台地址。仅本人可确认、接管或批准权限。')('panel','worker_panel');
- const admin=group('worker_admin','按 area 管理 create 新助手、config 配置、permissions 权限申请、extensions 扩展预览、components 系统组件、images 工具镜像。参数放在 params。images 用 op=list/check/ensure/update/rollback/status，ensure 按 name 补齐缺少的软件。running 用原 operation_id 查 status，completed 后把 compute 传给 worker_run。','area');
+ const admin=group('worker_admin','按 area 选择 create、config、permissions、extensions、components 或 images，参数放 params。镜像缺工具用 images 的 ensure，原 operation_id 查 status，完成后传 compute 给 worker_run。','area');
  for(const [area,target] of Object.entries({create:'assistant_create',config:'assistant_config',permissions:'worker_permissions',
   extensions:'worker_extensions',components:'worker_components',images:'worker_images'})){
   const params=area==='components'?z.discriminatedUnion('action',[
@@ -246,6 +280,7 @@ export function registry(definitions:Map<string,Definition>,full:boolean){
     const branch=asObject(project.schema).extend({op:z.literal('project')});
     tool.inputSchema=combine({oneOf:[tool.inputSchema,describe(branch,'worker_project')]});
     tool.description+=' op=project '+project.description;
+    compactBranches(tool.inputSchema);
    }
    return tool;
   });
@@ -276,6 +311,7 @@ export function registry(definitions:Map<string,Definition>,full:boolean){
     props.params={type:'object',properties:fields,additionalProperties:false};
    }
    if(name==='worker_inspect')inputSchema.allOf=inspection;
+   if(name==='worker_spawn'||name==='worker_admin')compactBranches(inputSchema);
    if(d.key&&d.initial)(inputSchema.properties as Input)[d.key].default=d.initial;
    return {name,description:d.description,inputSchema};
   });

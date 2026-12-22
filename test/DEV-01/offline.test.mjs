@@ -27,6 +27,44 @@ const api=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputF
 const {interactiveRelay,StreamInterrupted,FrameBuffer,observeSdk,ProviderLimit,MemoryCircuits,SqliteCircuits,CircuitRequest,
  classify,detectLimit,retryDelay,clientFor,catalog,metric,checkEffort,errCode}=api;
 const epoch=Date.UTC(2026,0,3);
+test('HTTP errors keep retry directives and usage through the last byte and stop on ambiguous JSON',async()=>{
+ const options={status:503,headers:{'Retry-After':'7','Content-Type':'application/json'}};
+ const payload=JSON.stringify({error:{retryable:false,retry_after:19},usage:{total_tokens:3}});
+ const max=16*1024*1024;
+ for(const n of [32767,32768,32769,max]){
+  const reports=[];
+  const body=new ReadableStream({start(c){
+   c.enqueue(Buffer.alloc(n-Buffer.byteLength(payload),32));c.enqueue(Buffer.from(payload));c.close()
+  }});
+  const e=await api.httpFailure(new Response(body,options),epoch,obj=>reports.push(obj.usage));
+  assert.equal(e.forbidden,true);
+  assert.equal(e.retryMs,19000);
+  assert.deepEqual(reports,[{total_tokens:3}]);
+ }
+ let cancelled=0;
+ const huge=new ReadableStream({start(c){c.enqueue(Buffer.alloc(max+1,32))},cancel(){cancelled++}});
+ const broken=new ReadableStream({start(c){c.enqueue(Buffer.from(payload))},pull(c){c.error(Error('cut'))}});
+ for(const body of [huge,broken,payload.slice(0,-1)]){
+  const e=await api.httpFailure(new Response(body,options),epoch,()=>assert.fail('partial usage'));
+  assert.equal(e.forbidden,true);
+  assert.equal(e.retryMs,7000);
+  assert.doesNotMatch(e.message,/total_tokens|cut/);
+ }
+ assert.equal(cancelled,1);
+ const bom=await api.httpFailure(new Response('\uFEFF'+payload,options),epoch);
+ assert.equal(bom.forbidden,true);
+ assert.equal(bom.retryMs,19000);
+ const plain=await api.httpFailure(new Response('service unavailable',{status:503}),epoch);
+ assert.equal(plain.transient,true);
+ assert.equal(plain.forbidden,false);
+ const abort=new AbortController();
+ const stalled=new Response(new ReadableStream({cancel(){cancelled++}}),options);
+ const pending=api.openResponse(async()=>stalled,abort.signal,{now:()=>epoch});
+ await new Promise(resolve=>setImmediate(resolve));
+ abort.abort();
+ await assert.rejects(pending,{name:'AbortError'});
+ assert.equal(cancelled,2);
+});
 const key='synthetic-only-0001';
 const fakeClock=()=>{
  let time=epoch;
@@ -469,8 +507,10 @@ test('原生 Persistent 保留 disabled 观测，不改写、不冒充真实强�
  await title.run({instructions:'generate a title',reasoning:{effort:'disabled'}});
  assert.equal(title.commits.length,0);assert.equal(title.r.meter.turns,0);
  assert.equal(title.r.meter.effort,undefined);
- await assert.rejects(title.run({reasoning:{effort:'disabled'}}),/降级/);
- assert.equal(title.sent.length,1);
+ await title.run({reasoning:{effort:'disabled'}});
+ assert.equal(title.sent.length,2);
+ assert.equal(title.r.meter.effort_conflict,true);
+ assert.equal(title.commits.length,1);
  const conflict=fixture(()=>new Response(done(undefined,{reasoning:{effort:'medium'}})),{effort:'persistent'});
  await conflict.run({reasoning:{effort:'disabled'}});assert.equal(conflict.r.meter.effort_conflict,true);
  assert.equal(conflict.commits.length,1);
@@ -507,8 +547,11 @@ test('Ultra 只接受同一模型、同次 CLI 元数据证实的 xhigh，禁止
  assert.equal(JSON.parse(f.sent[0].body).reasoning.effort,'xhigh');
  for(const req of [native('other'),native('sim','xhigh'),{reasoning:{effort:'xhigh'}},{...native(),reasoning:{effort:'medium'}}]){
   const bad=fixture(good,config);
-  await assert.rejects(bad.run(req),/降级/);
-  assert.equal(bad.sent.length,0);
+  await bad.run(req);
+  assert.equal(bad.commits.length,1);
+  assert.notEqual(bad.r.meter.native_ultra,true);
+  assert.equal(bad.r.meter.effort_conflict,true);
+  assert.equal(JSON.parse(bad.sent[0].body).reasoning.effort,req.reasoning.effort);
  }
 });
 

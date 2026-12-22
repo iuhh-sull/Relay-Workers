@@ -9,7 +9,7 @@ import {hasCredential} from '../privacy.js';
 const integer=z.int().nonnegative();
 const rule=z.strictObject({limit:z.int().positive(),windowMs:z.int().positive().max(86400000)});
 export const siteSchema=z.strictObject({
- strict_effort:z.boolean().optional(),request_mib:z.int().min(1).max(32).optional(),
+ strict_effort:z.boolean().optional(),effort_policy:z.enum(['warn','strict']).optional(),request_mib:z.int().min(1).max(32).optional(),
  concurrency:integer.optional(),continuity:continuity.optional(),
  paused:z.boolean().optional(),
  models:z.array(modelSchema.refine(id=>!/^sk-/i.test(id)&&!hasCredential(id))).min(1).max(100)

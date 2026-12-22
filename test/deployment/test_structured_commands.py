@@ -29,8 +29,9 @@ class Structured(unittest.TestCase):
         self.work = tmp / 'work'
         self.work.mkdir()
         for name in ('bridge.py', 'client.py', 'command.py'):
-            code = (SCRIPTS / name).read_text().replace("'/work'", repr(str(self.work)))
-            code = code.replace("'/tmp/", "'" + str(tmp) + "/").replace("dir='/tmp'", "dir=" + repr(str(tmp)))
+            # Substitute the fixed paths once, even when this checkout lives under /tmp.
+            code = (SCRIPTS / name).read_text().replace("'/tmp/", "'" + str(tmp) + "/")
+            code = code.replace("dir='/tmp'", "dir=" + repr(str(tmp))).replace("'/work'", repr(str(self.work)))
             (tmp / name).write_text(code)
         def load(name):
             spec = importlib.util.spec_from_file_location(name, tmp / (name+'.py'))

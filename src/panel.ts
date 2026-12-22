@@ -23,7 +23,7 @@ import {spawn} from 'node:child_process';
 import {attend,resumeAttend,rebuildAttend} from './attend.js';
 import {recoveryInfo,requestRecovery,recoverSameSite,takeRecoveries} from './application/recovery-auto.js';
 import {approveRebuild} from './application/rebuild.js';
-import {stagingFor,deskIO,diskBusy,hasDeskIO,closeIdleWorkers} from './runtime/desk-io.js';
+import {stagingFor,deskIO,diskBusy,hasDeskIO,closeIdleWorkers,withStorageChange,finishDeskTick} from './runtime/desk-io.js';
 import {diskAction,download} from './application/desk-worker.js';
 import {root,state,fail,reason} from './policy.js';
 import {read,persist,UUID,messages,cancelled,recoverOrphans,flushOutbox,previewChanges} from './state.js';
@@ -44,7 +44,7 @@ import {serverFile,rehearsal} from './core/variant.js';
 const address=path.join(state,'desk.json');
 const sessions=new Map<string,DeskSession>();
 const delay=(ms:number)=>new Promise(r=>setTimeout(r,ms));
-const protocol=43;
+const protocol=44;
 const archive=(pid:number)=>path.join(state,'desk-'+pid+'.json');
 function discover(file=address){
  try{
@@ -67,15 +67,28 @@ function earlierDesk(r:ReturnType<typeof read>){
  return d&&Number.isInteger(d.protocol)&&d.protocol>=30&&d.protocol<protocol&&canUpgrade(r);
 }
 let launching:Promise<void>|undefined;
+let starting:ReturnType<typeof spawn>|undefined;
 export async function panel(id?:string){
  fs.mkdirSync(state,{recursive:true,mode:0o700});
  if(id){const r=read(id),d=owner(r);if(d&&!earlierDesk(r))return urlFor(d,id)}
  if(!current()){
   if(!launching)launching=(async()=>{
-   const c=spawn(process.execPath,[path.join(root,serverFile),'desk'],{cwd:state,
+   // A slow start can outlive the request. Reuse that child on the next
+   // readiness check rather than starting another desk for the same data.
+   const c=starting??spawn(process.execPath,[path.join(root,serverFile),'desk'],{cwd:state,
     env:{...safeEnv(),LOCALAPPDATA:path.dirname(state)},stdio:'ignore',windowsHide:true,detached:true});
-   c.on('error',()=>{});c.unref();
-   for(let n=0;n<60&&!current();n++)await delay(100)
+   if(!starting){
+    starting=c;
+    const release=()=>{if(starting===c)starting=undefined};
+    c.once('error',release);c.once('exit',release);c.unref();
+   }
+   const deadline=performance.now()+20000;
+   while(!current()&&performance.now()<deadline){
+    if(starting!==c&&c.exitCode!==0)break;
+    await delay(100);
+   }
+   if(current()){if(starting===c)starting=undefined}
+   else if(starting===c)fail('工作台仍在启动，请稍后重新打开工作台，无需重复派单');
   })().finally(()=>{launching=undefined});
   await launching;
  }
@@ -184,8 +197,11 @@ export async function serveDesk(){
    if(endpoint==='storage'){
     if(q.op==='apply'){
      if(renderBusy()||computeUsage().items.length)fail('请等待渲染和沙箱任务结束后再迁移');
-     if(diskBusy())fail('文件正在处理，请稍后再切换保存位置');
-     closeIdleWorkers();
+     return reply(await withStorageChange(async()=>{
+      if(res.destroyed)fail('请求已取消，未切换保存位置');
+      if(renderBusy()||computeUsage().items.length)fail('请等待渲染和沙箱任务结束后再迁移');
+      return storageAction(q,!!sessions.size);
+     }));
     }
     return reply(await storageAction(q,!!sessions.size));
    }
@@ -205,6 +221,9 @@ export async function serveDesk(){
    if(endpoint==='action'&&hasDeskIO()&&diskAction(q))return reply(await deskIO({op:'action',q}));
    if(endpoint==='action')return reply(await deskAction(q));
    if(endpoint==='shutdown'){
+    if(!sessions.size&&!renderBusy()&&diskBusy())await finishDeskTick();
+    if(res.destroyed)return;
+    if(migrationActive())fail('正在迁移，请等待完成');
     if(renderBusy()||diskBusy())fail('渲染或文件处理尚未结束，请稍后再关闭工作台');
     if(sessions.size)fail('仍有工作台托管的终端，请先正常结束并回收成果');
     res.once('finish',()=>{server.close();server.closeAllConnections()});return reply({ok:true})
@@ -288,7 +307,7 @@ export async function serveDesk(){
     return reply({ok:true,effort:r.job.effort,revision:r.revision});
    }
    if(endpoint==='confirm'){
-    startDesk(id,q.revision,q.expected_version);
+    startDesk(id,q.revision,q.expected_version,false,rehearsal&&q.demo_locale==='en');
     return reply({ok:true})
    }
    if(endpoint==='control'){
@@ -374,7 +393,7 @@ export async function serveDesk(){
    if(!a.pid&&a.status==='answered'&&a.revision===view.revision){a.error=reason(e);persist(a,a.event)}
   }).finally(()=>finishView(id,view)).catch(()=>process.emitWarning('恢复状态待核对'));
  }
- function startDesk(id:string,revision:number,expected?:number,automatic=false){
+ function startDesk(id:string,revision:number,expected?:number,automatic=false,englishDemo=false){
   const r=read(id);
   if(sessions.has(id)||r.status!=='awaiting_confirmation'||(expected!==undefined&&expected!==r.event)||
      !revision||revision!==r.revision||cancelled(id))fail('请重新核对任务');
@@ -382,7 +401,7 @@ export async function serveDesk(){
   requirePrerequisites(r);
   const view=new DeskSession(id,r.revision);
   sessions.set(id,view);
-  void attend(id,view).catch(e=>{
+  void attend(id,view,englishDemo).catch(e=>{
    const a=read(id);
    if(a.status==='awaiting_confirmation'&&a.revision===view.revision){a.error=reason(e);persist(a,a.event)}
   }).finally(()=>finishView(id,view)).catch(()=>process.emitWarning('终端状态需要核对'));

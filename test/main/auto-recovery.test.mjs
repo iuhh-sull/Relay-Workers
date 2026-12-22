@@ -17,12 +17,13 @@ async function setup(t){
  const {api}=f
  const base=new Map([['model.txt',Buffer.from('base')]])
  const saved=new Map(base).set('model.txt',Buffer.from('edited')).set('fix.py',Buffer.from('done'))
- const make=async({orphan=false,partial=false,uncertain=false,delivery=false}={})=>{
+ const make=async({orphan=false,partial=false,uncertain=false,delivery=false,over}={})=>{
   const job=api.jobInput.parse({task:'Resume edits',provider:'demo',approved_providers:['demo'],
    classification:'approved-copy',workspace:'isolated-copy',tools:['filesystem','shell'],token_budget:40000,max_turns:60})
   const r=api.create(randomUUID(),job,'demo',base)
   Object.assign(r,{status:'running',reply:3,generation:2,interactions:10})
   Object.assign(r.meter,{used:4500,turns:12,tools:4})
+  if(over!==undefined)Object.assign(r.meter,{used:job.token_budget+over,turns:job.max_turns})
   r.context.binding=api.bindingFingerprint(r)
   if(partial){
    r.result={...await api.saveTurn(r,base,saved,[],4),partial:true,answer:'incomplete'}
@@ -76,11 +77,11 @@ test('A clean disconnect or dead worker resumes the same job once and preserves 
 test('Automatic recovery pauses for unknown results while explicit continue can resume the saved copy',async t=>{
  const {api,make}=await setup(t)
  api.localRecoveryPolicy({op:'save',mode:'autonomous'})
- for(const opts of [{uncertain:true,partial:true},{delivery:true},{pause:true},{limit:true}]){
+ for(const opts of [{uncertain:true,partial:true},{delivery:true},{pause:true},{providerLimit:true}]){
   const r=await make(opts)
   if(opts.pause)fs.writeFileSync(path.join(api.dir(r.id),'pause'),'')
-  if(opts.limit){r.meter.used=r.job.token_budget;api.persist(r)}
-   assert.equal(api.requestRecovery(r.id).state,'review')
+  if(opts.providerLimit){r.limit={kind:'quota',retry_after:60};api.persist(r)}
+  assert.equal(api.requestRecovery(r.id).state,'review')
   const explicit=!!(opts.uncertain||opts.delivery)
   assert.equal(api.requestRecovery(r.id,true).state,explicit?'pending':'review')
   if(explicit){
@@ -89,6 +90,22 @@ test('Automatic recovery pauses for unknown results while explicit continue can 
    assert.ok(launch)
    launch.release()
   }else await assert.rejects(api.recoverSameSite(r.id))
+ }
+ assert.equal(api.store().db.prepare('SELECT count(*) n FROM leases').get().n,0)
+})
+test('Token and turn reminders do not block automatic or explicit recovery or reset usage',async t=>{
+ const {api,make}=await setup(t)
+ for(const explicit of [false,true]){
+  const r=await make({over:Number(explicit)})
+  assert.equal(api.requestRecovery(r.id,explicit).state,'pending')
+  assert.equal(api.requestRecovery(r.id,explicit).state,'pending')
+  const launches=[]
+  await api.takeRecoveries(()=>false,p=>launches.push(p.launch))
+  assert.equal(launches.length,1,JSON.stringify(api.recoveryInfo(api.read(r.id))))
+  try{
+   assert.deepEqual(launches[0].r.meter,r.meter)
+   assert.equal(launches[0].files.get('model.txt').toString(),'edited')
+  }finally{launches[0].release()}
  }
  assert.equal(api.store().db.prepare('SELECT count(*) n FROM leases').get().n,0)
 })

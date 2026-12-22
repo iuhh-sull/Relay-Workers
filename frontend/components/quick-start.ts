@@ -64,8 +64,8 @@ export async function environmentDialog(dialog:(title:string,html:string)=>void)
   const advice:Record<string,string>={
     demo:'演练仅在本机统计文字和数字。',
     platform:'当前服务未运行在 Windows 上。可创建待确认任务。交互终端需要 Windows 与 WSL。',
-    sandbox:'隔离环境未就绪。请在安装目录用管理脚本的 SetupSandbox 准备 WSL 镜像，再重新检查。',
-    cli:'镜像中缺少官方 CLI 或配套执行组件。请用 SetupSandbox 重新核对镜像。',
+    sandbox:t('隔离环境未就绪。请先核对所选 WSL 发行版。需要创建镜像时，按使用手册运行 SetupSandbox。它会下载组件并构建镜像，自检通过后将它设为默认镜像。'),
+    cli:t('镜像缺少官方 CLI 或配套组件。请先在「工具镜像与依赖」核对当前镜像。需要重建时，按使用手册运行 SetupSandbox。它会下载组件，自检通过后切换默认镜像。'),
     terminal:'本机终端检查未通过，请检查 WSL 中的伪终端和回环连接。',
     execution:'终端可用。执行命令还需要 Landlock ABI 3 和 libseccomp2，可先使用文字、只读或读写副本。',
     ready:'本机终端与命令隔离均已就绪。派单时仍需单独选择站点和权限。'

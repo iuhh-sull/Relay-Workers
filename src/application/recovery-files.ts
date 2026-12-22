@@ -6,7 +6,7 @@ import path from 'node:path';
 import {z} from 'zod';
 import {fail,safeName,textFile} from '../policy.js';
 import {read,snapshot,type RecordJob} from '../state.js';
-import {savedFiles,type WorkPoint} from '../runtime/progress.js';
+import {savedWork,type WorkPoint} from '../runtime/progress.js';
 import {changesArchive} from '../artifacts/archive.js';
 
 const hash=z.string().regex(/^[0-9a-f]{64}$/);
@@ -30,11 +30,11 @@ function open(q:z.infer<typeof stamp>){
  if(!point?.changed||r.revision!==q.revision||r.event!==q.expected_version||point.sha256!==q.point)
   fail('中断副本或任务已变化，请重新核对');
  const original=snapshot(r);
- const files=savedFiles(r,original);
- return {files,original,point,r};
+ const {files,superseded}=savedWork(r,original);
+ return {files,original,point,r,superseded};
 }
 
-function list({files,original,point}:ReturnType<typeof open>){
+function list({files,original,point,superseded}:ReturnType<typeof open>){
  const changes=[];
  for(const file of new Set([...original.keys(),...files.keys()])){
   const before=original.get(file),after=files.get(file);
@@ -42,7 +42,7 @@ function list({files,original,point}:ReturnType<typeof open>){
   changes.push({file:safeName(file),status:after?before?'modified':'added':'deleted',
    bytes:after?.length??0,sha256:after?contentHash(after):'',text:!!after&&textFile(after)!==undefined});
  }
- if(changes.length!==point.changed)fail('中断副本的文件数量不一致');
+ if(changes.length+superseded!==point.changed)fail('中断副本的文件数量不一致');
  return changes;
 }
 export function recoveryFiles(input:unknown){

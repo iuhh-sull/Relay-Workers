@@ -44,6 +44,24 @@ elif args[:5]==['--exec','/usr/bin/python3','-I','-B','-c']:
 else: sys.exit(19)
 """))
 
+    def test_setup_failure_reports_recovery_without_assuming_a_log(self):
+        f = self.fixture
+        notice = f.invoke(script='Install-Relay.ps1', fail=True, SETUP_FAILURE='1',
+                          RELAY_WSL_DISTRO='Ubuntu Temporary')
+        self.assertNotIn('setup.log', notice)
+        self.assertNotIn('Ubuntu Temporary', notice)
+        self.assertIn('原终端', notice)
+        self.assertNotIn('双击', notice)
+        self.assertEqual([args[:2] for args in f.calls() if '/bin/bash' in args],
+                         [['-d', 'Ubuntu Temporary']])
+        for hint in ('WSL', '直连', '代理', '空间', '一键安装.cmd'):
+            self.assertIn(hint, notice)
+        self.assertFalse(self.image.exists())
+        self.assertFalse(self.opened.exists())
+        self.assertFalse(f.dest.exists())
+        self.assertEqual(sum('/bin/bash' in args for args in f.calls()), 1)
+        self.assertFalse(any(args[:2] == ['plugin', 'add'] for args in f.calls()))
+
     def test_install_then_reuse_and_keep_broken_image(self):
         f = self.fixture
         f.store.mkdir()
@@ -59,12 +77,58 @@ else: sys.exit(19)
         self.assertEqual(sum('/bin/bash' in args for args in f.calls()), 1)
         self.assertEqual(sum(args[:2]==['plugin','add'] for args in f.calls()), 1)
 
+    def test_unowned_current_market_stops_before_wsl(self):
+        f = self.fixture
+        manifest = f.source/'.codex-plugin/plugin.json'
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps(dict(version=common.VERSION)))
+        marker = f.market/'.relay-owned'
+        keep = f.market/'keep'
+        keep.write_text('untouched')
+
+        def refused():
+            notice = f.invoke(script='Install-Relay.ps1', fail=True)
+            self.assertIn('归属不明', notice)
+            self.assertEqual(f.calls(), [])
+            self.assertFalse(self.image.exists())
+            self.assertFalse(self.opened.exists())
+            self.assertEqual(keep.read_text(), 'untouched')
+
+        refused()
+        marker.symlink_to(keep)
+        refused()
+        marker.unlink()
+        marker.touch()
+        target = f.store/'another-market'
+        f.market.rename(target)
+        f.market.symlink_to(target, target_is_directory=True)
+        refused()
+
+    def test_owned_current_market_without_cache_reuses_ready_image(self):
+        f = self.fixture
+        manifest = f.source/'.codex-plugin/plugin.json'
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps(dict(version=common.VERSION)))
+        (f.market/'.relay-owned').touch()
+        self.image.parent.mkdir(parents=True)
+        self.image.write_text('ok')
+        self.assertIn('跳过下载', f.invoke(script='Install-Relay.ps1'))
+        self.assertFalse(any('/bin/bash' in args for args in f.calls()))
+        self.assertTrue((f.dest/'server.mjs').is_file())
+        self.assertEqual(len(list(f.store.glob('relay-local-v2-backup-*'))), 1)
+
     def test_old_plugin_stops_before_any_changes(self):
         f = self.fixture
         old = f.dest.parent/'2.3.1'
         old.mkdir(parents=True)
         (old/'keep').write_text('untouched')
-        self.assertIn('一键升级.cmd', f.invoke(script='Install-Relay.ps1', fail=True))
+        notice = f.invoke(script='Install-Relay.ps1', fail=True)
+        self.assertIn('一键升级.cmd', notice)
+        self.assertIn('注销后重新安装', notice)
+        self.assertIn('manage.ps1 -Action Install', notice)
+        self.assertIn('manage.ps1 -Action Check', notice)
+        self.assertIn(r'.\manage.ps1 -Action Install', notice.splitlines())
+        self.assertIn(r'.\manage.ps1 -Action Check', notice.splitlines())
         self.assertEqual((old/'keep').read_text(), 'untouched')
         self.assertFalse(self.opened.exists())
         self.assertEqual(f.calls(), [])

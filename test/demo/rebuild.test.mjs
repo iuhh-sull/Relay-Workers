@@ -17,6 +17,9 @@ const get=post=>async(id,check)=>until(async()=>{
 async function lost(t,changes={}){
  const env=sandbox(t);
  const first=await desk(t,env);
+ // These tests exercise manual preview and approval. Do not race the
+ // autonomous recovery timer while checking the pre-rebuild event cursor.
+ await first.post('action',{action:'local_recovery_policy',op:'save',mode:'manual'});
  const {id}=await first.post('new',{task:'初始统计 13 和 19',provider:'xingchi',
    effort:'persistent',access:'exec',...changes});
  await first.post('confirm',{id,revision:1});
@@ -101,10 +104,12 @@ test('恢复预览后收紧助手权限或副本变化，禁止启动，仍可�
  assert.equal(latest.status,'interrupted');
 });
 
-test('进程重启不能重置任务轮数预算',async t=>{
+test('达到轮数提醒仍可预览重建，进程重启不重置累计轮数',async t=>{
  const {post,d,id}=await lost(t,{max_turns:2});
- assert.match(d.rebuild.blocked,/轮数/);
- await post('action',preview(d),400);
+ assert.equal(d.rebuild.blocked,undefined);
+ assert.equal(d.usage.turns,2);
+ const plan=await post('action',preview(d));
+ assert.match(plan.proof,/^[a-f0-9]{64}$/);
  const manifest=await changes(post,d);
  assert.equal(manifest.partial,true);
  assert.equal(manifest.changes.length,1);

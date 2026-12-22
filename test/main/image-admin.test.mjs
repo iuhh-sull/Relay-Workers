@@ -11,16 +11,57 @@ const catalog={available:true,versions:['0.177.3','0.177.4'],recommended_cli:'0.
  wheels:{trimesh:'4.7.4'},items:[base,studio],cache_bytes:0,cached_wheels:[],cached_cli:[],cached_blender:[]}
 const applied=q=>{
  const revision=q.op==='rollback'?studio.previous:'image.new'
- return {...catalog,applied_revision:revision,items:[{...studio,name:q.name,revision}]}
+ return {...catalog,applied_revision:revision,items:[{...studio,name:q.name,source_revision:q.from_revision,revision}]}
 }
 async function setup(t){
  const f=await fixture(`
   export {imageAdminRequest,createImageAdmin} from './src/application/image-admin.ts';
   export {imageRequest} from './src/application/images.ts';
+  export {toolPlan,prepareTools,toolsPresent} from './src/runtime/project-tools.ts';
  `)
  t.after(()=>f.close())
  return f.api
 }
+test('工具准备遵守旧授权、软件源和版本锁，只将固定工具名交给构建器',async t=>{
+ const a=await setup(t)
+ const profile={image:'default',prepare_tools:true,packages:true,workspace_cli:true}
+ const info={image:'default',image_revision:base.revision,packages_enabled:true,workspace_cli:true,available:['node','python3']}
+ const files=new Map([['web/package-lock.json',Buffer.from('synthetic-lock')]])
+ for(const override of [{revision:base.revision},{prepare_tools:undefined},{packages:false},{package_hosts:['example.org']}]){
+  assert.equal(a.toolPlan({...profile,...override},info,files),undefined)
+ }
+ assert.equal(a.toolPlan(profile,{...info,available:['node','npm']},files),undefined)
+ const plan=a.toolPlan(profile,info,files)
+ files.set('web/package-lock.json',Buffer.from('different'))
+ const next=a.toolPlan(profile,info,files)
+ assert.equal(next.name,plan.name)
+ assert.notEqual(next.dependencies,plan.dependencies)
+ const calls=[]
+ const admin=a.createImageAdmin(async q=>{calls.push(q);return q.op==='list'?catalog:applied(q)})
+ const [result,parallel]=await Promise.all([a.prepareTools(plan,()=>{},admin),a.prepareTools(plan,()=>{},admin)])
+ assert.deepEqual(result,parallel)
+ assert.equal(calls.filter(q=>q.op==='build').length,1)
+ const py=a.toolPlan(profile,{...info,available:['python3','pip']},new Map([['requirements.txt',Buffer.from('six')]]))
+ assert.ok(py.packages.includes('python3-venv'))
+ assert.equal(a.toolsPresent(py.packages,{...info,available:['python3','pip']}),false)
+ assert.equal(a.toolsPresent(py.packages,{...info,available:['python3','pip3'],packages:['python3-venv']}),true)
+ assert.equal(a.toolsPresent(py.packages,{...info,available:['python3','pip3'],packages:['python3-venv'],venv_ready:false}),false)
+ assert.equal(a.toolsPresent(plan.packages,info),false)
+ assert.equal(a.toolsPresent(plan.packages,{...info,available:['node','npm']}),true)
+ const existing={...base,name:plan.name,source_revision:base.revision,revision:'image.ready',installed_packages:['nodejs','npm']}
+ const lookup=async()=>({...catalog,items:[base,existing]})
+ assert.equal((await a.prepareTools(plan,()=>{},lookup)).revision,existing.revision)
+ existing.source_revision='image.changed'
+ assert.equal(await a.prepareTools(plan,()=>{},lookup),undefined)
+ existing.source_revision=base.revision
+ existing.package_managers=true
+ existing.installed_packages=['nodejs']
+ assert.equal(await a.prepareTools(plan,()=>{},lookup),undefined)
+ await assert.rejects(a.prepareTools(plan,()=>{throw Error('revoked')},lookup),/revoked/)
+ assert.equal(result.image,plan.name)
+ assert.equal(calls.at(-1).from_revision,base.revision)
+ assert.doesNotMatch(JSON.stringify(calls),/synthetic-lock|package-lock|web\//)
+})
 test('list and check forward only fixed operations, ensure reuses the installed inventory and pins',async t=>{
  const api=await setup(t),calls=[]
  const admin=api.createImageAdmin(async q=>{calls.push(q);return catalog})
@@ -120,8 +161,8 @@ test('offline mode never resolves online, mismatched locks, source revisions and
  ])assert.equal((await admin({op:'ensure',name:'studio',...request})).error_code,error)
  assert.ok(calls.every(op=>op==='list'))
 })
-test('legacy image reports base and component packages separately from additions',()=>{
- const result=execFileSync('python3',['-I','-B','-c',`
+test('legacy image reports base and component packages separately from additions',{skip:process.platform==='win32'&&'Linux image catalog requires fcntl'},()=>{
+ const result=execFileSync(process.platform==='win32'?'python':'python3',['-I','-B','-c',`
 import json,runpy,sys
 sys.path.insert(0,'test/deployment')
 from test_images import Images,api

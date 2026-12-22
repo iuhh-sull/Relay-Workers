@@ -8,9 +8,11 @@ const f=await fixture(`
  export {attemptUsage,recordTiming} from './src/transport/timing.js'
  export {readEvents} from './src/transport/sse.js'
  export {usageDetails} from './src/interfaces/usage.js'
+ export {closeWindows} from './src/transport/window.js'
+ export {shared} from './src/transport/circuit.js'
  export {liveDetail,liveKey} from './src/application/live-detail.js'
 `)
-test.after(()=>f.close())
+test.after(()=>{f.api.closeWindows();f.api.shared.close();f.close()})
 const {ExecutionSignals,executionPhase,attemptUsage,recordTiming,readEvents,usageDetails,status,liveDetail,liveKey}=f.api
 const out=await build({stdin:{contents:`
  export {executionPhase} from './frontend/components/execution-phase.ts'

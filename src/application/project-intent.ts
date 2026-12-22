@@ -20,7 +20,7 @@ export const projectRequest={
  approved_providers:shape.approved_providers.optional(),fallback:z.literal(false).optional(),
  persistent:shape.persistent,retry_mode:retryMode.optional(),
  mode:z.enum(reviewModes).optional(),public_search:z.boolean().optional(),network:z.enum(['disabled','public-search']).optional(),capacity:projectCapacity.optional(),role:shape.role,selected_files:shape.selected_files,
- model:shape.model,effort:shape.effort,timeout:shape.timeout,max_turns:shape.max_turns,token_budget:shape.token_budget,
+ model:shape.model,effort:shape.effort,timeout:shape.timeout,max_turns:shape.max_turns,token_reservation:shape.token_reservation,token_budget:shape.token_budget,
  expected_destination:z.string().regex(/^[a-f0-9]{64}$/).optional()
 };
 const request=z.strictObject(projectRequest);
@@ -52,7 +52,7 @@ export function projectJob(w:Workspace,values:Partial<Intent>&{task:string}):Job
   ...jobRetry(values),
   compute,...projectTools(access,w.mode,requestedSearch(values,w.public_search===true)),task:values.task,role:values.role,provider:w.provider,approved_providers:[w.provider],
   assistant_id:w.assistant_id,bundle:w.bundle,workspace:'isolated-copy',classification:'approved-copy',
-  model:values.model,effort:values.effort,timeout:values.timeout,max_turns:values.max_turns,token_budget:values.token_budget,
+  model:values.model,effort:values.effort,timeout:values.timeout,max_turns:values.max_turns,token_reservation:values.token_reservation,token_budget:values.token_budget,
   persistent:values.persistent??(access==='exec'&&w.mode==='auto'&&w.persistent_default||undefined),selected_files:values.selected_files??w.file_scope?.map(file=>({file}))
  });
  validate(job);
@@ -73,6 +73,7 @@ export function projectIntent(input:unknown):{job:Job,proposal?:Proposal}{
   const id=q.preset;
   const profile=presetProfile(id);
   const standby=w?.compute;
+  if(w&&!standby?.prepare_tools)delete profile.prepare_tools;
   if(id==='standard'&&w)profile.workspace_cli=!!standby?.workspace_cli;
   if(standby){
    profile.image=standby.image??profile.image;
@@ -114,7 +115,7 @@ export function projectIntent(input:unknown):{job:Job,proposal?:Proposal}{
  const public_search=requestedSearch(q);
  const job=jobInput.parse({...projectTools(access,mode),...jobRetry(q),provider,assistant_id:q.assistant_id,approved_providers:[provider],
   role:q.role,task:q.task,persistent:q.persistent,workspace:'isolated-copy',classification:'approved-copy',project_id:bundle,
-  model:q.model,effort:q.effort,timeout:q.timeout,max_turns:q.max_turns,token_budget:q.token_budget});
+  model:q.model,effort:q.effort,timeout:q.timeout,max_turns:q.max_turns,token_reservation:q.token_reservation,token_budget:q.token_budget});
  validate(job);
  // No read, stat or realpath of a proposed host folder before local consent.
  return {job,proposal:{bundle,folder,access,mode,include:q.include,ignore:q.ignore,lock_manifest:q.lock_manifest,capacity:q.capacity,compute:q.compute,public_search,selected_files:q.selected_files}};

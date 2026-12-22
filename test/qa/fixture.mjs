@@ -19,6 +19,8 @@ export async function fixture(extra=''){
     const sources=`
       export * from './src/state.js';
       export * from './src/terminal/index.js';
+      export {closeWindows as closeFixtureWindows} from './src/transport/window.js';
+      export {shared as fixtureCircuit} from './src/transport/circuit.js';
       export {jobInput,state,checkText,clean,validate} from './src/policy.js';
       export {store,transaction} from './src/storage/database.js';`+extra;
     const out=await build({
@@ -40,6 +42,12 @@ export async function fixture(extra=''){
       task:text,classification:'public',approved_providers:['demo'],provider:'demo',effort,continuity:{enabled:true}
     }),'demo',new Map([['input.txt',Buffer.from(text)]]));
     const modules=Object.keys(out.metafile.inputs).filter(x=>x.startsWith('src/'));
-    return {api,make,url,tmp,modules,sha256:sha(code),close(){api.closeStorage();cleanup()}};
+    return {api,make,url,tmp,modules,sha256:sha(code),close(){
+      // The request window and circuit use separate connections to gateway-v2.sqlite.
+      api.closeFixtureWindows();
+      api.fixtureCircuit.close();
+      api.closeStorage();
+      cleanup();
+    }};
   }catch(e){cleanup();throw e}
 }

@@ -19,6 +19,7 @@ const bundle=await build({
  write:false,bundle:true,platform:'node',format:'esm',
  define:{'import.meta.url':JSON.stringify(import.meta.url)},
  plugins:[{name:'isolate',setup(b){
+  b.onResolve({filter:/\/task-policy\.js$/},()=>({path:'policy',namespace:'isolate'}));
   b.onResolve({filter:/\/(?:policy|state|gateway|scheduler)\.js$/},a=>({path:a.path.split('/').at(-1).slice(0,-3),namespace:'isolate'}));
   b.onLoad({filter:/.*/,namespace:'isolate'},a=>({contents:mocks[a.path],resolveDir:process.cwd()}))
  }}]
@@ -90,7 +91,7 @@ test('分组额度不足单独保存未完成工作，不清零整站、不延�
  const box={collect:async()=>{collects++;return new Map([['work.txt',Buffer.from('saved')]])}};
  await checkpoint(r,classify(503,{error:{code:'group_insufficient_balance'}}).limit(),box,new Map(),[]);
  assert.deepEqual(r.limit,{kind:'quota',retry_after:60,scope:'group'});
- assert.equal(collects,1);assert.equal(r.result.count,1);assert.equal(r.result.partial,true);
+ assert.equal(r.transfer_error,undefined);assert.equal(collects,1);assert.equal(r.result.count,1);assert.equal(r.result.partial,true);
  assert.equal(r.handoff,undefined);assert.equal(r.transfer_error,undefined);
  assert.equal(meter.remaining,17);assert.equal(meter.cooldown,800);
  r.job.fallback=false;

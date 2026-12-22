@@ -65,8 +65,10 @@ export function parseWslCheck(stdout:string){
 export async function diagnoseWsl(env:NodeJS.ProcessEnv){
  try{
   const exe=path.win32.join(env.SystemRoot!,'System32','wsl.exe');
-  const {stdout}=await promisify(execFile)(exe,[...wslArgs(env),'--exec','/bin/sh','-c',probe],
+  const request=promisify(execFile)(exe,[...wslArgs(env),'--exec','/bin/sh','-c',probe],
    {env,windowsHide:true,timeout:8000,maxBuffer:8192,encoding:'utf8'});
+  request.child.stdin?.end();
+  const {stdout}=await request;
   return parseWslCheck(stdout);
  }catch{return parseWslCheck('')}
 }

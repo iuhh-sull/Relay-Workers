@@ -264,16 +264,19 @@ test('模拟 DPAPI 只读取本地网关专用槽位，回环占位不触发读�
  const outfile=path.join(tmp,'gateway.mjs')
  await build({stdin:{resolveDir:process.cwd(),contents:`
   export {connect} from './src/gateway.ts'
+   export {shared} from './src/transport/circuit.ts'
+   export {closeWindows} from './src/transport/window.ts'
   export {localSites} from './src/application/sites.ts'
   export {closeStorage} from './src/state.ts'`},
   outfile,platform:'node',format:'esm',bundle:true,packages:'external',
-  plugins:[{name:'fake-vault',setup(b){b.onLoad({filter:/\/src\/gateway\.ts$/},args=>{
+  plugins:[{name:'fake-vault',setup(b){b.onLoad({filter:/[\\/]src[\\/]gateway\.ts$/},args=>{
    const src=fs.readFileSync(args.path,'utf8')
    const start=src.indexOf('async function credential(name:string)')
    const end=src.indexOf('export function metric(',start)
    assert.ok(start>0&&end>start)
    return {contents:src.slice(0,start)+'async function credential(name:string){return globalThis.__relayVaultStub(name)}\n'+src.slice(end),loader:'ts'}
   })}}]})
+ assert.match(fs.readFileSync(outfile,'utf8'),/__relayVaultStub/,'test credential adapter must be installed')
  fs.writeFileSync(path.join(tmp,'profiles.json'),JSON.stringify({providers:{},roles:{general:'test'}}))
  const api=await import(pathToFileURL(outfile))
  try{
@@ -286,7 +289,7 @@ test('模拟 DPAPI 只读取本地网关专用槽位，回环占位不触发读�
   assert.deepEqual(names,[])
   assert.equal((await api.connect('local-secure')).apiKey,'synthetic-slot-value')
   assert.deepEqual(names,[vault.credential_name])
- }finally{api.closeStorage()}
+ }finally{api.closeWindows();api.shared.close();api.closeStorage()}
 })
 
 test('旧手动接力、未勾选、严格模式、聚合网关不自动切站，候选席位与目标变更实时核对',async t=>{

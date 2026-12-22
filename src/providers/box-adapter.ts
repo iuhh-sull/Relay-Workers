@@ -76,7 +76,8 @@ function canonical(name:BoxName,args:any,live:LiveTools,kind:string){
   return {path};
  }
  if(name==='read_file'){
-  if(!only('path','start_line','end_line','start_column'))reject('format');
+  if(!only('path','start_line','end_line','start_column','page_version'))reject('format');
+  if(own(args,'page_version')&&(typeof args.page_version!=='string'||!/^[a-f0-9]{64}$/.test(args.page_version)))reject('format');
   for(const key of ['start_line','end_line','start_column'])if(own(args,key)&&
     (!Number.isSafeInteger(args[key])||args[key]<1||args[key]>33554433))reject('format');
   if(args.start_line>args.end_line)reject('format');

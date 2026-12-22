@@ -132,25 +132,36 @@ export function workspaceSyncButton(d:Detail,scanning=false){
   if(!sync.available&&!waiting&&!scanning)return ''
   const label=scanning?syncText('正在扫描…','Scanning…'):sync.state==='queued'?syncText('等待同步','Sync queued'):
     sync.state==='applying'?syncText('正在同步…','Syncing…'):syncText('同步工作区','Sync workspace')
-  const hint=syncText('只从已授权目录加入新文件，保留副本中的已有文件。','Add new files from the authorized folder. Keep existing files in the copy.')
-  return `<button type="button" data-do="syncWorkspace" title="${e(hint)}" ${waiting||scanning?'disabled':''}>${e(label)}</button>`
+  const hint=syncText('加入新文件，刷新副本中未修改的文件。冲突和删除保留副本。','Add new files and refresh unchanged copies. Keep local edits and deletions.')
+  return `<button type="button" data-do="syncWorkspace" title="${e(hint)}" ${waiting||scanning?'disabled':''}>${e(label)}</button>`+
+    (!waiting&&!scanning&&sync.revisit?btn('syncReview',syncText('重新核对已跳过项','Review skipped files')):'')
+}
+export function workspaceSyncSuccess(sync:NonNullable<Detail['workspace_sync']>){
+  if(sync.state!=='done'||sync.conflicts?.length||sync.skipped||sync.warnings||sync.unknown||sync.unsent||sync.review_required||sync.missing_count)return ''
+  return syncText('工作区同步完成 · 新增 ','Workspace synced · Added ')+(sync.added??0)+
+    syncText(' · 刷新 ',' · Refreshed ')+(sync.refreshed??0)
 }
 export function workspaceSyncStatus(d:Detail,details=false){
   const sync=d.workspace_sync
   if(!sync?.state)return ''
   const conflicts=sync.conflicts??[]
-  const text=sync.state==='queued'?syncText('等待当前工具执行结束，随后加入新文件。','New files will be added when the current tool finishes.'):
-    sync.state==='applying'?syncText('正在加入新文件，已有文件保持不变。','Adding new files and keeping existing files unchanged.'):
-    sync.state==='failed'?syncText('工作区同步失败','Workspace sync failed'):
+  const text=sync.state==='queued'?syncText('等待当前工具执行结束后同步。','Waiting for the current tool to finish.'):
+    sync.state==='applying'?syncText('正在同步，保留副本中的修改。','Syncing while keeping local edits.'):
+    sync.state==='failed'?syncText('工作区同步中断 · 新增 ','Workspace sync interrupted · Added ')+(sync.added??0):
     syncText('同步完成 · 新增 ','Sync complete · Added ')+(sync.added??0)
-  const counts=(conflicts.length?syncText(' · 冲突未覆盖 ',' · Conflicts kept ')+conflicts.length:'')+
+  const counts=(sync.refreshed?syncText(' · 刷新 ',' · Refreshed ')+sync.refreshed:'')+
+    (sync.unknown?syncText(' · 待核对送达 ',' · Unverified ')+sync.unknown:'')+
+    (sync.unsent?syncText(' · 尚未发完 ',' · Unsent ')+sync.unsent:'')+
+    (sync.review_required?syncText(' · 待核对，点击「同步工作区」 ',' · Review via Sync workspace ')+sync.review_required:'')+
+    (conflicts.length?syncText(' · 冲突未覆盖 ',' · Conflicts kept ')+conflicts.length:'')+
     (sync.warnings?syncText(' · 内容提醒 ',' · Content warnings ')+sync.warnings:'')+
     (sync.skipped?syncText(' · 跳过 ',' · Skipped ')+sync.skipped:'')
   if(details)return `<p>${e(text+counts)}</p>
     ${sync.message?'<p>'+e(t(sync.message))+'</p>':''}
-    <p>${e(syncText('只加入新文件。保留副本中已有的内容，不改动原目录。','Only new files are added. Existing copies and the original folder are unchanged.'))}</p>
+    <p>${e(syncText('加入新文件，刷新未改动的副本。保留双方冲突，不传播删除，不写回原目录。','New files and clean updates only. Conflicts stay in the copy. Nothing is deleted or written back.'))}</p>
+    ${sync.missing?.length?'<h3>'+e(syncText('原目录中已删除或不再可用，副本保留','Missing or no longer available, kept in the copy'))+' ('+sync.missing.length+'/'+sync.missing_count+')</h3>'+pre(sync.missing.join('\n')):''}
     ${conflicts.length?'<h3>'+e(syncText('同名文件，已保留副本版本','Existing files kept in the copy'))+'</h3>'+pre(conflicts.join('\n')):''}`
-  if(sync.state==='done'&&!conflicts.length&&!sync.skipped&&!sync.warnings)return ''
+  if(workspaceSyncSuccess(sync))return ''
   return `<div class="alert" role="status">${e(text+counts)} ${btn('syncReport',syncText('同步详情','Sync details'))}</div>`
 }
 export function taskSettings(d:Detail,scanning=false){
@@ -193,9 +204,9 @@ function taskBanner(d:Detail,elapsed:number) {
   if(d.can_reopen&&d.status==='completed'&&!d.live&&(!d.bucket||d.bucket==='main'))
     return `<div class="alert" role="status">${t('已保存答复和副本。发送下一条消息时才会唤醒助手。')} ${btn('reopen','继续此任务','','primary')} ${d.reopen_limits?.length?btn('processSettings','调整提醒'):''}</div>`
   if(d.reopen_blocked&&d.status==='completed'&&!d.live&&(!d.bucket||d.bucket==='main')){
-    const reasons={timeout:'原任务时限已到',max_turns:'原任务轮数已用完',token_budget:'原任务 Token 预算已用完'}
-    const why=d.reopen_limits?.map(k=>t(reasons[k])).join(' · ')||t(d.reopen_blocked)
-    return `<div class="alert" role="status">${e(why)} ${d.reopen_limits?.length?btn('processSettings','调整限额','','primary'):''}</div>`
+    const reasons={timeout:'已达到时间提醒值',max_turns:'已达到轮数提醒值',token_budget:'已达到 Token 提醒值'}
+    const why=[t(d.reopen_blocked),...d.reopen_limits?.map(k=>t(reasons[k]))??[]].join(' · ')
+    return `<div class="alert" role="status">${e(why)} ${d.reopen_limits?.length?btn('processSettings','调整提醒','','primary'):''}</div>`
   }
   if(d.command_review?.pending)return `<div class="alert" role="status">一条隔离命令在等你确认。暂未执行。
     ${btn('reviewCommand','查看命令',d.command_review.pending.execution_id,'primary')}
@@ -287,12 +298,14 @@ export function scopeSummary(d:Detail,editable=false){
   const mode=allowed?(allowed.run!=='off'?'exec':allowed.write_file?'write':allowed.list_files||allowed.read_file?'read':'text'):(d.level||'text'),task=d.task_scope
   const limits=[task?.timeout?task.timeout+' 秒':'',task?.max_turns?task.max_turns+' 轮':'',task?.token_budget?task.token_budget+' Token':''].filter(Boolean)
   const direct=mode==='exec'&&(allowed?allowed.run==='allow':!d.command_review)
-  const network=commandNetwork(d.compute,!!d.sandbox?.loopback,direct)
+  const applied=d.live?d.applied_compute:undefined
+  const network=commandNetwork(applied??d.compute,applied?.loopback??!!d.sandbox?.loopback,direct)
   const channel={offline:t('命令断网'),loopback:t('仅沙箱 TCP 回环'),packages:t('私有回环和白名单下载')}
   const resources:[string,string][]=[]
   if(d.sandbox){
     resources.push(['启动资源',d.sandbox.memory_gib+' GiB · '+(d.compute?.image??'default')])
-    if(mode==='exec')resources.push(['命令网络',channel[network]])
+    if(mode==='exec')resources.push([applied?'命令网络（已生效）':'命令网络（拟使用）',channel[network]],
+      ['沙箱内回环',t(network==='offline'?'已关闭':'开启')],['白名单依赖下载',t(network==='packages'?'开启':'已关闭')])
     if(network==='packages')resources.push(['授权软件源',(d.compute?.package_hosts??packageHosts).join(' · ')])
     if(d.compute?.agents.max_threads)resources.push(['子代理',d.compute.agents.max_threads+' · '+t('并发')+' '+d.compute.agents.concurrency+' · '+t('最大层级')+' '+d.compute.agents.max_depth])
     if(direct&&d.compute?.workspace_cli)resources.push(['工作区 CLI',t('开启')])
@@ -303,7 +316,7 @@ export function scopeSummary(d:Detail,editable=false){
     ${notice?'<p'+(notice.strong?' class="alert"':'')+'>'+e(notice.text)+'</p>':''}
     ${pairs([['工作区',local?'本地演练':captions[mode]??mode],['可执行命令',!local&&mode==='exec'?(allowed?.run==='confirm'?'逐条确认':'允许 · 仅限隔离环境'):'不允许'],['公开检索',!local&&(allowed?allowed.web_search:d.network==='public-search')?'允许':'不允许'],
      ['原项目目录','不挂载'],...resources,
-     ...(d.project?[['本机项目',d.project] as [string,string]]:[]),...(d.inputs?[['输入副本',files.length+' 个'] as [string,string]]:[]),[d.auto_destinations?.length?'自动切站范围':'接力候选',d.auto_destinations?.length?d.auto_destinations.join('、'):d.backup?label(d.backup)+' · 需另行确认':'无'],...(limits.length?[['任务预算',limits.join(' · ')] as [string,string]]:[])])}
+     ...(d.project?[['本机项目',d.project] as [string,string]]:[]),...(d.inputs?[['输入副本',files.length+' 个'] as [string,string]]:[]),[d.auto_destinations?.length?'自动切站范围':'接力候选',d.auto_destinations?.length?d.auto_destinations.join('、'):d.backup?label(d.backup)+' · 需另行确认':'无'],...(limits.length?[[d.backend==='sdk'?'SDK 任务限制':'交互任务提醒',limits.join(' · ')] as [string,string]]:[])])}
     ${network==='packages'&&d.sandbox?'<p>软件源会收到依赖名称和下载路径。</p>':''}
     ${d.bundle?`<p>已绑定项目包 <code>${e(d.bundle)}</code></p>`:''}
     ${copyReportMarkup(d.copy_report)}

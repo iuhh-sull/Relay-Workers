@@ -1,4 +1,5 @@
 import {get} from 'node:https';
+import {createHash} from 'node:crypto';
 import {isIP} from 'node:net';
 import type {IncomingMessage} from 'node:http';
 import {publicLookup} from './public-http.js';
@@ -46,13 +47,23 @@ function rewriteUrl(url:string,hosts:readonly string[]){
  if(!allowed('/'+path,hosts))return url;
  return registryRoot+'/'+path+(fragment?'#'+fragment:'');
 }
-export function metadataFor(url:URL,data:Buffer,hosts:readonly string[]){
+export function metadataFor(url:URL,data:Buffer,hosts:readonly string[],pin?:(url:string,digest?:string)=>void){
  const result=JSON.parse(data.toString('utf8'));
  if(url.hostname==='pypi.org'){
   if(!Array.isArray(result.files))throw Error('expected simple index');
-  for(const file of result.files)if(typeof file?.url==='string')file.url=rewriteUrl(new URL(file.url,url).href,hosts);
+  for(const file of result.files)if(typeof file?.url==='string'){
+   const href=new URL(file.url,url).href;
+   const hash=file.hashes?.sha256;
+   pin?.(href.split('#')[0],typeof hash==='string'&&/^[a-f0-9]{64}$/.test(hash)?
+    'sha256-'+Buffer.from(hash,'hex').toString('base64'):undefined);
+   file.url=rewriteUrl(href,hosts);
+  }
  }else if(url.hostname==='registry.npmjs.org'){
-  const pack=(dist:any)=>{if(typeof dist?.tarball==='string')dist.tarball=rewriteUrl(dist.tarball,hosts)};
+  const pack=(dist:any)=>{if(typeof dist?.tarball==='string'){
+   pin?.(dist.tarball,typeof dist.integrity==='string'&&/^sha512-[a-zA-Z0-9+/]{86}==$/.test(dist.integrity)?
+    dist.integrity:undefined);
+   dist.tarball=rewriteUrl(dist.tarball,hosts);
+  }};
   pack(result.dist);
   for(const item of Object.values<any>(result.versions??{}))pack(item?.dist);
  }else if(url.hostname==='index.crates.io'&&url.pathname==='/config.json'){
@@ -64,7 +75,21 @@ export function metadataFor(url:URL,data:Buffer,hosts:readonly string[]){
 type Send=(frame:Frame)=>Promise<void>;
 // One ID per download, independent of the Responses queues and PTY receipts.
 // Backpressure is applied on the shared pipe, with bounded concurrent reads.
+// Only reuse immutable archives matching a fresh public registry digest.
+// Never share a writable installation, metadata response or caller headers.
+const archives=new Map<string,Buffer>();
+const archiveKey=(scope:string,href:string,pin:string)=>createHash('sha256').update(JSON.stringify([scope,href,pin])).digest('hex');
+function matches(data:Buffer,pin:string){
+ const [algorithm,digest]=pin.split('-');
+ return createHash(algorithm).update(data).digest('base64')===digest;
+}
 export class PackageDownloads{
+ private scope='';
+ private pins=new Map<string,string>();
+ cachePackages(key:string,revision:string){
+  this.scope=JSON.stringify([key,revision]);
+  this.pins.clear();
+ }
  private readonly pending=new Map<string,AbortController>();
  private closed=false;
  private readonly hosts:string[];
@@ -94,6 +119,18 @@ export class PackageDownloads{
    const pip=url.hostname==='pypi.org',npm=url.hostname==='registry.npmjs.org'&&!url.pathname.endsWith('.tgz');
    const metadata=pip||npm||url.hostname==='index.crates.io'&&url.pathname==='/config.json';
    const accept=pip?'application/vnd.pypi.simple.v1+json':npm?'application/vnd.npm.install-v1+json':'*/*';
+   const pin=!metadata&&this.scope?this.pins.get(url.href):undefined;
+   const key=pin?archiveKey(this.scope,url.href,pin):undefined;
+   const hit=key&&archives.get(key);
+   if(hit&&pin&&matches(hit,pin)){
+    await this.send({id,status:200,content_type:'application/octet-stream',length:hit.length});
+    if(!head)for(let i=0;i<hit.length;i+=maxChunk){
+     signal.throwIfAborted();
+     if(!this.authorized())return await end(403);
+     await this.send({id,data:hit.subarray(i,i+maxChunk).toString('base64')});
+    }
+    return await this.send({id,end:true});
+   }
    source=await this.open(url,{'User-Agent':'Relay-Workers-package-client','Accept':accept,'Accept-Encoding':'identity'},signal);
    if(source.statusCode!==200)return await end(source.statusCode===404?404:502);
    if(source.headers['content-encoding']&&source.headers['content-encoding']!=='identity')return await end(502);
@@ -122,14 +159,28 @@ export class PackageDownloads{
      if(!this.authorized())throw Error('access revoked');
      check=Date.now()+1000;
     }
-    if(metadata)parts.push(chunk);
-    else await emit(chunk);
+    if(metadata||key&&length&&length<=2*1024**2)parts.push(chunk);
+    if(!metadata)await emit(chunk);
    }
    if(length!==undefined&&total!==length)throw Error('incomplete download');
    if(metadata){
-    const data=metadataFor(url,Buffer.concat(parts,total),this.hosts);
+    const data=metadataFor(url,Buffer.concat(parts,total),this.hosts,(href,digest)=>{
+     if(!this.scope||href.length>4096)return;
+     // Capacity limits new entries, never replacement or withdrawal of a digest.
+     if(!digest){this.pins.delete(href);return}
+     if(this.pins.size>=2048&&!this.pins.has(href))return;
+     if(pip?href.startsWith('https://files.pythonhosted.org/packages/'):href.startsWith('https://registry.npmjs.org/'))
+      this.pins.set(href,digest);
+    });
     await this.send({id,status:200,content_type,length:data.length});
     if(!head)await emit(data);
+   }
+   if(key&&pin&&parts.length&&this.authorized()){
+    const archive=Buffer.concat(parts,total);
+    if(matches(archive,pin)){
+     if(archives.size>=16)archives.delete(archives.keys().next().value!);
+     archives.set(key,archive);
+    }
    }
    await this.send({id,end:true});
   }catch{

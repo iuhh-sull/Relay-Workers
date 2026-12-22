@@ -111,7 +111,7 @@ export class Box {
   const id=randomUUID(),data=JSON.stringify({...q,rpc_id:id})+'\n';
   if(Buffer.byteLength(data)>48000000)fail('容器请求过大');
   const timeout=q.op==='exec'?Number(q.seconds)?Number(q.seconds)*1000+30000:0:
-    ['get','put','list','put_block','digest','sync_put','sync_block'].includes(String(q.op))?120000:q.op==='poll'?5000:30000;
+    ['get','put','list','put_block','digest','sync_put','sync_block','sync_delta'].includes(String(q.op))?120000:q.op==='poll'?5000:30000;
   // Only poll is repeatable. The Python bridge caches the completed reply
   // under this exact ID, including frames, key acknowledgements and decisions.
   for(let n=0;;n++){
@@ -140,6 +140,10 @@ export class Box {
    }finally{clearTimeout(timer)}
   }
  }
+ cachePackages(key:string,revision:string){this.downloads?.cachePackages(key,revision)}
+ syncDelta=false;
+ syncRanges=false;
+ syncSparse=false;
  async info(requireExecution=false,checkPty=false){
   const res=await this.ask({op:'info',check_pty:checkPty});
   if(!res.loopback_only||!res.clean)fail('沙箱启动检查未通过');
@@ -149,6 +153,9 @@ export class Box {
     '容器私有回环测试不可用，请检查 Landlock ABI 4、libseccomp2 与独立网络，或在设置中关闭私有回环');
   if(requireExecution&&res.command_isolation!==true)
    fail('命令隔离不可用，请检查 WSL 的 Landlock ABI 3 与镜像 libseccomp2，或选择读写副本');
+  this.syncDelta=res.sync_delta===1;
+  this.syncRanges=this.syncDelta&&res.sync_ranges===1;
+  this.syncSparse=this.syncDelta&&res.sync_sparse===1;
   return res
  }
  private originals=new Set<string>();

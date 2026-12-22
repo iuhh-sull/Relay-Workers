@@ -104,6 +104,7 @@ function plan(r:RecordJob,selection:Selection){
  const job=jobInput.parse({...r.job,task,provider:id,model:r.model,approved_providers:[id],fallback:false,
   project_id:projectOf(r),bundle:undefined,selected_files:undefined,network:'disabled',tools:r.job.tools.filter(t=>t!=='research'),
   max_turns:Math.max(0,r.job.max_turns-r.meter.turns),
+  token_reservation:r.job.token_reservation??r.job.token_budget,
   token_budget:Math.max(0,r.job.token_budget-r.meter.used)});
  const entry=prepareJob(randomUUID(),job,id,files,{id:r.id,provider:r.provider});
  requireActive(entry);
@@ -159,7 +160,7 @@ function decide(q:Decision):Receipt{
     if(!handoff||child.context?.transfer.scope!==p.scope)fail('接力范围已变化');
     // Only the staged snapshot needs filesystem publication. Admission,
     // activation and the receipt share the same SQLite writer lock.
-    assertAdmission([{provider:q.target,bytes,tokens:child.job.token_budget}]);
+    assertAdmission([{provider:q.target,bytes,tokens:(child.job.token_reservation??child.job.token_budget)}]);
     const key='transfer:link:'+id;
     s.db.prepare('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)').run(key,s.vault.seal(key,handoff));
     const created=put(s,child,0,at);

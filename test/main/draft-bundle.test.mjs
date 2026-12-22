@@ -72,7 +72,11 @@ test('补绑复用上传隐私检查和助手权限上限，不接受越权路�
  await bind({...q,expected_version:q.expected_version+1},undefined,400)
  await bind({...q,path:'/work'},undefined,400)
  await bind(q,[file('main.py',sample,'../main.py')],400)
- await bind(q,[file('main.py','person@example.org')],400)
+ const pending=await bind(q,[file('main.py','person@example.org')])
+ assert.equal(pending.job_id,undefined)
+ assert.equal(pending.copy_review.items[0].reason,'identity')
+ const {proof,expires}=pending.copy_review
+ await bind({...q,copy_choice:{proof,expires,include:[0]}},[file('main.py','changed@example.org')],400)
  await bind(q,[file(),file()],400)
  assert.deepEqual((await detail(d.job_id)).inputs,[])
  const existing=path.join(state,'inbox','busy')

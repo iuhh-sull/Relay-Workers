@@ -1,13 +1,11 @@
 """One foreground official client. Route each concurrent HTTP exchange by its private ID."""
 import base64
 import errno
-import fcntl
 import hashlib
 import http.server
 import json
 import os
 import pathlib
-import pty
 import queue
 import re
 import select
@@ -16,10 +14,15 @@ import signal
 import socket
 import struct
 import tempfile
-import termios
 import threading
 import time
 import uuid
+
+# Argument generation and frozen Skill validation also run on the Windows host.
+if os.name == 'posix':
+    import fcntl
+    import pty
+    import termios
 
 
 def agent_limits(q):

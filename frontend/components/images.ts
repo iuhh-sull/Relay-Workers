@@ -1,4 +1,4 @@
-import {action,type Data} from './protocol.js'
+import {action,UnconfirmedResponse,type Data} from './protocol.js'
 import {locale} from './i18n.js'
 import {e} from './view.js'
 import {ubuntuPackage,pypiLock,pypiSpec} from '../../shared/images.js'
@@ -23,6 +23,8 @@ const errors:Record<string,[string,string]>={
   duplicate:['操作编号已用于其他更新，请刷新。','This operation ID was already used. Refresh the list.'],
   interrupted:['构建曾中断，请先刷新核对当前版本。','A previous build was interrupted. Check the active revision before retrying.'],
   missing:['先在所选 WSL 中完成沙箱安装。','Install the sandbox in the selected WSL distribution first.'],
+  network:['下载未完成，当前镜像未替换。请核对所选 WSL 的直连或代理连接，再刷新镜像列表。','The download failed. Your active image is unchanged. Check direct or proxy access in the selected WSL distribution, then refresh the image list.'],
+  proxy:['代理要求认证，当前镜像未替换。请在所选 WSL 中核对代理授权，再刷新镜像列表。','The proxy requires authentication. Your active image is unchanged. Check proxy access in the selected WSL distribution, then refresh the image list.'],
   package:['请核对 Ubuntu 包名。每个镜像最多添加 128 项。','Check Ubuntu package names. An image can have up to 128 additions.'],
   previous:['暂无可回退的版本。','No previous revision is available.'],
   probe:['启动或功能自检失败，当前镜像保持不变。','Startup or feature checks failed. The active image is unchanged.'],
@@ -36,7 +38,10 @@ const errors:Record<string,[string,string]>={
 }
 const option=(key:string,text:string,chosen=false)=>'<option data-user-content value="'+e(key)+'"'+(chosen?' selected':'')+'>'+e(text)+'</option>'
 const rpc=async (params:Data)=>{
- const result=await action('local_images',params)
+ const result=await action('local_images',params).catch(error=>{
+  if(error instanceof UnconfirmedResponse)throw Error(tr(...errors.unavailable))
+  throw error
+ })
  if(result.error_code)throw Error(tr(...(errors[String(result.error_code)]??errors.build)))
  return result as Catalog
 }

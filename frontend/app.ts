@@ -36,11 +36,11 @@ import {Timeline} from './components/timeline.js'
 import {latestTools} from './components/tool-activity.js'
 import {readDetail} from './components/detail.js'
 import {post,action,acknowledge,active,ended,pending,direct,restorable,afterReply,upgradeOnSend,queue,validId,onUpdate,visibleRange,
-  type Job,type Page,type Detail,type Data,type Bucket} from './components/protocol.js'
+  UnconfirmedResponse,type Job,type Page,type Detail,type Data,type Bucket} from './components/protocol.js'
 import {HistoryLists,recordMenu,recordAction,changeRecord} from './components/job-history.js'
 import {initializeLocale,locale,setLocale,t,localize,localizePage,type Locale} from './components/i18n.js'
 import {btn,board,blank,banner,demoSample,e,icon,identity,insights,jobCard,label,pane,pairs,pre,queueView,status,structured,tabs,taskNavigation,taskSettings,scopeSummary} from './components/view.js'
-import {syncText,workspaceSyncButton,workspaceSyncStatus} from './components/view.js'
+import {syncText,workspaceSyncButton,workspaceSyncStatus,workspaceSyncSuccess} from './components/view.js'
 import {terminalSearch} from './components/terminal-search.js'
 import {ConsoleView} from './components/terminal.js'
 import {consoleLayout,nativeConsole} from './components/console-layout.js'
@@ -264,14 +264,17 @@ function syncControls(d:Detail){
   const busy=syncing.has(d.job_id)
   render($('tabs'),taskNavigation(tab)+workspaceSyncButton(d,busy))
   render($('taskOptions'),taskSettings(d,busy))
+}
+// The action receipt can arrive before detail, without its warnings.
+function announceSync(d:Detail){
   const sync=d.workspace_sync,operation=waitingForSync.get(d.job_id)
   if(operation&&sync?.state&&(sync.state==='done'||sync.state==='failed')&&(!sync.operation||operation===sync.operation)){
     waitingForSync.delete(d.job_id)
-    if(sync.state==='done'&&!sync.conflicts?.length&&!sync.skipped)
-      warn(syncText('工作区同步完成，新增文件 ','Workspace synced. Files added ')+(sync.added??0))
+    const summary=workspaceSyncSuccess(sync)
+    if(summary)warn(summary)
   }
 }
-async function syncWorkspace(d:Detail){
+async function syncWorkspace(d:Detail,reviewSkipped=false){
   const job=d.job_id,sync=d.workspace_sync
   if(syncing.has(job)||!sync?.available||sync.state==='queued'||sync.state==='applying')return
   assertCurrent(d)
@@ -279,8 +282,8 @@ async function syncWorkspace(d:Detail){
   syncing.add(job)
   syncControls(d)
   try{
-    const response=await fileProgress(syncText('正在检查工作区中的新文件…','Checking the workspace for new files…'),
-      ()=>action('local_workspace_sync',{job_id:job,revision:d.revision,operation_id}))
+    const response=await fileProgress(syncText('正在检查工作区中的变更…','Checking for workspace changes…'),
+      ()=>action('local_workspace_sync',{job_id:job,revision:d.revision,operation_id,...reviewSkipped?{review_skipped:true}:{}}))
     if(response.ok!==true||(response.state!=='queued'&&response.state!=='done')||
       response.operation!==undefined&&response.operation!==operation_id||
       response.conflicts!==undefined&&(!Array.isArray(response.conflicts)||response.conflicts.some(v=>typeof v!=='string')))
@@ -292,6 +295,10 @@ async function syncWorkspace(d:Detail){
     if(latest?.operation!==operation_id||!latest.state||latest.state==='queued'){
       current.workspace_sync={available:latest?.available??true,state:response.state,operation:operation_id,
         added:typeof response.added==='number'?response.added:undefined,skipped:typeof response.skipped==='number'?response.skipped:undefined,
+        refreshed:typeof response.refreshed==='number'?response.refreshed:undefined,
+        unknown:typeof response.unknown==='number'?response.unknown:undefined,
+        unsent:typeof response.unsent==='number'?response.unsent:undefined,
+        warnings:typeof response.warnings==='number'?response.warnings:undefined,
         conflicts:response.conflicts as string[]|undefined}
     }
   }finally{
@@ -439,6 +446,12 @@ function scheduleDetail(full=false){
     void refreshDetail(!needsFull)
   },Math.max(60,lastDetailStart+500-performance.now()))
 }
+async function loadHistory(d:Detail,move=0) {
+  const newer=await timeline.load(d,move)
+  if(id!==d.job_id)return
+  if(newer&&current?.event===d.event)scheduleDetail(true)
+  renderPane()
+}
 async function refreshDetail(light=false) {
   if(stopped)return
   if (!id) return
@@ -460,10 +473,11 @@ async function refreshDetail(light=false) {
     if(tab==='chat'&&(!current||!nativeConsole(current))&&document.activeElement!==message)
       tab=surface.initial(d,terminal.supported)
     current=d
+    announceSync(d)
     if(changed)navigation()
     const submission=latestSubmission(d.job_id)
     if(submission&&shouldCheck(submission,d))void checkSubmission(submission)
-    if(reloadHistory && (first||!!timeline.error||!timeline.more)) void timeline.load(d).then(()=>{if(target===id)renderPane()})
+    if(reloadHistory && (first||!!timeline.error||!timeline.more)) void loadHistory(d)
     stale=false
     if ((changed || !diagnostics) && (first || d.status==='paused' || diagnostics?.paused===true || diagnostics?.status!==d.status) && !ended(d.status) && d.status!=='awaiting_confirmation') {
       void action('worker_diagnostics',{job_id:target}).then(result=>{
@@ -661,7 +675,7 @@ async function run(fn:()=>Promise<void>) {
   controls()
   try {await fn()}
   catch(err) {
-    const text=String(err)+'。请核对当前状态，未自动重试。'
+    const text=(err instanceof UnconfirmedResponse?err.message:String(err))+'。请核对当前状态，未自动重试。'
     if(modal.open) $('formError').textContent=t(text)
     else warn(text)
     void refreshDetail()
@@ -689,8 +703,8 @@ async function newTask(chosen='default',sample=false,preset='',clone?:Detail) {
   const assistantVersion=(id:string)=>assistants.find(a=>a.assistant_id===id)?.version
   const create=taskForm()
   let changes=0
-  dialog(demo?'新建本地演练任务':'新建任务',`${input('task',demo?'输入需要统计的示例文字和数字':'任务要求 · 仅限公开或已批准的材料',sample?demoSample:'',16000)}
-    ${clone?'<p>沿用助手、站点、模型、权限和预算。请重新输入任务并选择副本。不会复制旧正文、命令规则或消息。</p>':''}
+  dialog(demo?'新建本地演练任务':'新建任务',`${input('task',demo?'输入需要统计的示例文字和数字':'任务要求 · 仅限公开或已批准的材料',sample?t(demoSample):'',16000)}
+    ${clone?'<p>沿用助手、站点、模型、权限和提醒值。请重新输入任务并选择副本。不会复制旧正文、命令规则或消息。</p>':''}
     <label>绑定助手<select name="assistant_id">${assistants.map(a=>`<option value="${e(a.assistant_id)}" ${a.assistant_id===chosen?'selected':''}>${e(a.assistant_id==='default'?'默认助手':a.assistant_id)} · 版本 ${e(a.version)}${a.model?' · '+e(a.model):''}${a.effort?' · '+e(a.effort):''}</option>`).join('')}</select></label>
     <div class="grid">
     <label ${demo?'hidden':''}>渠道<select name="provider" required><option value="">请选择交互站点</option>${providerOptions(providers)}</select></label>
@@ -701,12 +715,13 @@ async function newTask(chosen='default',sample=false,preset='',clone?:Detail) {
     <small id="ceilingHint"></small>
     ${scopeFields(demo,sample)}
     ${demo?'':taskNotesFields()}
-    <details ${demo?'hidden':''}><summary>可选预算与接力</summary>
-      <div class="grid"><label>任务秒数<input type="number" min="1" max="604800" name="timeout" placeholder="不限"></label>
-      <label>模型轮数<input type="number" min="1" max="100000" name="max_turns" placeholder="不限"></label>
-      <label>Token 预算<input type="number" min="1" max="50000000" name="token_budget" placeholder="不限"></label>
+    <details ${demo?'hidden':''}><summary>提醒与接力</summary>
+      <div class="grid"><label>时间提醒（秒）<input type="number" min="1" max="604800" name="timeout" placeholder="不提醒"></label>
+      <label>轮数提醒<input type="number" min="1" max="100000" name="max_turns" placeholder="不提醒"></label>
+      <label>Token 提醒<input type="number" min="1" max="50000000" name="token_budget" placeholder="不提醒"></label>
+      <label ${metadata?.finite_token_pool?'':'hidden'}>Token 调度预留<input type="number" min="1" max="50000000" name="token_reservation" placeholder="仅有限调度池使用，留空沿用初始提醒值"></label>
       <label>手动接力候选<select name="backup"></select></label></div>
-      <p>手动接力时另选材料并确认站点。Token 按已回报的用量检查，单次响应可能超过剩余预算。</p>
+      <p>手动接力时另选材料并确认站点。达到提醒值后任务继续运行，不限制费用。</p>
       <div id="directChoices" hidden>
        <label class="ack"><input type="checkbox" name="auto_switch" value="yes">允许本单在下列直连站点之间自动切换</label>
        <fieldset id="directTargets" hidden disabled><legend>备用直连站点</legend>
@@ -737,13 +752,13 @@ async function newTask(chosen='default',sample=false,preset='',clone?:Detail) {
     if(target?.paused)throw Error('本站已暂停，请在站点与限额中恢复后再创建')
     const defaultModel=bound?bound.runtime.model:assistant.model
     if(target?.models&&!target.models.includes(params.model.trim()||defaultModel||target.model))throw Error('请从本站允许的模型中选择，或检查助手默认值')
-    const job={...params,compute:compute?.value(),project_version:bound?.revision,timeout:Number(timeout),max_turns:Number(max_turns),token_budget:Number(token_budget),config_version:assistant.version,continuity:readContinuity(fields),model:params.model.trim()||undefined,effort:effort||undefined,fallback:false}
+    const job={...params,compute:compute?.value(),project_version:bound?.revision,timeout:Number(timeout),max_turns:Number(max_turns),token_budget:Number(token_budget),token_reservation:Number(fields.token_reservation)||undefined,config_version:assistant.version,continuity:readContinuity(fields),model:params.model.trim()||undefined,effort:effort||undefined,fallback:false}
     const schedule=readSchedule(fields,jobs)
     const review=access==='exec'&&fields.command_review==='yes'?{command_review:true,
       command_rules:fields.command_rules?.trim()?fields.command_rules:undefined}:{}
     if(schedule&&fields.inline_preview==='yes')throw Error('排队任务到达队首后才能启动，请取消表单内启动')
     const auto_backups=fields.auto_switch==='yes'?new FormData(form).getAll('direct_site').map(String):undefined
-    if(auto_backups&&(!auto_backups.length||auto_backups.length>7))throw Error('请在可选预算与接力中勾选 1 至 7 个备用直连站点')
+    if(auto_backups&&(!auto_backups.length||auto_backups.length>7))throw Error('请在提醒与接力中勾选 1 至 7 个备用直连站点')
     const next=await create({...job,...notes,...review,access,files,mask_identity:files.length&&fields.mask_identity==='yes'?true:undefined,search:research,backup:backup||undefined,auto_backups,fallback:!!backup||!!auto_backups,schedule})
     if(!demo)preference('provider',params.provider)
     if(!demo&&fields.inline_preview==='yes'){
@@ -759,7 +774,7 @@ async function newTask(chosen='default',sample=false,preset='',clone?:Detail) {
         ${scopeSummary(detail)}${detail.command_review?.rules?'<h3>本单命令规则</h3>'+pre(detail.command_review.rules):''}
         <h3>实际发送预览</h3>${pre(detail.preview)}`,'核对并启动',async()=>{
         try{
-          await acknowledge('confirm',{id:next,revision:detail.revision,expected_version:detail.event})
+          await acknowledge('confirm',{id:next,revision:detail.revision,expected_version:detail.event,...(detail.demo?{demo_locale:locale()}:{})})
           openJob(next)
         }catch(error){
           openJob(next)
@@ -838,6 +853,7 @@ async function newTask(chosen='default',sample=false,preset='',clone?:Detail) {
     ;(form.elements.namedItem('command_review') as HTMLInputElement).checked=(allowed?.run==='confirm'||!allowed&&!!clone.command_review)
     field('access').dispatchEvent(new Event('change'))
     for(const k of ['timeout','max_turns','token_budget'] as const)field(k).value=String(clone.task_scope?.[k]||'')
+    if(metadata?.finite_token_pool)field('token_reservation').value=String(clone.task_scope?.token_reservation||'')
   }
 }
 function settings() {
@@ -919,7 +935,7 @@ function confirmation(d:Detail,op:'cancel'|'close'|'confirm') {
       throw Error('任务已更新，请返回核对最新状态后重新选择「保存并结束」')
     if(d.revision!==current?.revision || d.status!==current.status || (op==='confirm'&&(!d.preview||d.preview!==current.preview)))
       throw Error('任务内容已变化，请重新核对')
-    await acknowledge(op,{id:d.job_id,revision:d.revision,expected_version:d.event})
+    await acknowledge(op,{id:d.job_id,revision:d.revision,expected_version:d.event,...(d.demo&&op==='confirm'?{demo_locale:locale()}:{})})
     warn('已收到请求回执，请核对任务状态')
     refresh()
   })
@@ -1096,8 +1112,8 @@ async function handle(op:string,arg:string) {
       return peerReviewDialog(d,metadata?.providers??[],()=>current?.job_id===job_id&&current.event===d.event&&!stale,dialog,openJob,op==='nextStage')
     case 'beside':beside=!beside;return display()
     case 'historyPage':
-      await timeline.load(d,Number(arg))
-      if(id===job_id){renderPane();content.scrollTop=0}
+      await loadHistory(d,Number(arg))
+      if(id===job_id)content.scrollTop=0
       return
     case 'read':return readTab()
     case 'recoverFiles':
@@ -1462,9 +1478,9 @@ document.addEventListener('click',ev=>{
   }
   if(op==='hide') {$('notice').hidden=true;return}
   if(op==='dismiss') {if(!working)dismiss();return}
-  if(op==='syncWorkspace'){
+  if(op==='syncWorkspace'||op==='syncReview'){
     const d=current
-    if(!working&&d)void syncWorkspace(d).catch(err=>{if(id===d.job_id)warn(String(err))})
+    if(!working&&d)void syncWorkspace(d,op==='syncReview').catch(err=>{if(id===d.job_id)warn(String(err))})
     return
   }
   if(op==='send'||op==='deliver'||op==='queueOnly'||op==='afterReply') {
@@ -1544,7 +1560,7 @@ let events:EventSource|undefined, pendingList=0, pendingDetail=0
 function connect() {
   if(stopped||!window.EventSource || events) return
   events=new EventSource('./updates')
-  events.onopen=()=>{connected=true;if(id&&reading!==id)void refreshDetail(true);if(!listing)void refreshList()}
+  events.onopen=()=>{connected=true;if(id)void refreshDetail(true);if(!listing)void refreshList()}
   events.addEventListener?.('history',ev=>{
     if(Number((ev as MessageEvent).data)!==records.cursor)void refreshList()
   })

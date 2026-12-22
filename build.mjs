@@ -61,9 +61,9 @@ try{
   out(file,fs.readFileSync('release/runtime/'+file));
  }
  const notices=[read('release/MAGPIE.md'),'Codex 0.177.4 configuration schema\n'+read('src/config/CODEX-LICENSE.txt')];
- for(const pkg of Object.keys(json('package-lock.json').packages)){
+ for(const [pkg,metadata] of Object.entries(json('package-lock.json').packages)){
   if(!pkg)continue;
-  const l=['LICENSE','LICENSE.md','LICENSE.txt','LICENSE-MIT','License'].find(s=>fs.existsSync(pkg+'/'+s));
+  const l=['LICENSE','LICENSE.md','LICENSE.txt','LICENSE-MIT','License','license','license.md'].find(s=>fs.existsSync(pkg+'/'+s));
   if(l)notices.push(pkg.replace(/^node_modules\//,'')+'\n'+read(pkg+'/'+l))
   // Both packages are built from the same xterm.js commit as @xterm/xterm
   // but their npm archives omit the repository's MIT license file.
@@ -72,6 +72,8 @@ try{
    if(meta.license!=='MIT'||!meta.commit||meta.commit!==json('node_modules/@xterm/xterm/package.json').commit)
     throw Error('请核对终端组件许可证 '+meta.name);
    notices.push(meta.name+'\n'+read('node_modules/@xterm/xterm/LICENSE'));
+  }else if(!metadata.dev&&!metadata.optional){
+   throw Error('未找到运行依赖的许可声明 '+pkg);
   }
  }
  out('THIRD-PARTY.txt',notices.join('\n\n'));

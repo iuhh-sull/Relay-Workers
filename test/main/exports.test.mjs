@@ -61,6 +61,35 @@ test('回收普通成果，跳过缓存、未授权文件、不可读文件及�
  assert.equal(api.exportedArtifact(r,{reply:1,file:entry.file,sha256:entry.sha256}).data.toString(),'1,2');
 });
 
+test('普通成果核对单件 32 MiB、累计 64 MiB 边界，原件经最终摘要核对后不重复传输',async t=>{
+ const {api}=await setup(t);
+ const size=32*1024*1024,bytes=Buffer.alloc(size,7),data=bytes.toString('base64');
+ const base=new Map([['input.bin',bytes]]);
+ const {createHash}=await import('node:crypto');
+ const reads=[];
+ const files=await api.collectCopy(async q=>{
+  if(q.op==='list')return {files:[['input.bin',size],['a.bin',size],['big.bin',size+1],['b.bin',size],['extra',1]],unchanged:[0]};
+  reads.push([q.op,q.name]);
+  if(q.op==='digest')return {sha256:createHash('sha256').update(bytes).digest('hex')};
+  return {data};
+ },new Set(base.keys()),base);
+ assert.equal(files.excluded.limits,2);
+ assert.equal(files.get('input.bin'),bytes);
+ assert.equal(files.get('b.bin').length,size);
+ assert.deepEqual(reads,[['digest','input.bin'],['get','a.bin'],['get','b.bin']]);
+});
+test('变更项合计 500/501 边界包含删除，截断时已传回的文件仍可取回',async t=>{
+ const {api}=await setup(t);
+ const copy=(count,base=new Map())=>api.collectCopy(async q=>q.op==='list'?
+  {files:Array.from({length:count},(_,i)=>['item-'+i+'.txt',0])}:{data:''},new Set(base.keys()),base);
+ const before=new Map([['old.txt',Buffer.from('old')]]);
+ assert.equal((await copy(499,before)).excluded,undefined);
+ assert.equal((await copy(500)).excluded,undefined);
+ for(const clipped of [await copy(501),await copy(500,before)]){
+  assert.equal(clipped.size,500);
+  assert.equal(clipped.excluded.limits,1);
+ }
+});
 test('工作台从密封清单加载全部 65 项，末项同样可下载，清单发生变化时停止展示',async t=>{
  const {api,r,base}=await setup(t);
  const after=new Map(base);

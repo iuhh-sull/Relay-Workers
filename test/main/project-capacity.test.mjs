@@ -58,6 +58,7 @@ test('工作区容量、快照分块认证与 Python 桥接，未改动的大素
  assert.equal(restored.get('scene.blend').length,bytes)
  for(const [name,data] of skills)assert.deepEqual(restored.get(name),data,name)
  assert.throws(()=>api.readSnapshot(target,randomUUID(),staged,vault),/认证/)
+ if(process.platform==='win32'){t.diagnostic('POSIX dir_fd bridge verified under WSL');return}
  const bridge=spawn('python3',['-I','-B','-c',[
    'import pathlib, runpy, sys',
    'm = runpy.run_path(sys.argv[1])',

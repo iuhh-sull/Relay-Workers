@@ -3,7 +3,39 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import {DatabaseSync} from 'node:sqlite'
-import {desk,sandbox,mcp} from '../demo/helpers.mjs'
+import {desk,sandbox,mcp,temporaryRoot,until} from '../demo/helpers.mjs'
+import {pathToFileURL} from 'node:url'
+
+test('关闭工作台时等待已开始的调度，保留待确认任务并释放桌面标记',{timeout:45000},async t=>{
+ const host=sandbox(t)
+ const hook=path.join(host.root,'delay-schedule.mjs')
+ // Hold one real scheduler tick open while the shutdown request arrives.
+ fs.writeFileSync(hook,`
+  import {Worker,isMainThread} from 'node:worker_threads'
+  import fs from 'node:fs'
+  if(isMainThread){
+   const post=Worker.prototype.postMessage
+   Worker.prototype.postMessage=function(msg,...args){
+    if(msg?.work?.op!=='schedule')return post.call(this,msg,...args)
+    fs.writeFileSync('tick','started')
+    setTimeout(()=>{
+     fs.writeFileSync('tick','resumed')
+     post.call(this,msg,...args)
+    },1200)
+   }
+  }
+ `)
+ const {post,state,server}=await desk(t,host,false,false,['--import',pathToFileURL(hook).href])
+ const call=await mcp(t,host,server)
+ const provider=(await call('worker_list')).providers[0].id
+ const job=await call('worker_spawn',{task:'offline schedule',classification:'public',provider,approved_providers:[provider]})
+ const tick=path.join(host.root,'tick')
+ await until(()=>fs.existsSync(tick)&&fs.readFileSync(tick,'utf8')==='started')
+ assert.equal((await post('shutdown')).ok,true)
+ assert.equal(fs.readFileSync(tick,'utf8'),'resumed')
+ await until(()=>!fs.existsSync(path.join(state,'desk.json')))
+ assert.equal((await call('worker_status',{job_id:job.job_id})).status,'awaiting_confirmation')
+})
 
 test('已启动的工作台和 MCP 一起切换保存位置，复制 WAL、快照、收件目录、成果与监测，保留原件和控制目录',{timeout:45000},async t=>{
  const host=sandbox(t)
@@ -29,7 +61,8 @@ test('已启动的工作台和 MCP 一起切换保存位置，复制 WAL、快�
  const preview=await post('storage',{op:'preview',...plan})
  assert.ok(preview.move&&preview.files>=5&&preview.bytes>0&&preview.free_bytes>0)
  assert.ok(!fs.existsSync(plan.folder))
- await post('storage',{op:'apply',...plan,preview:preview.preview,distro:'changed'},400)
+ const stale=await post('storage',{op:'apply',...plan,preview:preview.preview,distro:'changed'},400)
+ assert.match(stale.error,/预览已失效/)
  const applied=await post('storage',{op:'apply',...plan,preview:preview.preview})
  assert.equal(applied.version,1)
  assert.equal((await post('storage',{op:'get'})).distro,'Ubuntu-Test')
@@ -58,6 +91,7 @@ test('已启动的工作台和 MCP 一起切换保存位置，复制 WAL、快�
  const only=await post('storage',{op:'preview',...newDistro})
  assert.equal(only.move,false)
  assert.equal((await post('storage',{op:'apply',...newDistro,preview:only.preview})).version,2)
+ assert.equal((await post('storage',{op:'get'})).distro,newDistro.distro)
  assert.equal((await call('worker_list')).jobs.length,2)
  if(process.platform!=='win32'){
   fs.renameSync(plan.folder,plan.folder+'-offline')
@@ -94,10 +128,51 @@ test('目录嵌套、链接、非空目标、预览后变更和活动终端不�
  assert.equal((await post('list')).jobs.length,0)
 })
 
+test('迁移等待已开始的调度，拒绝并发切换与文件任务，失败后恢复接单',async t=>{
+ const {fixture}=await import('../qa/fixture.mjs')
+ const prior=globalThis.fetch
+ const homes=['LOCALAPPDATA','APPDATA','HOME','TMPDIR','USERPROFILE'].map(k=>[k,process.env[k]])
+ t.after(()=>{
+  globalThis.fetch=prior
+  for(const [key,value] of homes)if(value===undefined)delete process.env[key];else process.env[key]=value
+ })
+ const f=await fixture(`
+  import {isMainThread} from 'node:worker_threads'
+  import {serveDeskIO} from './src/application/desk-worker.js'
+  if(!isMainThread)serveDeskIO()
+  export {enableDeskIO,closeIdleWorkers,deskIO,diskBusy,withStorageChange} from './src/runtime/desk-io.js'
+  export {migrationActive} from './src/application/storage.js'
+ `)
+ const {api}=f
+ t.after(async()=>{await api.closeIdleWorkers();f.close()})
+ api.enableDeskIO(new URL(f.url))
+ const job_id=f.make().id
+ const inspect=()=>api.deskIO({op:'collect',q:{job_id,op:'inspect'}})
+ // Start both in one event-loop turn, before the worker can reply.
+ const tick=api.deskIO({op:'schedule'})
+ const change=api.withStorageChange(async()=>{
+  assert.equal(api.diskBusy(),false)
+  assert.equal(api.migrationActive(),true)
+  return 'done'
+ })
+ assert.equal(api.migrationActive(),true)
+ assert.throws(inspect,/正在迁移/)
+ await assert.rejects(api.withStorageChange(async()=>assert.fail()),/正在迁移/)
+ await tick
+ assert.equal(await change,'done')
+ assert.equal(api.migrationActive(),false)
+ const file=inspect()
+ await assert.rejects(api.withStorageChange(async()=>assert.fail()),/文件正在处理/)
+ assert.equal((await file).job_id,job_id)
+ await assert.rejects(api.withStorageChange(async()=>{throw Error('cancelled')}),/cancelled/)
+ assert.equal(api.migrationActive(),false)
+ assert.equal((await inspect()).job_id,job_id)
+})
+
 test('跨文件系统复制有数据的任务，重启后读取，盘标记或配置异常不回写默认库',{timeout:35000},async t=>{
  const host=sandbox(t)
- const second=fs.mkdtempSync(path.join(process.platform==='linux'?'/tmp':host.root,'relay-storage-'))
- t.after(()=>fs.rmSync(second,{recursive:true,force:true}))
+ // Remove the second store only after every desk and MCP client has closed SQLite.
+ const second=temporaryRoot(process.env.RELAY_TEST_SECOND_VOLUME||(process.platform==='linux'?'/tmp':host.root),'relay-storage-')
  const folder=path.join(second,'磁盘 2','RW')
  const {post,state,stop,server}=await desk(t,host,false)
  const call=await mcp(t,host,server)

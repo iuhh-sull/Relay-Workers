@@ -26,7 +26,7 @@ async function setup(t) {
  `,resolveDir:process.cwd()},outfile:file,bundle:true,platform:'node',format:'esm',packages:'external',target:'node24',
  define:{'process.env.LOCALAPPDATA':JSON.stringify(temp),RELAY_REHEARSAL:'false'},
  plugins:[{name:'offline-render',setup(b){
-  b.onLoad({filter:/\/src\/application\/render-engine\.ts$/},args=>{
+   b.onLoad({filter:/[\\/]src[\\/]application[\\/]render-engine\.ts$/},args=>{
     const contents=fs.readFileSync(args.path,'utf8')
     const start=contents.indexOf(' if(process.platform!==')
     assert.ok(start>0)
@@ -37,6 +37,7 @@ async function setup(t) {
   providers:{demo:{baseURL:'https://example.invalid/v1',secret:'EXAMPLE_ONLY',model:'sim',backend:'codex'}},
   roles:{general:'offline'}
  }))
+ assert.match(fs.readFileSync(file,'utf8'),/globalThis\.mockRender/,'offline renderer must be installed')
  const a=await import(pathToFileURL(file))
  t.after(()=>{a.cancelRenders();a.closeStorage();delete globalThis.mockRender;fs.rmSync(temp,{recursive:true,force:true})})
  const create=(gpu='hybrid',command_review=false)=>{

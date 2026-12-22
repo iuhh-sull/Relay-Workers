@@ -11,7 +11,7 @@ export const capacityFields='<section class="workCapacity">'+
  '<label>文件数量<input id="workCount" type="number" required min="1" max="'+maxCapacity.files+'"></label>'+
  '<label>单文件上限 (MiB)<input id="workSingle" type="number" required min="1" max="'+maxCapacity.file_mib+'"></label>'+
  '<label>总容量 (MiB)<input id="workTotal" type="number" required min="1" max="'+maxCapacity.total_mib+'"></label>'+
- '</fieldset><small id="workDiskHint" hidden>每个任务保存独立快照。大工程还会占用 WSL 临时磁盘，回收的变更文件仍限单个 32 MiB、合计 64 MiB。</small></section>'
+ '</fieldset><small id="workDiskHint" hidden>每个任务保存独立快照。大工程还会占用 WSL 临时磁盘，回收的变更文件仍限 500 项、单个 32 MiB、合计 64 MiB。</small></section>'
 
 export function mountCapacity(root:HTMLElement,value:ProjectCapacity=standardCapacity,invalidate:()=>void){
  const mode=root.querySelector<HTMLSelectElement>('#workCapacity')!
