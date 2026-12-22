@@ -1,69 +1,30 @@
 # Relay Workers
 
-**2.5.0 local candidate**　Review flagged lines in the local workbench. Inclusion applies only to the content you reviewed for this request. Reviewers keep read-only access. After an interrupted sync, run Sync workspace again. Unconfirmed files stay out of the merge. Undo preserves later edits and keeps the undone version in the copy across turns. Use Reapply on the local review screen to write it back. Back up the task data before switching versions. See [migration instructions](release/MIGRATION.md).
-
-A trusted host can run `worker_run({folder:"D:/artwork",task:"Check the project"})` to import the specified folder and start in an isolated copy. Include provider when multiple sites are configured. Automatic whole-folder projects import additions and refresh unchanged copies before follow-ups. Conflicts and deletions preserve the working copy. Use `worker_continue({job_id})` to resume, or open the local CLI from the dashboard.
-
-Version 2.5.0 includes `worker_run`, `worker_continue` and `worker_collect`. Extended automatic recovery is enabled by default. Opt in per workspace to merge conflict-free additions and edits into the local project.
-
 [中文](README.md) | **English**
 
-A local copy-isolation workbench and MCP server for Windows + WSL2.
+A local copy-isolation workbench, CLI, and MCP server for Windows + WSL2.
 
-When mixing open-source models, local gateways, or third-party OpenAI-compatible APIs with a coding workflow, telling an agent "only touch these two files" rarely holds for long. Relay Workers takes a simpler approach: **your real repo stays on Windows, and the agent only sees a filtered copy inside an isolated WSL2 container**. When it finishes, you inspect `changes.patch` and the execution log before deciding whether to apply anything.
+When mixing open-source models, local gateways, or third-party OpenAI-compatible APIs into a real codebase, telling an agent "only touch these two files" rarely holds past a few tool calls. Relay Workers takes a direct approach: **your real repo stays on Windows, and the agent only works on a filtered copy inside an isolated WSL2 container**. Changes stay in the task store by default so you can inspect `changes.patch` first; if you opt into automatic merging for a workspace, only conflict-free edits write back and any batch can be undone.
 
 ![Relay Workers Workbench](docs/images/workbench-main-en.png)
 
 ## Why
 
-- **Physical context scoping**: Hand over only the folders and files needed for the task. Smaller and open-source models stay on track much better when the rest of the monorepo is not there to distract them.
-- **Isolated editing**: Workers read, edit, and run tests inside an isolated copy. Enable automatic merge per workspace to apply conflict-free changes.
-- **Reusable project presets**: Pick a folder, assistant, provider, and permission level once via **Import workspace**, then reuse it to auto-start, ask before commands, or review every run.
-- **Host-to-worker delegation**: Hook it into Codex CLI, Antigravity, or another MCP host so your main agent handles architecture and review while cheaper or local models run tests, refactors, docs, or second-opinion reviews in parallel.
-
-## Delegate from the command line
-
-In 2.5.0, a trusted agent can use MCP or run `node relay.mjs help` from the extracted folder. With a configured workspace, try `node relay.mjs run "Run the tests" --bundle demo`. Use the returned job ID with `wait` or `ask`. Jobs keep running after the command exits. The default answer preview is limited to 240 characters. Use `result` with the returned `reply` and `next_offset` for more detail. No browser is needed for these commands.
-
-## Continue a job, branch from a copy, or start fresh
-
-| Goal | Call | Files used |
-|---|---|---|
-| Continue with the same worker | `worker_continue({job_id})` | The existing copy. Authorized automatic sync still runs before follow-ups. |
-| Start a separate job at the same point | `worker_run({inherit_from:job_id,task:"Review changes"})` | The source job’s current verified copy. Read-only access and file restrictions carry over. |
-| Start from the current local project | `worker_run({bundle:"demo",task:"Review changes"})` | Local files within the workspace grant. |
-
-If the inherited copy contains flagged lines, review them for the new job in the local workbench. You can skip a file for a whole project. An exact list must remain complete. If the source reply or files change during review, submit the job again.
-
-Open a past reply to see its original changes. If you restored an earlier local file after sync, check for conflicts before collecting results. An inherited copy keeps an undone version out of automatic merges. Files with unconfirmed sync receipts stay on hold.
-
-## Keep retrying after a disconnect
-
-Choose continuous retries in the workbench or add `--retry continuous` to a run. For an existing job, use `node relay.mjs retry-mode JOB_ID continuous`. After the initial request, temporary failures trigger repeated rounds of five retries. Each attempt may incur charges. Use `node relay.mjs stop-retry JOB_ID` to stop the current retry cycle. The terminal stays open and any reply already in flight can finish. Existing site settings apply unless you override them.
-
-### Direct connections and proxies in WSL
-
-Check the result of the specific download inside your selected WSL distribution. A startup warning about a localhost proxy under NAT can appear even when local checks succeed. If you use a proxy, verify that the distribution can reach it and that it accepts the request. Relay does not switch to a direct connection when the proxy fails. Keep proxy credentials private.
-
-When downloading a pinned CLI, wheel or Blender archive, Relay retries once if the connection resets before the response or a gateway returns 502, 503 or 504 without a retry delay. An interrupted body or a failed integrity check leaves the active image unchanged. Refresh the image list before starting a new build. Offline mode requires a verified cache.
-
-## Run project tools directly
-
-New workspaces with automatic command execution can run compatible Linux tools from the approved copy. Existing workspaces keep their permissions. Choose **All Allow** or use `preset:"all_allow"` on first import to enable subagents, public search, downloads from approved registries, GPU detection, rendering and persistent development. See [resources](release/COMPUTE.md), [tool images](release/IMAGES.md) and [GPU and rendering](release/RENDER.md).
+- **Physical context scoping**: Hand over only the folders or file list needed for the task. Smaller and open-source models stay on track much better when the rest of the monorepo is not there to distract them.
+- **Safe edits & recoverable merges**: Workers read, edit, and run tests inside an isolated copy. Results stay in the review area by default; workspace-level auto-merge applies only conflict-free changes and supports batch undo without clobbering later local edits.
+- **Reusable project presets**: Pick a folder, assistant, provider, and permission level once via **Import workspace**, then reuse it across runs. Flagged sensitive lines pause for local review before anything is sent.
+- **Host-to-worker delegation**: Hook it into Codex CLI, Antigravity, or scripts via MCP or `relay.mjs` so your primary agent handles architecture and review while cheaper or local models run tests, refactors, docs, or second opinions in parallel.
 
 ## What It Includes
 
-- **Steer a running task.** Type below the live terminal or schedule a message for the next reply. You can also open the same CLI session in a separate Windows console.
-- **Continue with the same task ID.** Sync additions and clean updates while preserving local edits. Send a message to wake a saved session. If a tool receipt is missing, review the saved copy and continue without replaying old commands.
-
-- **Local Workbench (EN / ZH)**: Workbench, Task Board, Schedule Queue, and Assistants views with offline Markdown/code rendering, session archiving, and trash management.
-- **Local copy filtering & redaction**: Applies nested `.gitignore`, `.relayignore`, and `.relayprivacy` rules before launch and shows exact file counts, bytes, and SHA-256. Project copies support **Standard**, **Large project** (up to 10,000 files, 8 GiB per file, 16 GiB total), and **Custom** limits.
-- **Kernel-level WSL2 isolation**: Runs the pinned Linux CLI inside WSL2 Ubuntu `amd64` with `systemd-run --user`, `bwrap`, Landlock, and `seccomp`. `/mnt/c`, `/run/WSL`, `/run/docker.sock`, and host credentials are not mounted. With per-command approval enabled, commands run as `argv` arrays (no `/bin/bash`), checked against `.rules` before prompting you to allow.
-- **Native Codex commands** are enabled automatically for interactive tasks with direct execution permission. Codex manages `exec_command` and `write_stdin`. Writable copies use the official `apply_patch` engine through Relay’s permission checks. See **Task tools** for availability.
-- **Live WebSocket terminal & capacity release**: The live terminal and saved snapshots follow the workbench theme. The terminal supports `/`, `/skills`, `$`, `/model`, and mid-run budget/idle adjustments. Answered sessions release provider concurrency slots immediately; idle terminals sleep after 10 minutes by default.
-- **Direct providers & local gateways**: Works with direct OpenAI Responses endpoints (keys stored in Windows DPAPI, optional multi-site failover) and local loopback gateways (Ollama, LiteLLM, Bifrost, Magpie). Registered local Magpie instances can start automatically with Relay.
-- **Host MCP & restricted clients**: Exposes 12 compact MCP tools by default via `relay-workers-v2` (set `RELAY_MCP_PROFILE=full` for all 40), plus `relay-restricted` for binding third-party clients to a single task or fixed copy.
-- **Portable skills & encrypted memory**: Edit and export selected assistant instructions and `SKILL.md` files as plain JSON (without credentials). Local memories are stored in SQLite with AES-256-GCM encryption.
+- **Local Workbench (EN / ZH)**: Workbench, Task Board, Schedule Queue, and Assistants views with offline Markdown/code rendering, session archiving/trash, import tree, and live change preview.
+- **Copy filtering, sync & inheritance**: Applies nested `.gitignore`, `.relayignore`, and `.relayprivacy` before launch with exact file counts, bytes, and SHA-256, supporting Standard and Large project tiers (up to 10,000 files, 8 GiB per file, 16 GiB total). **Sync workspace** imports new files and refreshes untouched ones while keeping local conflicts intact; `inherit_from` branches a new job from an existing verified copy while preserving read-only and file-scope limits.
+- **Kernel-level WSL2 isolation & tool images**: Runs the image-pinned Linux CLI inside WSL2 Ubuntu `amd64` with `systemd-run --user`, `bwrap`, Landlock, and `seccomp`. `/mnt/c`, `/run/WSL`, `/run/docker.sock`, and host credentials are not mounted. With per-command approval enabled, commands run as `argv` arrays (no `/bin/bash`) checked against `.rules`.
+- **Four workspace presets**: **Read-Only Review**, **Standard Dev**, **High-Autonomy Dev**, and **All Allow** (`preset:"all_allow"`), configuring workspace CLI tools, allowlisted package downloads, public search, native subagents, GPU/Cycles rendering, and persistent dev in one place. See [COMPUTE.md](release/COMPUTE.md), [IMAGES.md](release/IMAGES.md), and [RENDER.md](release/RENDER.md).
+- **Live WebSocket terminal & native Codex exec**: Follows the workbench theme, supports `/`, `/skills`, `$`, `/model`, mid-run steering below the terminal, and opening the same session in a native Windows console. Direct-exec interactive tasks automatically enable native `exec_command`, `write_stdin`, and official `apply_patch`. Answered sessions release provider concurrency immediately; idle terminals sleep after 10 minutes by default.
+- **Host MCP & CLI**: Exposes 12 compact MCP tools via `relay-workers-v2` (`worker_run`, `worker_continue`, `worker_collect`, etc.; set `RELAY_MCP_PROFILE=full` for all 40), plus `relay-restricted` for locked-down third-party clients. Prefer scripting? Run `node relay.mjs` directly from the extracted folder (JSON output, no browser needed).
+- **Direct providers, local gateways & continuous retries**: Works with direct OpenAI Responses endpoints (keys stored in Windows DPAPI, optional multi-site failover) and local gateways (Ollama, LiteLLM, Bifrost, Magpie; registered local Magpie can auto-start with Relay). Enable continuous retry mode (`--retry continuous`, rounds of 5 retries) for flaky relays and stop it anytime with `stop-retry` without closing the terminal.
+- **Portable skills & encrypted memory**: Edit and export selected assistant instructions and `SKILL.md` files as plain JSON (no credentials). Local memories are stored in SQLite with AES-256-GCM encryption.
 
 <details>
 <summary>More screenshots (copy filter, local gateway setup, task board)</summary>
@@ -86,12 +47,16 @@ Runtime dependencies and frontend assets are pre-bundled. No `npm install` neede
 
 ## Quick Start
 
-### 1. Download and open the Workbench
+### 1. Download and install
 
-Extract a trusted `Relay-Workers-2.5.0.zip` to an empty folder, keeping hidden directories such as `.agents`. Open `启动本目录新版.cmd` to preview the workbench. With Codex CLI and Ubuntu WSL2 ready, run `一键安装.cmd` for a fresh install. For 2.4.x or 2.3.1, save your tasks, exit the running workbench and related Codex processes, then run `一键升级.cmd`. Use `一键回退.cmd` from the same folder to roll back.
+Grab `Relay-Workers-2.5.0.zip` from [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.5.0) and extract it to an empty folder (keep hidden directories like `.agents`):
+
+- **Preview the UI first**: double-click `启动本目录新版.cmd`
+- **Fresh install** (with Codex CLI and Ubuntu WSL2 ready): double-click `一键安装.cmd` to verify the base image, register the plugin, and open the Workbench
+- **Upgrade from 2.4.x / 2.3.1**: save tasks, close the old Workbench daemon and Codex windows, then run `一键升级.cmd` (`一键回退.cmd` rolls back; see [MIGRATION.md](release/MIGRATION.md))
 
 <details>
-<summary>Optional: verify SHA256SUMS, unblock scripts, or launch from the extracted folder</summary>
+<summary>Optional: verify SHA256SUMS or run manual sandbox/MCP setup</summary>
 
 ```powershell
 # Verify checksums
@@ -101,8 +66,13 @@ Get-Content -LiteralPath .\SHA256SUMS | ForEach-Object {
 }
 # Unblock downloaded scripts if running .ps1 manually
 Get-ChildItem -Recurse -File | Unblock-File
-# Launch from this folder instead of an already-installed plugin cache
-.\Open-Workbench.ps1 -Local
+
+# Manual WSL2 sandbox & Codex MCP setup (already handled by 一键安装.cmd)
+# $env:RELAY_WSL_DISTRO = 'Ubuntu-24.04'
+.\manage.ps1 -Action SetupSandbox -Groups base
+.\manage.ps1 -Action Configure
+.\manage.ps1 -Action Install
+.\manage.ps1 -Action Check
 ```
 
 </details>
@@ -112,40 +82,25 @@ Get-ChildItem -Recurse -File | Unblock-File
 Open **Settings → Providers & Limits → Register Site**:
 
 - **Direct HTTPS provider**: Enter the base URL and default model, then run the generated `SetKey` command in PowerShell 7 so your key is entered in a local secure prompt and encrypted via Windows DPAPI.
-- **Local loopback gateway (Magpie / Ollama / LiteLLM)**: Switch to **Local Loopback Gateway**, enter `http://127.0.0.1:<port>/v1` (one-click preset available for Magpie), choose **Placeholder Bearer** if no key is required, and save. See [LOCAL-GATEWAY.md](release/LOCAL-GATEWAY.md).
+- **Local loopback gateway (Magpie / Ollama / LiteLLM)**: Switch to **Local Loopback Gateway**, enter `http://127.0.0.1:<port>/v1` (one-click preset for Magpie), choose **Placeholder Bearer** if no key is required, and save. See [LOCAL-GATEWAY.md](release/LOCAL-GATEWAY.md).
 
-### 3. Set up the WSL2 sandbox & optional Host MCP
+### 3. Run a task
 
-Skip to step 4 after a successful one-click install. For manual setup, use PowerShell 7 from the extracted root.
-
-```powershell
-# Optional: target a specific Ubuntu amd64 distro
-# $env:RELAY_WSL_DISTRO = 'Ubuntu-24.04'
-.\manage.ps1 -Action SetupSandbox -Groups base
-.\manage.ps1 -Action Configure
-```
-
-To dispatch workers from Codex CLI over MCP:
+- **Workbench**: Click **Import workspace** on Home to pick a folder, assistant, provider, and preset (check **Trust and import** on reviewed repos to auto-include project docs and skills).
+- **Host MCP**: Point your primary agent at a folder and goal (`worker_run` / `worker_continue` / `worker_collect`).
+- **Host CLI**:
 
 ```powershell
-.\manage.ps1 -Action Install
-.\manage.ps1 -Action Check
+$job = node .\relay.mjs run "Run the tests" --bundle demo | ConvertFrom-Json
+node .\relay.mjs wait $job.job_id
+node .\relay.mjs ask $job.job_id "Fix the first failing test"
+node .\relay.mjs collect $job.job_id
 ```
-
-Restart your client to pick up `relay-workers-v2`. For upgrades from earlier versions, see [MIGRATION.md](release/MIGRATION.md).
-
-### 4. Run a task
-
-The main agent can delegate tasks and follow up within the approved scope. A file list supplied on first import limits the entire workspace. Later tasks can use a subset. Web search is off by default for new workspaces. Enable it for non-sensitive projects under **Project settings**. Existing tasks can opt in under **Task tools**.
-
-In 2.3.1 or later, choose **Trust and import** under **Import workspace** or **Project settings** for a folder you have already reviewed. Future imports include `AGENTS.md`, `MEMORY.md`, rules and skills within the selected scope. Clear **Trust this workspace** to return to manual selection.
-
-Click **Import workspace** on Home to pick a folder, assistant, provider, and permission preset, or click **New Task** to drag in a folder for a one-off copy. When the run finishes, inspect `changes.patch` and command receipts under **Changes & Tests**.
 
 ## Limits to Keep in Mind
 
-- **API logging**: Whatever copy you approve is still sent to the model endpoint you chose, and that provider may log prompts and files. Keep keys, tokens, and unvetted secrets out of task copies.
-- **Merges and billing**. Patches remain in the task library unless you enable conflict-free merging. Relay cannot read your upstream account balance or prevent providers from billing failed/cancelled streams.
+- **An offline sandbox does not stop API logging**: Whatever copy you approve is still sent to the model endpoint you chose, and that provider may log prompts and files. Keep keys, tokens, and unvetted secrets out of task copies.
+- **Merges and billing**: Patches stay in the task library unless you enable conflict-free merging. Relay cannot read your upstream account balance or prevent providers from billing retried, failed, or cancelled requests.
 - **Windows + WSL2 only**: Native macOS and Linux host backends are not supported yet.
 
 ## Local Data Paths
@@ -158,10 +113,10 @@ Click **Import workspace** on Home to pick a folder, assistant, provider, and pe
 
 ## Documentation (Chinese)
 
-- [User Manual](release/docs/使用手册.md) · [Feature Overview](release/docs/功能说明.md) · [Release Notes](RELEASE-NOTES.md)
-- [Sandbox & Isolation](release/SANDBOX.md) · [Local Gateways & Magpie](release/LOCAL-GATEWAY.md) · [Scheduling & Concurrency](release/SCHEDULING.md)
-- [Local Memory](release/MEMORY.md) · [Extensions & Rules](release/EXTENSIONS.md) · [Troubleshooting](release/TROUBLESHOOTING.md)
-- [Restricted Client](release/clients/README.md) · [Architecture](release/ARCHITECTURE.md) · [Module Maintenance](release/MAINTENANCE.md) · [Upgrade & Rollback](release/MIGRATION.md)
+- [User Manual](release/docs/使用手册.md) · [Feature Overview](release/docs/功能说明.md) · [Release Notes](RELEASE-NOTES.md) · [Package Guide](release/README.md)
+- [Sandbox & Isolation](release/SANDBOX.md) · [Compute & Presets](release/COMPUTE.md) · [Tool Images](release/IMAGES.md) · [GPU & Rendering](release/RENDER.md)
+- [Local Gateways & Magpie](release/LOCAL-GATEWAY.md) · [Scheduling & Concurrency](release/SCHEDULING.md) · [Local Memory](release/MEMORY.md) · [Extensions & Rules](release/EXTENSIONS.md)
+- [Troubleshooting](release/TROUBLESHOOTING.md) · [Restricted Client](release/clients/README.md) · [Architecture](release/ARCHITECTURE.md) · [Module Maintenance](release/MAINTENANCE.md) · [Upgrade & Rollback](release/MIGRATION.md)
 
 ---
 

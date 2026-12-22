@@ -1,12 +1,8 @@
 # Relay Workers 2.5.0
 
-这是 2.5.0 本地候选。核对命中行、撤销写回或处理同步中断时，请打开本机工作台。升级和回退前请先阅读[迁移说明](MIGRATION.md)。
+把项目目录和目标告诉主 Agent。Relay 会筛选文件，在独立副本里分工、修改和测试，保留原项目。成果默认留在任务库，只有事先选择「自动合并到本机项目」才会按授权写回无冲突的文件；核对敏感行、撤销写回或处理同步中断时，可在本机工作台逐项操作。
 
-把项目目录和目标告诉主 Agent。Relay 会筛选文件，在独立副本里分工、修改和测试，保留原项目。成果默认留在任务库，只有事先选择「自动合并到本机项目」才会按授权写回无冲突的文件。
-
-追问会继续使用原副本。用 `inherit_from` 分出新任务时，来源的只读限制和文件范围仍然生效。敏感行需在新任务中核对。已撤销的同版成果和未核验的同步文件不会自动写回。要从本机当前版本开始，请用项目名称重新派单。
-
-Follow-ups use the existing copy. A new job started with `inherit_from` keeps the source job’s read-only restrictions and file scope. Review flagged lines again for the new job. Undone versions and files awaiting sync confirmation stay out of automatic merges. To start from the current local files, submit a new job using the workspace name.
+追问会继续使用原副本。用 `inherit_from` 分出新任务时，来源的只读限制和文件范围仍然生效，敏感行需在新任务中重新核对；已撤销的同版成果和未核验的同步文件不会自动写回。要从本机当前版本开始，请用项目名称重新派单。升级和回退前请先阅读[迁移说明](MIGRATION.md)。
 
 ## 最快开始
 

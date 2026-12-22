@@ -1,30 +1,36 @@
-# Relay Workers v2.5.0 本地候选
+# Relay Workers v2.5.0 发版说明
 
-本包合并了 2.4.2 稳定性修复和 2.5.0 体验改动，使用面板协议 44。尚未公开发布。历史下载地址、摘要与测试数字只适用于对应的旧版本。
+Relay Workers 2.5.0（工作台协议 `44`、受限客户端协议 `1`）合并了 2.4.2 稳定性修复与 2.5.0 的同步、隐私核对和可撤销合并能力。原项目留在本地，只把筛选过的文本或独立副本放进 WSL2 隔离容器里执行。
 
-- 敏感行只在本机工作台按纯文本显示。精确清单不能少项，审查员可在开发工作区按本次只读权限完成确认。
-- 「同步工作区」会刷新助手未改过的文件。双方修改时保留副本，不自动传播删除。中断时保留已确认项，未核对文件暂缓写回。
-- 回收不完整时暂停自动合并。按批逆序撤销，保留用户后改。下一轮不会再次自动写回相同的已撤销版本。
-- 新 All Allow 项目按授权准备开发工具。搜索、依赖下载、私有回环分别生效。交互提醒与调度预留分开。未知执行结果须先核对回执。
-- 修正了 Windows 测试清理顺序、模拟入口、跨盘验证和升级备份识别。回退前备份任务数据并核对兼容性，详见 [迁移说明](release/MIGRATION.md)。
+## 下载与完整性核对
 
-### 副本与恢复
+请下载正式安装包及配套的 SHA256SUMS。GitHub 自动生成的源码包供开发者使用。
 
-- 同步后手动退回的本机文件会保留。继承任务继续遵守来源的只读限制、文件范围、撤销记录和未核验的同步状态。敏感内容须在新任务中重新核对。
-- 查看旧答复时按当时的输入生成对比。恢复和继承使用已核验的最新副本。同一文件多次刷新后，读取当前副本时会核对各层索引，跳过已被替代的正文。历史层仍保留在磁盘上。
-- SDK 的普通和流式响应若只含空白，不再标为成功。已上报的用量仍计入记录。
+| 文件名 | 大小 | 包内文件数 | SHA-256 |
+|---|---|---|---|
+| `Relay-Workers-2.5.0.zip` | 2,445,363 B | 66 | `aafce8e838a6c7759f2bd6f4563e4c4c3d5594bfb8190d76b4fa33b9bc8b7561` |
 
-### Copy and recovery updates
+下载后请在 PowerShell 7 中核对压缩包摘要，再完整解压到新的空目录（保留 `.agents` 等隐藏目录），对照包内 `SHA256SUMS` 与脚本语法检查：
 
-- Local rollbacks survive collection after sync. Inherited jobs retain read-only limits, file scope, undo decisions and pending sync checks. Review flagged content again for each new job.
-- Past replies show changes against the inputs used for that reply. Recovery and inheritance use the latest verified copy. Reading the current copy checks each layer’s index and skips superseded file contents. Earlier layers remain on disk.
-- Whitespace-only SDK responses no longer count as successful replies, including streamed responses. Reported usage still counts.
+```powershell
+(Get-FileHash -Algorithm SHA256 -LiteralPath .\Relay-Workers-2.5.0.zip).Hash -eq 'aafce8e838a6c7759f2bd6f4563e4c4c3d5594bfb8190d76b4fa33b9bc8b7561'
 
-## 2.4.2 稳定性阶段记录
+# 进入解压后的新目录执行：
+Get-Content -LiteralPath .\SHA256SUMS | ForEach-Object {
+    $hash, $file = $_ -split '  ', 2
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ne $hash) { throw "文件不一致 $file" }
+}
+node.exe --check .\plugins\relay-workers\server.mjs
+node.exe --check .\plugins\relay-workers\client.mjs
+```
 
-工作台会在副本交付前显示待核对的行，默认跳过，可逐文件选择原样带入。明确禁用的路径不会打开。重复导入优先复用已核对的内容。交互任务达到提醒值后继续工作，SDK 自动任务的限制仍然生效。
+## 2.5.0 更新内容
 
-在独立 Ubuntu 26.04 合成环境验证了类型检查、基础测试、v2 全量测试（624 通过、5 条件跳过）、打包、解压与入口。此处记录的是开发验证，未发布。旧版各节的实测记录仅适用于对应历史版本。
+- **敏感行本地核对**：副本交付前在本机工作台以纯文本展示待核对的敏感行，默认跳过，可逐文件选择原样带入（仅对本次确认生效）；精确文件清单不能少项，审查员在开发工作区保持只读权限。
+- **工作区同步与中断续传**：「同步工作区」自动刷新助手未改过的文件，双方都改过时保留副本、不自动传播删除；同步中断时保留已确认项，未核对文件暂缓写回，再次同步即可接续。
+- **可撤销合并与版本保护**：回收不完整时自动暂停合并；支持按批逆序撤销并保留你后来在本地做的修改，下一轮不会把已撤销的同版成果重新写回，需要时可在本机逐项点「重新应用」。
+- **任务继承与历史分层**：通过 `worker_run({inherit_from: job_id, ...})` 分出新任务时，继承来源的只读限制、文件范围、撤销记录和未核验状态，敏感内容需在新任务中重新核对；查看历史答复按当时输入生成对比，多次刷新文件后按层索引读取当前版本。
+- **稳定性与代理修复（含 2.4.2）**：SDK 普通与流式响应仅含空白时不再标为成功（已上报用量照常记录）；修复 Windows 测试清理顺序、跨盘校验、升级备份识别与 WSL 代理/下载重试处理。回退前建议备份任务数据，详见 [迁移说明](release/MIGRATION.md)。
 
 ## v2.4.1 历史发版说明
 
