@@ -34,8 +34,9 @@ function shape(p:any){
   rule:ref??'按固定规范验证'
  })};
 }
-export function catalog(){
- const items=Object.keys(spec.properties).map(name=>{
+export type CatalogFilter={detail?:'summary'|'full',only_active?:boolean,query?:string,offset?:number,limit?:number};
+export function catalog(filter?:CatalogFilter){
+ const all=Object.keys(spec.properties).map(name=>{
   const field=spec.properties[name],active=runtimeKeys.includes(name);
   const locked=!active&&Object.hasOwn(relayDefaults,name);
   const cliOnly=cliOptionKeys.includes(name);
@@ -49,7 +50,18 @@ export function catalog(){
    restart:active?'下次新任务':locked?'由沙箱启动参数决定':'未接入运行时',available:active,
    evidence:active?'待任务快照和真实请求核对':locked?'见 sandbox/client.py 的 arguments，未在线核验':'仅通过配置规范检查，尚无加载回执'};
  });
- return {cliVersion,count:items.length,items,source:'openai/codex rust-v0.177.4 codex-rs/core/config.schema.json'};
+ const detail=filter?.detail??'full';
+ const q=filter?.query?.trim().toLowerCase();
+ let matched=all;
+ if(filter?.only_active)matched=matched.filter(item=>item.available);
+ if(q)matched=matched.filter(item=>item.name.toLowerCase().includes(q)||(item.description??'').toLowerCase().includes(q));
+ const offset=filter?.offset??0;
+ const page=filter?.limit!==undefined?matched.slice(offset,offset+filter.limit):matched.slice(offset);
+ const has_more=offset+page.length<matched.length;
+ const items=detail==='summary'?page.map(({name,type,risk,available,relayDefault})=>({name,type,risk,available,relayDefault})):page;
+ return {cliVersion,count:all.length,
+  ...(filter?{matched_count:matched.length,detail,...(offset||filter.limit!==undefined?{offset,has_more,...(has_more?{next_offset:offset+page.length}:{})}:{})}:{}),
+  items,source:'openai/codex rust-v0.177.4 codex-rs/core/config.schema.json'};
 }
 function compile(){
  const ajv=new Ajv({strict:false,ownProperties:true});

@@ -2,8 +2,28 @@ import {openSection} from './navigation.mjs'
 // Run with a fresh Playwright page supplied by the integration runner.
 // No browser installation, real HTTP server, provider or persistent profile.
 import {build} from 'esbuild'
-import {readFile} from 'node:fs/promises'
+import {readFile,mkdir} from 'node:fs/promises'
 import assert from 'node:assert/strict'
+import {fileURLToPath,pathToFileURL} from 'node:url'
+import path from 'node:path'
+
+// An explicit pair of local paths lets a temporary playwright-core use installed
+// Chrome. Playwright creates and removes its own fresh profile for each launch.
+export async function systemChrome(env) {
+  const {RELAY_TEST_PLAYWRIGHT:driver,RELAY_TEST_BROWSER:executablePath}=process.env
+  assert.ok(path.isAbsolute(driver??'')&&path.isAbsolute(executablePath??''),'Set RELAY_TEST_PLAYWRIGHT and RELAY_TEST_BROWSER to absolute paths')
+  const {chromium}=await import(pathToFileURL(driver).href)
+  if(process.platform==='win32'){
+    // Chrome needs the Local AppData directory to recognize a non-default profile.
+    const local=path.join(env.USERPROFILE,'AppData','Local')
+    await mkdir(local,{recursive:true})
+    env={...env,LOCALAPPDATA:local}
+  }
+  return chromium.launch({executablePath,headless:true,
+    chromiumSandbox:true,
+    env:{...env,TEMP:env.TMPDIR,TMP:env.TMPDIR,APPDATA:env.TMPDIR},
+    args:['--disable-background-networking','--disable-sync','--no-first-run','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']})
+}
 
 export async function assets() {
   const root=new URL('../../',import.meta.url)
@@ -15,7 +35,7 @@ export async function assets() {
   for(const [key,path] of Object.entries(files)) result.set(key,await readFile(new URL(path,root)))
   result.set('style.css',(await readFile(new URL('node_modules/diff2html/bundles/css/diff2html.min.css',root),'utf8'))+'\n'+result.get('style.css'))
   for(const name of ['collection','recovery-flow','task-resources'])result.set('style.css',result.get('style.css')+'\n'+await readFile(new URL('frontend/components/'+name+'.css',root),'utf8'))
-  const bundle=await build({entryPoints:[new URL('frontend/app.ts',root).pathname],bundle:true,write:false,platform:'browser'})
+  const bundle=await build({entryPoints:[fileURLToPath(new URL('frontend/app.ts',root))],bundle:true,write:false,platform:'browser'})
   result.set('app.js',bundle.outputFiles[0].text)
   return result
 }
@@ -168,7 +188,16 @@ export async function checkWorkbench(page,capture=async()=>{},fonts) {
   await page.locator('#banner').getByText(/503/).first().waitFor()
   const click=async selector=>page.locator(selector).click()
   const tab=name=>openSection(page,name)
-  const refresh=async()=>{d.event++;await click('#connection');await page.locator('#insights').getByText('事件 '+d.event,{exact:false}).first().waitFor()}
+  const refresh=async()=>{
+    // The event number is now in advanced diagnostics. Check the returned
+    // version and a unique visible progress marker from the same detail.
+    const event=++d.event
+    d.plan=['复核进度 '+event]
+    const response=page.waitForResponse(async r=>r.url()===base+'detail'&&
+      r.request().postDataJSON().id===d.job_id&&(await r.json()).event===event)
+    await Promise.all([response,click('#connection')])
+    await page.locator('#insights .step').filter({hasText:d.plan[0]}).waitFor()
+  }
   const dismiss=async()=>click('#modal header [data-do=dismiss], #modal>.row [data-do=dismiss]')
   const submit=async()=>click('#submit')
   await page.locator('#content').getByText(/请特别检查/).waitFor()
@@ -226,7 +255,7 @@ export async function checkWorkbench(page,capture=async()=>{},fonts) {
   assert.ok((await page.locator('.traceEntry').first().innerText()).includes('3.48 秒'))
   await page.locator('.traceEntry').first().scrollIntoViewIfNeeded()
   await capture(page,'usage')
-  assert.ok((await page.locator('#content').innerText()).includes('1234'))
+  assert.equal(await page.locator('#content').getByText('1,234',{exact:true}).count(),1)
   await tab('chat')
   d.status='compacting'
   await refresh()

@@ -1,6 +1,8 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {answerKey,checkFor,decisionFor} from '../artifacts/outcome.js';
 import {fail} from '../core/errors.js';
-import {cancelled} from '../sessions/events.js';
+import {cancelled,dir} from '../sessions/events.js';
 import {current} from '../sessions/records.js';
 import {store} from '../storage/database.js';
 import {purged} from '../storage/history.js';
@@ -23,7 +25,9 @@ export function prerequisites(plan:Plan,get:(id:string)=>RecordJob=load){
    plan.requirement==='verified'&&!check?.verified?'dependency_verified':
    plan.requirement==='accepted'&&decision?.decision!=='accepted'?'dependency_accepted':undefined;
   const receipt=check?.event??decision?.event;
-  return {id,status:r.status,reply:r.reply??0,reason,receipt,key};
+  const isPaused=fs.existsSync(path.join(dir(id),'pause'));
+  const isStuck=isPaused&&r.context?.stuck?.level==='pause';
+  return {id,status:r.status,reply:r.reply??0,reason,receipt,key,...(isPaused?{paused:true}:{}),...(isStuck?{stuck:true}:{})};
  });
 }
 

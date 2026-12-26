@@ -34,14 +34,18 @@ export function workflowStatus(r:ReturnType<typeof read>){
  const last=r.activity.at(-1);
  const starting=r.status==='awaiting_confirmation'&&pendingAutoStart(r.id);
  const collection=collectionSummary(r);
+ const isPaused=paused(r.id);
+ const stuck=r.context?.stuck;
+ const stuckBlocker=stuck&&['running','interrupted','paused'].includes(r.status)||isPaused&&stuck?stuck.hint:undefined;
  return {collection:{...collection,...collectionHint(collection)},recovery:r.status==='interrupted'?recoveryInfo(r):undefined,
   workspace_sync:workspaceSyncSummary(r),
   scope:{access:r.job.file_access??(r.job.tools.includes('shell')?'exec':r.job.tools.includes('filesystem')?'read':'text'),
    files:r.job.selected_files?.length??(r.job.bundle?'project':0),public_search:r.job.network==='public-search'},
-  next:r.status==='awaiting_confirmation'?(starting?'wait':'workbench'):r.status==='interrupted'?'inspect_recovery':
+  next:r.status==='awaiting_confirmation'?(starting?'wait':'workbench'):isPaused&&stuck?.level==='pause'?'worker_continue':
+   r.status==='interrupted'?'inspect_recovery':
    ['cancelled','failed','closed'].includes(r.status)?'worker_inspect':r.status==='running'?'wait':
    r.result?.manifest_sha256?'worker_collect':r.status==='completed'?'worker_inspect':'worker_continue',
-  blocker:r.status==='running'&&last?.startsWith('同一工具连续三次')?last:undefined,
+  blocker:stuckBlocker??(r.status==='running'&&last?.startsWith('同一工具连续三次')?last:undefined),
   inherited_from:r.context?.inheritance?.source_id,connection:r.context?.toolRuntime?.terminal,
   persistent:persistentInfo(r)};
 }
@@ -104,6 +108,7 @@ export async function continueTask(q:z.infer<typeof continueSchema>,signal:Abort
   project_sync=await refreshBeforeTurn(r,randomUUID());
   r=read(id);
  }
+ const wasStuckPause=r.context?.stuck?.level==='pause';
  if(paused(id)){
   request(id,'resume',randomUUID(),r.event!);
   r=read(id);
@@ -114,7 +119,7 @@ export async function continueTask(q:z.infer<typeof continueSchema>,signal:Abort
   if('archived_messages' in recover)archived_messages=recover.archived_messages;
   if(recover.state!=='pending')
    return {...status(read(id)),...workflowStatus(read(id)),panel:url,project_sync,archived_messages,action:'review',delivered:false,reason:recover.reason};
- }else if(interrupted&&capabilities(r).retry){
+ }else if(interrupted&&!message&&!wasStuckPause&&capabilities(r).retry){
   request(id,'retry',randomUUID(),r.event!);
  }
  if(message){
@@ -143,10 +148,17 @@ export async function continueTask(q:z.infer<typeof continueSchema>,signal:Abort
 }
 
 export async function collectTask(q:z.infer<typeof collectSchema>){
- const result=hasDeskIO()?await deskIO<ReturnType<typeof collectResult>>({op:'collect',q}):collectResult(q);
+ // Keep elapsed times out of the persisted idempotency receipt.
+ const start=Math.floor(performance.now());
+ const {result,dispatched,entered,started,finished}=hasDeskIO()?
+  await deskIO<{result:ReturnType<typeof collectResult>,dispatched:number,entered:number,started:number,finished:number}>({op:'collect',q,timed:true}):
+  {result:collectResult(q),dispatched:start,entered:start,started:start,finished:Math.floor(performance.now())};
  const r=read(q.job_id);
+ const timing=()=>({queue:dispatched-start,worker:entered-dispatched,sync:started-entered,
+  collect:finished-started,total:Math.floor(performance.now())-start});
  if((r.reply??0)!==result.reply||r.result?.manifest_sha256!==result.manifest)
-  return {...result,newer_result:true};
+  return {...result,newer_result:true,timing_ms:timing()};
  return {...result,...collectionHint(result),answer:r.result?.answer??r.summary,partial:!!r.result?.partial,verified_exit_zero:r.result?.verified_exit_zero,
-  export_error:r.result?.export_error,panel:result.conflicts||result.pending?await panel(r.id).catch(()=>undefined):undefined};
+  export_error:r.result?.export_error,panel:result.conflicts||result.pending?await panel(r.id).catch(()=>undefined):undefined,
+  timing_ms:timing()};
 }

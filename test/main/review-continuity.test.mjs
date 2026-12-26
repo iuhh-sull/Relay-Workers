@@ -14,7 +14,7 @@ async function scenario(t){
  export {localWorkspace} from './src/application/workspaces.ts';
  export {workspace} from './src/permissions/workspaces.ts';
  export {access} from './src/permissions/task.ts';
- export {workspaceSyncInfo,syncWorkspace,applyWorkspaceSync} from './src/runtime/workspace-sync.ts';
+ export {workspaceSyncInfo,syncWorkspace,applyWorkspaceSync,syncAuthorizedProject,refreshForMessage,messageSyncResult} from './src/runtime/workspace-sync.ts';
  `)
  t.after(f.close)
  const a=f.api,folder=fs.mkdtempSync(path.join(import.meta.dirname,'sup-'))
@@ -60,6 +60,44 @@ test('reviewer confirms under an exec grant without escalation and replay return
   assert.equal(a.workflowStatus(current).blocker,undefined)
  }
 })
+test('本机放行后只复用同任务已交付版本，自动同步、主端及其他任务不能放行变化的内容',async t=>{
+ const {a,put,bundle,id}=await scenario(t),r=a.read(id)
+ r.status='sleeping';r.pid=undefined;r.context.restorable=true;a.persist(r)
+ const request=()=>({job_id:id,revision:r.revision,operation_id:randomUUID()})
+ const content=n=>'password='+JSON.stringify('demo'+n)
+ const file='sample.py'
+ put(file,content(123))
+ const first=request(),{copy_review:c}=a.syncWorkspace(first)
+ const approve=(q,review)=>a.syncWorkspace({...q,copy_choice:{expires:review.expires,proof:review.proof,include:[0]}})
+ assert.equal(approve(first,c).added,1)
+ const delivered=()=>a.snapshot(a.read(id)).get(file).toString()
+ assert.equal(delivered(),content(123))
+
+ // A fresh operation with another change must not ask about the accepted bytes again.
+ put('ordinary.py','print(2)')
+ const repeat=a.syncWorkspace(request())
+ assert.equal(repeat.copy_review,undefined)
+ assert.equal(repeat.added,1)
+ assert.equal(repeat.refreshed,0)
+ assert.equal(a.prepareRun({task:'separate review',bundle}).review_required,1)
+
+ put(file,content(456))
+ const mid=randomUUID()
+ a.refreshForMessage(id,r.revision,mid)
+ const automatic=a.messageSyncResult(id,mid),latest=a.read(id)
+ const remote=a.syncAuthorizedProject(latest,randomUUID(),latest.event)
+ for(const receipt of [automatic,remote]){
+  assert.equal(receipt.review_required,1)
+  assert.doesNotMatch(JSON.stringify(receipt),/sample\.py|demo456|proof/)
+ }
+ assert.equal(delivered(),content(123))
+ const next=request(),pending=a.syncWorkspace(next).copy_review
+ assert.deepEqual(pending.items.map(item=>item.file),[file])
+ put(file,content(789))
+ assert.throws(()=>approve(next,pending),/重新核对/)
+ assert.equal(delivered(),content(123))
+})
+
 test('C changing file after a manual skip',async t=>{
  const {a,put,id}=await scenario(t),r=a.read(id)
  r.status='sleeping';r.pid=undefined;r.context.restorable=true;a.persist(r)

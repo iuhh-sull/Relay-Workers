@@ -49,12 +49,19 @@ test('独立 CLI 从解压包启动，无参数不等待 stdin，命令退出后
  t.after(async()=>{
   try{
    if(fs.existsSync(marker)){
-    const {port,instance}=JSON.parse(fs.readFileSync(marker,'utf8'));
+    const {port,instance,pid}=JSON.parse(fs.readFileSync(marker,'utf8'));
     const {post}=await browserAPI('http://127.0.0.1:'+port+'/w/'+instance+'/');
     await post('shutdown');
-    await until(()=>!fs.existsSync(marker));
+    // On Windows the desk can still hold files after removing its marker.
+    assert.ok(Number.isSafeInteger(pid)&&pid>0&&pid!==process.pid);
+    await until(()=>{
+     if(fs.existsSync(marker))return false;
+     if(process.platform!=='win32')return true;
+     try{process.kill(pid,0);return false}
+     catch(error){if(error.code==='ESRCH')return true;throw error}
+    });
    }
-  }finally{fs.rmSync(dir,{recursive:true,force:true})}
+  }finally{await fs.promises.rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100})}
  });
  fs.mkdirSync(path.join(dir,'plugins'));
  fs.symlinkSync(plugin,path.join(dir,'plugins/relay-workers'),'junction');

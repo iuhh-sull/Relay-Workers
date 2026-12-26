@@ -188,7 +188,8 @@ test('撤销按任务和成果版本跨重启保留，独立变更继续合并�
  assert.equal(fs.readFileSync(local('other.py'),'utf8'),'another')
  assert.deepEqual(api.localCollection(request).restored.sort(),['add.bin','source.py'])
  assert.equal(check(collectId).undone,2)
- api.localWorkspace({...setup,public_search:true,...stamp(1)})
+ const wider=api.localWorkspace({...setup,public_search:true,...stamp(1)})
+ assert.deepEqual(wider.writeback_paused,['answer'])
  assert.equal(check().undone,2)
  const publicItem=check().items.find(x=>x.file==='add.bin')
  assert.equal(publicItem.undone,true)
@@ -208,6 +209,9 @@ test('撤销按任务和成果版本跨重启保留，独立变更继续合并�
  assert.deepEqual(api.localCollection(second).restored,['add.bin'])
  assert.throws(()=>api.localCollection({...q,operation_id:randomUUID()}))
  assert.equal(fs.existsSync(local('add.bin')),false)
+ // Explicit local reapplication above does not reactivate automatic merging.
+ assert.equal(api.localCollection({op:'get',bundle:setup.bundle}).mode,'review')
+ setting('merge',2)
  const latest=answer(awake,{...old,'source.py':'v3','other.py':'another','other.md':'unrelated'})
  assert.equal(latest.undone,1)
  assert.equal(fs.readFileSync(local('source.py'),'utf8'),'v3')
@@ -221,12 +225,16 @@ test('同一工作区仅扩权后允许撤销旧批次，撤权再导入不能�
  const edit={'source.py':'v2'}
  assert.equal(answer(r,edit).merged,1)
  const first=view().undo.batch
- api.localWorkspace({...setup,public_search:true,...stamp(1)})
+ const wider=api.localWorkspace({...setup,public_search:true,...stamp(1)})
+ assert.deepEqual(wider.writeback_paused,['answer'])
  assert.equal(view().undo.batch,first)
  assert.deepEqual(undo(first).restored,['source.py'])
  assert.equal(answer(r,edit).undone,1)
  assert.equal(check().merged,0)
  assert.equal(fs.readFileSync(local('source.py'),'utf8'),'v1')
+ assert.equal(answer(r,{'source.py':'v3'}).merged,0)
+ assert.equal(fs.readFileSync(local('source.py'),'utf8'),'v1')
+ setting('merge',2)
  assert.equal(answer(r,{'source.py':'v3'}).merged,1)
  const second=view().undo.batch
  api.localWorkspace({op:'revoke',bundle,...stamp(2)})

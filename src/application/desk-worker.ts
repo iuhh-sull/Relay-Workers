@@ -39,10 +39,17 @@ export function download(route:string,q:any){
  return fail('不支持的下载请求');
 }
 async function perform(work:DeskWork,pipe:Pipe){
+ const entered=work.op==='collect'&&work.timed?Math.floor(performance.now()):0;
  syncRegisteredSites();
  switch(work.op){
   case 'run':return prepareRun(work.q);
-  case 'collect':return collectResult(work.q);
+  case 'collect':{
+   if(!work.timed)return collectResult(work.q);
+   const started=Math.floor(performance.now());
+   const result=collectResult(work.q);
+   // Monotonic process-relative stamps stay inside the worker boundary.
+   return {result,dispatched:work.dispatched??entered,entered,started,finished:Math.floor(performance.now())};
+  }
   case 'schedule':return dispatch();
   case 'sync-authorized':return refreshForMessage(work.id,work.revision,work.mid);
   case 'sync':return sendWorkspaceLayer(work.id,work.layer,work.checkpoint,pipe,work.delta,undefined,work.ranges,work.sparse);

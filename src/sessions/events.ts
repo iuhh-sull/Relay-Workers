@@ -39,6 +39,13 @@ export function append(s:Store,id:string,kind:string,detail:object={},now=Date.n
  return event;
 }
 
+// Compare only unopened event positions. Per-task seq numbers cannot be
+// compared across jobs, but append() maintains a global order on rowid.
+export function firstUnreadPosition(s:Store,id:string,after:number){
+ const row=s.db.prepare('SELECT rowid FROM events WHERE job=? AND seq>? ORDER BY seq LIMIT 1').get(id,after);
+ return row?Number(row.rowid):Infinity;
+}
+
 export function eventsSince(id:string,after:number):any[]{
  dir(id);
  if(!Number.isSafeInteger(after)||after<0)fail('事件游标无效');

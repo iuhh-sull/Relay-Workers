@@ -5,6 +5,23 @@ import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {ptyFixture,until} from './pty-fixture.mjs'
 
+// The workbench opens in chat. Observing the same answer in the terminal
+// must not send a key, start another process, or trigger a second request.
+async function inspectReply(f,page,seen,timeout){
+  await page.locator('#content section.response').filter({hasText:'REPLY_NO_1'}).waitFor({timeout})
+  assert.equal(f.record().status,'answered')
+  assert.equal(f.requests.length,1)
+  assert.ok(await page.isHidden('#console'))
+  const pid=f.pid()
+  assert.ok(pid)
+  await page.click('#tabs [data-arg=terminal]')
+  await page.locator('#xterm .xterm-rows').filter({hasText:'REPLY_NO_1'}).waitFor({timeout})
+  assert.equal(f.pid(),pid)
+  assert.equal(seen.keys,0)
+  assert.ok(seen.screen>0)
+  return pid
+}
+
 test('修改设置后可启动原草稿，撤销后原会话能继续但不能读回本机目录',{timeout:32000},async t=>{
   const f=await ptyFixture(t)
   const folder=fs.mkdtempSync(path.join(import.meta.dirname,'project-detached-'))
@@ -30,10 +47,21 @@ test('修改设置后可启动原草稿，撤销后原会话能继续但不能�
   assert.ok(!fs.existsSync(path.join(f.work,'AGENTS.md')))
   f.api.localWorkspace({op:'revoke',bundle,expected_version:2,operation_id:randomUUID()})
   await page.click('#tabs [data-arg=chat]')
-  await page.locator('#send').filter({hasText:'发送'}).waitFor()
+  // A server-side answer can precede rendering the new event. Only send
+  // against the displayed answer, not the preceding "send after reply" state.
+  await page.locator('#content section.response').filter({hasText:'REPLY_NO_1'}).waitFor()
   await page.fill('#message','Continue with this copy')
-  await page.press('#message','Enter')
+  await page.locator('#send:enabled').filter({hasText:/^发送$/}).waitFor()
+  const [receipt]=await Promise.all([
+    page.waitForResponse(r=>r.url()===f.base+'draft'&&r.request().method()==='POST'),
+    page.press('#message','Enter')
+  ])
+  assert.equal(receipt.status(),200)
+  const sent=receipt.request().postDataJSON()
+  assert.equal(sent.id,draft.job_id)
+  assert.ok(!sent.after_reply&&!sent.steer_now)
   await until(()=>f.record().reply===2,10000)
+  await page.locator('#content section.response').filter({hasText:'REPLY_NO_2'}).waitFor()
   assert.equal(f.record().id,draft.job_id)
   assert.equal(f.requests.length,2)
   assert.equal(fs.readFileSync(path.join(folder,'draft.txt'),'utf8'),'HOST EDIT')
@@ -66,12 +94,17 @@ test('一次点击导入并开始，直接进入原任务官方 CLI，无需第�
     assert.deepEqual(operations,['list'])
     assert.equal(await page.inputValue('#workScope'),'model.py')
     await page.click('#workPreview')
-    await page.locator('#workFiles pre').filter({hasText:'model.py'}).waitFor({state:'attached'})
+    const proposed=page.locator('#treeRows input[aria-label="model.py"]')
+    await proposed.waitFor({state:'visible'})
+    assert.equal(await page.locator('#treeRows input').count(),1)
+    assert.equal(await proposed.isChecked(),true)
+    assert.equal(await proposed.isDisabled(),true)
+    await page.fill('#treeQuery','model')
+    assert.equal(await proposed.isDisabled(),true)
     assert.ok(!(await page.textContent('#workFiles')).includes('outside.py'))
     assert.equal(f.requests.length,0)
     await page.click('#submit')
-    await page.locator('#xterm .xterm-rows').filter({hasText:'REPLY_NO_1'}).waitFor({timeout:12000})
-    await until(()=>f.record().status==='answered')
+    await inspectReply(f,page,seen,12000)
     assert.ok(await page.isVisible('#console'))
     assert.ok(!await page.isVisible('#modal'))
     assert.equal(f.record().job.bundle,'modelunit')
@@ -90,7 +123,7 @@ test('一次点击导入并开始，直接进入原任务官方 CLI，无需第�
   }
 })
 
-test('已授权工作区在用户没有打开页面时自动启动，票据只使用一次，原生终端仍可接管',{timeout:36000},async t=>{
+test('已授权工作区在用户没有打开页面时自动启动，票据只使用一次，工作台仍可接管和归还终端',{timeout:36000},async t=>{
   const f=await ptyFixture(t)
   const folder=fs.mkdtempSync(path.join(import.meta.dirname,'project-auto-'))
   t.after(()=>fs.rmSync(folder,{recursive:true,force:true}))
@@ -110,8 +143,15 @@ test('已授权工作区在用户没有打开页面时自动启动，票据只�
   assert.equal(fs.readFileSync(path.join(f.work,'numbers.txt'),'utf8'),'21 + 21')
   assert.equal(f.api.requestAutoStart(r,files),false)
   const {page,seen}=await f.open('已授权项目')
-  await page.locator('#xterm .xterm-rows').filter({hasText:'REPLY_NO_1'}).waitFor({timeout:10000})
+  const pid=await inspectReply(f,page,seen,10000)
+  await page.click('#terminalTake')
+  await page.locator('#owner').filter({hasText:'已接管'}).waitFor()
+  await until(()=>f.record().context?.terminal?.controlled)
+  await page.click('#terminalTake')
+  await page.locator('#owner').filter({hasText:'只读观察'}).waitFor()
+  await until(()=>!f.record().context?.terminal?.controlled)
   assert.equal(seen.keys,0)
+  assert.equal(f.pid(),pid)
   assert.equal(f.requests.length,1)
   assert.deepEqual(f.errors,[])
 })
@@ -151,8 +191,13 @@ test('新工作区和 Agent 提案默认不搜索，手动勾选并确认后生�
   await page.click('#workStandard')
   await full(false)
   assert.ok(!await page.isChecked('#run-packages'))
-  assert.ok(!await page.isChecked('#run-cli'))
+  assert.ok(await page.isChecked('#run-cli'))
+  assert.equal(await page.inputValue('#run-memory'),'4')
+  assert.ok(!await page.isChecked('#run-direct-gpu'))
+  assert.ok(!await page.isChecked('#workSearch'))
   assert.ok(!await page.isChecked('#workPersistent'))
+  await page.click('#workReview')
+  assert.ok(!await page.isChecked('#run-cli'))
   await back()
   await page.selectOption('#workProject','')
   await open('start')

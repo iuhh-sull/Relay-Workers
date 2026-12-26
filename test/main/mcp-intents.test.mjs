@@ -168,6 +168,57 @@ test('project 意图用任务与新目录创建提案，复用项目只需名称
  assert.equal((await post('detail',{id:next.job_id})).level,'write')
 })
 
+for(const full of [false,true])test((full?'full':'精简')+' stdio 协作板按游标收发短消息，不污染任务队列',async t=>{
+ const hold='import {mock} from "node:test"; mock.timers.enable({apis:["setInterval"]})'
+ const {tools,post,check,call}=await setup(t,full,['--import','data:text/javascript,'+encodeURIComponent(hold)],true)
+ assert.equal(tools.length,full?40:12)
+ const tool=full?'queue':'message',valid=check['worker_'+tool]
+ const folder=fs.mkdtempSync(path.join(import.meta.dirname,'project-board-'))
+ t.after(()=>fs.rmSync(folder,{recursive:true,force:true}))
+ fs.writeFileSync(path.join(folder,'seed.txt'),'PRIVATE_INPUT')
+ const bundle='board',local=args=>post('action',{action:'local_workspace',bundle,...args})
+ const {destination}=(await post('action',{action:'local_workspace',op:'list'})).sites.find(s=>s.provider===provider)
+ const {version}=await local({op:'save',folder,provider,destination,mode:'auto',access:'write',...write(0)})
+ const create=task=>local({op:'use',task,...write(version)})
+ const a=await create('PRIVATE_TASK_A'),b=await create('PRIVATE_TASK_B')
+ assert.ok(a.job_id&&b.job_id&&a.job_id!==b.job_id)
+ const send={op:'post',job_id:a.job_id,to_job_id:b.job_id,kind:'question',summary:'接口是否就绪？',operation_id:randomUUID()}
+ const read={op:'board',job_id:b.job_id,after_cursor:0,limit:1}
+ for(const args of [send,read])assert.ok(valid(args),JSON.stringify(valid.errors))
+ for(const key of ['job_id','operation_id','kind','summary']){
+  const missing={...send}
+  delete missing[key]
+  assert.equal(valid(missing),false,key)
+ }
+ for(const args of [{...send,kind:'chat'},{...send,summary:'x'.repeat(241)},{...send,message:'send'},
+   {...send,after_cursor:0},{...read,after_cursor:-1},{...read,limit:51},{...read,summary:'send'},
+   {op:'list',job_id:b.job_id,after_cursor:0}]){
+  assert.equal(valid(args),false,JSON.stringify(args))
+  await call(tool,args,true)
+ }
+ const trust='untrusted_worker_output',first=await call(tool,send)
+ assert.ok(first.id&&Number.isSafeInteger(first.cursor)&&first.cursor>0)
+ assert.equal(first.content_trust,trust)
+ assert.deepEqual(await call(tool,send),first)
+ await call(tool,{...send,summary:'changed'},true)
+ const second=await call(tool,{op:'post',job_id:a.job_id,kind:'progress',summary:'接口完成',operation_id:randomUUID()})
+ assert.ok(second.cursor>first.cursor)
+ const page=await call(tool,read)
+ assert.equal(page.content_trust,trust)
+ assert.equal(page.has_more,true)
+ assert.equal(page.next_cursor,first.cursor)
+ assert.ok(page.items[0].at)
+ assert.deepEqual(page.items,[{id:first.id,cursor:first.cursor,bundle,from_job_id:a.job_id,to_job_id:b.job_id,
+  kind:send.kind,summary:send.summary,at:page.items[0].at,content_trust:trust}])
+ const next=await call(tool,{...read,after_cursor:page.next_cursor})
+ assert.equal(next.has_more,false)
+ assert.equal(next.next_cursor,second.cursor)
+ assert.deepEqual(next.items.map(row=>row.id),[second.id])
+ assert.equal(next.items[0].content_trust,trust)
+ assert.doesNotMatch(JSON.stringify([first,second,page,next]),/PRIVATE_|project-board-|seed\.txt/)
+ assert.deepEqual((await call(tool,{op:'list',job_id:b.job_id})).queue,[])
+})
+
 test('worker_control sync 只向自动授权的项目添加新文件，回执幂等且不返回路径',async t=>{
  // Keep this synthetic site's draft offline while checking explicit sync.
  // Only freeze recurring timers in the desk child. MCP and HTTP timeouts stay live.

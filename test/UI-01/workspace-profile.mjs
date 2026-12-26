@@ -33,7 +33,7 @@ test('All Allow matches the binary preview, saved workspace, task and confirmati
  assert.equal(await page.inputValue('#run-memory'),'32')
  await click('#workPreview')
  await page.locator('#treeCount').filter({hasText:'3 files'}).waitFor({state:'attached'})
- await click('.importTree>summary')
+ assert.equal(await page.locator('#workFiles .importTree').evaluate(tree=>tree.open),true)
  await page.uncheck('#treeRows input[aria-label="skip.txt"]')
  await page.locator('#treeCount').filter({hasText:'2 files'}).waitFor()
  await click('#workOptions>summary')

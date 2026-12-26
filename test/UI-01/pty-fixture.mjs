@@ -1,4 +1,5 @@
 import {testTemp} from '../temp.mjs'
+import {ptyDriver} from '../fixtures/pty-driver.mjs'
 // Isolate the Linux launcher and in-memory upstream only. The panel, control
 // leases, relay, gateway parser, storage, worker and xterm use the current source.
 import assert from 'node:assert/strict'
@@ -43,15 +44,17 @@ export async function until(check,timeout=8000,reason='本机条件没有就绪'
 }
 
 function isolatedBridge(root,env,work,sandboxTransform={}){
-  const tmp=env.TMPDIR,child=path.join(tmp,'bridge.py'),pids=path.join(tmp,'pty-pids')
+  const tmp=env.TMPDIR,pids=path.join(tmp,'pty-pids')
   const version=execFileSync(executable,['--version'],{cwd:work,env:{...env,CODEX_HOME:root},encoding:'utf8'}).trim()
   assert.match(version,/0\.177\.4\b/)
   // This adapter emulates the image root. Use a real empty /home in
   // that root, independently of accounts in the Linux test runner.
   const homes=path.join(root,'image-home')
   fs.mkdirSync(homes)
+  fs.writeFileSync(path.join(tmp,'relay-packages'),'')
   for(const file of ['command.py','bridge.py','client.py']){
     let code=fs.readFileSync(path.join('release/runtime/sandbox',file),'utf8')
+      .replaceAll("'/etc/relay-packages'",quote(path.join(tmp,'relay-packages')))
       .replaceAll("'/home'",quote(homes)).replaceAll("'/work'",quote(work)).replaceAll("'/usr/local/bin/codex'",quote(executable))
       .replaceAll("'/tmp/","'"+tmp+"/").replaceAll("dir='/tmp'","dir='"+tmp+"'")
       .replace('self.pid, self.fd = pid, fd',
@@ -62,22 +65,6 @@ function isolatedBridge(root,env,work,sandboxTransform={}){
   fs.writeFileSync(path.join(root,'profiles.json'),quote({providers:{fixture:{baseURL:origin,backend:'codex',model,
     secret:'WORKER_FIXTURE_KEY'}},roles:{general:'仅统计本机合成的数字'}}))
   const plugin={name:'offline-linux-adapter',setup(b){
-    b.onLoad({filter:/\/src\/box\.ts$/},args=>{
-      const source=fs.readFileSync(args.path,'utf8')
-      const start=source.indexOf('  if(!process.env.SystemRoot'),end=source.indexOf("  this.child.on('error'",start)
-      assert.ok(start>0&&end>start)
-      const inserted="  this.exe='/usr/bin/python3';this.args=['-I','-B',"+quote(child)+"];\n"+
-        "  const vars:Record<string,string>="+quote(env)+";\n"+
-        "  if(task?.compute?.workspace_cli&&allowedTools(task).run==='allow'){vars.RELAY_WORKSPACE_CLI='1';vars.RELAY_IMAGE_REVISION='image.fixture'}\n"+
-        "  this.child=spawn(this.exe,this.args,{cwd:"+quote(work)+",env:vars,stdio:'pipe'});\n"
-      // The local adapter has no WSL stop helper. EOF lets bridge.py run its
-      // finally block and reap its own foreground CLI even on test failure.
-      const contents=(source.slice(0,start)+inserted+source.slice(end))
-        .replace('this.child.kill()','this.child.stdin.end()')
-        .replace(/  const stop=spawn\(this.exe,.*\n/,'\n')
-      assert.ok(!contents.includes('const stop=spawn('))
-      return {contents,loader:'ts'}
-    })
     b.onLoad({filter:/\/src\/gateway\.ts$/},args=>{
       const source=fs.readFileSync(args.path,'utf8')
       const start=source.indexOf('export async function connect(id:string){'),end=source.indexOf('\n}',start)
@@ -107,19 +94,33 @@ export async function ptyFixture(t,review=false,respond,adapters=[],expectedStar
     TMPDIR:tmp,PATH:process.env.PATH}
   const old={...process.env}
   Object.assign(process.env,browserEnv)
-  let api,browser,server,id,stopPrior
+  let api,browser,server,id,stopPrior,peer
+  // Select a separate image root for the next task. The first PTY stays live.
+  function nextTerminal(){
+    assert.ok(!peer)
+    const dir=fs.mkdtempSync(path.join(root,'peer-'))
+    const tmp=path.join(dir,'tmp'),work=path.join(dir,'workspace')
+    for(const folder of [tmp,work])fs.mkdirSync(folder)
+    const vars={...env,HOME:tmp,TMPDIR:tmp,CODEX_HOME:tmp}
+    const {pid}=isolatedBridge(dir,vars,work)
+    api.setSandboxDriverForTest(ptyDriver({work,env:vars}))
+    peer={tmp,work,pid,track(job){peer.id=job}}
+    return peer
+  }
   t.after(async()=>{
     try{
       await browser?.close()
-      if(id&&api?.read(id).pid){
-        try{api.requestStop(id,'cancel')}catch{}
+      for(const job of [peer?.id,id])if(job&&api?.read(job).pid){
+        try{api.requestStop(job,'cancel')}catch{}
         // record().pid identifies the worker, not the foreground CLI. A
         // cancelled task can still carry that old identifier after release.
-        await until(()=>!api.store().db.prepare('SELECT 1 FROM leases WHERE job=?').get(id),7000,'运行租约未按期释放')
+        await until(()=>!api.store().db.prepare('SELECT 1 FROM leases WHERE job=?').get(job),7000,'运行租约未按期释放')
       }
-      if(fs.existsSync(path.join(tmp,'pty-pids'))){
-        for(let i=0;i<expectedStarts;i++){
-          const childPid=pid(expectedStarts,i)
+      for(const terminal of [{tmp,pid,expectedStarts},peer]){
+        if(!terminal||!fs.existsSync(path.join(terminal.tmp,'pty-pids')))continue
+        const count=terminal.expectedStarts??1
+        for(let i=0;i<count;i++){
+          const childPid=terminal.pid(count,i)
           await until(()=>{
             try{process.kill(childPid,0);return false}catch(e){if(e.code!=='ESRCH')throw e;return true}
           },5000,'测试的 CLI 未按期退出')
@@ -128,6 +129,7 @@ export async function ptyFixture(t,review=false,respond,adapters=[],expectedStar
     }finally{
       await stopPrior?.()
       if(server?.listening){server.close();server.closeAllConnections()}
+      api?.setSandboxDriverForTest(undefined)
       api?.closeStorage()
       delete globalThis.ptySimulate
       for(const k of Object.keys(browserEnv)){
@@ -141,6 +143,7 @@ export async function ptyFixture(t,review=false,respond,adapters=[],expectedStar
   for(const [file,bytes] of await assets())fs.writeFileSync(path.join(panel,file),bytes)
   const fixture=path.join(root,'api.mjs')
   await build({stdin:{resolveDir:process.cwd(),contents:[
+    "export {setSandboxDriverForTest} from './src/sandbox/registry.ts'",
     "export {bindingFingerprint} from './src/runtime/idle.ts'",
     "export {submitDesk} from './src/application/submissions.ts'",
     "export {serveDesk,followProject} from './src/panel.ts'",
@@ -175,6 +178,7 @@ export async function ptyFixture(t,review=false,respond,adapters=[],expectedStar
     return answer('REPLY_NO_'+requests.length)
   }
   api=await import(pathToFileURL(fixture))
+  api.setSandboxDriverForTest(ptyDriver({work,env}))
   assert.equal(path.dirname(api.state),root)
   const job=api.jobInput.parse({task:'统计合成数字 2 和 3',provider:'fixture',approved_providers:['fixture'],
     role:'general',assistant_id:'default',model,classification:'public',workspace:'text',network:'disabled',timeout:90})
@@ -196,13 +200,18 @@ export async function ptyFixture(t,review=false,respond,adapters=[],expectedStar
   const {instance,port}=JSON.parse(fs.readFileSync(marker))
   assert.equal(server.address().port,port)
   const base='http://127.0.0.1:'+port+'/w/'+instance+'/'
-  const {default:binary}=await import(path.join(pkg,'@sparticuz/chromium/build/esm/index.js'))
-  const {chromium}=await import(path.join(pkg,'playwright-core/index.mjs'))
-  const args=binary.args.filter(x=>!/(disable-web-security|disable-site-isolation|disable-features|allow-running-insecure-content|single-process)/.test(x))
-  browser=await chromium.launch({executablePath:await binary.executablePath(),headless:true,env:browserEnv,args})
-  t.diagnostic('临时本机 HTTP 工作台 · Chromium '+browser.version()+' · '+version+' · 系统实时时钟')
+  // Protocol-only tests use the real CLI and desk without a browser.
+  // Load the browser and fonts only on the first request for a page.
   const font=path.join(pkg,'@fontsource/noto-sans-sc')
-  const css=fs.readFileSync(path.join(font,'400.css'),'utf8')+'\n:root {font-family:"Noto Sans SC",sans-serif}'
+  let css,starting
+  async function launchBrowser(){
+    const {default:binary}=await import(path.join(pkg,'@sparticuz/chromium/build/esm/index.js'))
+    const {chromium}=await import(path.join(pkg,'playwright-core/index.mjs'))
+    const args=binary.args.filter(x=>!/(disable-web-security|disable-site-isolation|disable-features|allow-running-insecure-content|single-process)/.test(x))
+    browser=await chromium.launch({executablePath:await binary.executablePath(),headless:true,env:browserEnv,args})
+    t.diagnostic('临时本机 HTTP 工作台 · Chromium '+browser.version()+' · '+version+' · 系统实时时钟')
+    css=fs.readFileSync(path.join(font,'400.css'),'utf8')+'\n:root {font-family:"Noto Sans SC",sans-serif}'
+  }
   const wires=new Map()
   server.prependListener('upgrade',(req,wire)=>{
     const name=req.headers['user-agent']?.split(' ').at(-1)
@@ -210,6 +219,8 @@ export async function ptyFixture(t,review=false,respond,adapters=[],expectedStar
     wire.once('close',()=>{if(wires.get(name)===wire)wires.delete(name)})
   })
   async function open(name){
+    starting??=launchBrowser()
+    await starting
     const browserName='test-window-'+randomUUID()
     const context=await browser.newContext({userAgent:'Mozilla/5.0 '+browserName,locale:'zh-CN',serviceWorkers:'block',viewport:{width:1360,height:860}})
     context.setDefaultTimeout(8000)
@@ -265,7 +276,7 @@ export async function ptyFixture(t,review=false,respond,adapters=[],expectedStar
     await reload()
     return {name,page,context,seen,css,drop:()=>wires.get(browserName).destroy()}
   }
-  return {api,base,id,record,pid,errors,requests,open,work,track(next,expected=['awaiting_confirmation']){
+  return {api,base,id,record,pid,errors,requests,open,work,nextTerminal,track(next,expected=['awaiting_confirmation']){
     assert.ok(expected.includes(api.read(next).status),api.read(next).status)
     id=next
   }}

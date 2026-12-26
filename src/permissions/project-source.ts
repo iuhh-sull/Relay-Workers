@@ -1,5 +1,6 @@
 import {allowFiles} from './copy-filter.js';
 import {projectScan,emptyStats,watchAsset} from './scan-index.js';
+import {gitIgnoreRequiresWalk,probeGitFiles} from './git-scan.js';
 import {copyProgress} from './copy-progress.js';
 import {store,openStore} from '../storage/database.js';
 import fs from 'node:fs';
@@ -15,7 +16,7 @@ import {addRestricted,recordInput,emptyCopyReport,textWarning,type CopyFinding} 
 import {BinaryFinding,checkBinary,isBinaryAsset,scanChunks,nativeInput} from './binary-scan.js';
 
 import {MiB,standardCapacity,validCapacity,type ProjectCapacity} from '../../shared/project-capacity.js';
-import {blockBytes,type Content,type StreamFile} from './file-content.js';
+import {blockBytes,contentHash,type Content,type StreamFile} from './file-content.js';
 const skill=/(?:^|\/)\.agents\/skills\/[^/]+\/(?:[^/]+\/)*SKILL\.md$/i;
 const source=/\.(?:[cm]?[jt]sx?|pyi?|ps1|rs|go|java|kt|c(?:pp|xx|s)?|h(?:pp)?|swift|lua|sh|rb|php|html?|css|vue|svelte|sql|glsl|wgsl|gd|json|toml|ya?ml|md|txt)$/i;
 const note=/(?:^|\/)(?:AGENTS\.md|MEMORY\.md|RULES\.md|SKILL\.md|rules\/(?:[^/]+\/)*[^/]+\.md)$/i;
@@ -27,7 +28,8 @@ type Selection={file:string,sha256?:string};
 export type ProjectSourceOptions={
  rulesOnly?:boolean,workspace_cli?:boolean,
  include?:string,rules_sha256?:string,selected?:readonly Selection[],notes?:readonly string[],ignore?:string,expectedIdentity?:string,capacity?:ProjectCapacity,
- excludePrivate?:boolean,additionalTo?:ReadonlyMap<string,Content>,include_skills?:boolean,trust_instructions?:boolean,preview?:boolean
+ excludePrivate?:boolean,additionalTo?:ReadonlyMap<string,Content>,include_skills?:boolean,trust_instructions?:boolean,preview?:boolean,
+ lazyMeta?:boolean,baseHashes?:ReadonlyMap<string,Content>,gitFastScan?:boolean
 };
 type Preview={file:string,text:string,truncated:boolean};
 
@@ -156,12 +158,14 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
  const enabled=new Set(trusted?[]:options.notes??[]);
  if(enabled.size>maxCount||[...enabled].some(file=>!note.test(safeName(file))))fail('请核对项目说明清单');
  if(ignore.length>131072||ignore.includes('\0'))fail('请核对本次忽略规则');
- const policy=new CopyIgnore(ignore),loaded=new Set<string>();
+ let policy=new CopyIgnore(ignore),loaded=new Set<string>(),verifiedDirs=new Set<string>();
  const workspace=options.workspace_cli===true;
  const stats=emptyStats(),scan=projectScan(id,workspace,stats,!options.rulesOnly);
- const includes=allowFiles(options.include),ruleHashes:string[]=[];
- const files:Files=new Map<string,Content>(),notes:Preview[]=[],names=new Set<string>();
- const skipped={ignored:0,oversize:0,limit:0,unsafe:0};
+ const includes=allowFiles(options.include);
+ let ruleHashes:string[]=[];
+ const files:Files=new Map<string,Content>(),notes:Preview[]=[];
+ let names=new Set<string>();
+ let skipped={ignored:0,oversize:0,limit:0,unsafe:0};
  function restrict(file:string,reason:CopyFinding['reason']){
   skipped.unsafe++;
   // Local preview only. Never echo sensitive path fragments, system errors
@@ -179,7 +183,7 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
   return true;
  }
  let bytes=0,resident=0,previewBytes=0,suggestions='',note_count=0;
- const candidates:(Selection&{rank:number})[]=[];
+ let candidates:(Selection&{rank:number})[]=[];
  function skip(file:string,reason:'oversize'|'limit'){
   if(selected||enabled.has(file))fail(reason==='limit'?'已选文件超过 '+maxCount+' 个或 '+capacity.total_mib+' MiB，请调整项目设置':'已选文件超过 '+capacity.file_mib+' MiB，请调整项目设置');
   skipped[reason]++;
@@ -188,10 +192,11 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
   const line='/'+file.replace(/[\[\]]/g,'\\$&')+'\n';
   if(suggestions.length+line.length<=65536)suggestions+=line;
  }
- function rules(sub:string){
+ function rules(sub:string,onGitIgnore?:(text:string)=>void){
   if(loaded.has(sub))return;
   const directory=path.join(folder,sub);
   ordinary(directory,true);
+  verifiedDirs.add(sub);
   for(const name of ruleFiles){
    const file=path.join(directory,name);
    try{
@@ -199,8 +204,10 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
     const st=ordinary(file);
     if(st.size>MiB)fail('忽略文件过大');
     const bytes=readBytes(file,st);
+    const text=readRule(bytes);
+    if(name==='.gitignore')onGitIgnore?.(text);
     ruleHashes.push(JSON.stringify([sub,name,digest(bytes)]));
-    policy.add(sub,name,readRule(bytes));
+    policy.add(sub,name,text);
    }catch{fail('请检查项目忽略文件，须为 1 MiB 以内的普通 UTF-8 文件')}
   }
   loaded.add(sub);
@@ -218,24 +225,107 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
   names.add(key);
   candidates.push({file,sha256,rank:enabled.has(file)||trusted&&note.test(file)?0:source.test(file)?1:isBinaryAsset(file)?3:2});
  }
+ // Only a physical walk can establish that a new project has no content.
+ // Ignored subtrees are opaque: never enter them or assume they are empty.
+ let emptyFolder=false;
  function walk(sub:string){
   rules(sub);
   const dir=path.join(folder,sub);
-  for(const item of fs.readdirSync(dir,{withFileTypes:true})){
+  const entries=fs.readdirSync(dir,{withFileTypes:true});
+  if(!sub)emptyFolder=!options.rulesOnly;
+  for(const item of entries){
    const {name}=item,file=sub+name;
    const rule=ruleFile(name);
    if(rule&&rule!==name&&!fs.existsSync(path.join(dir,rule)))fail('项目中的忽略文件名请使用小写');
    // Collection can recheck the directory rules without opening project
    // content, including large files or previously excluded material.
    if(options.rulesOnly&&!item.isDirectory())continue;
-   if(file.includes('\\')){restrict(file,'path');continue}
-   if(name==='.agents'&&!includeSkills){skipped.ignored++;continue}
-   if(policy.excludes(file,item.isDirectory())){skipped.ignored++;continue}
-   try{safeName(file,item.isDirectory())}catch{restrict(file,'path');continue}
+   if(file.includes('\\')){emptyFolder=false;restrict(file,'path');continue}
+   if(name==='.agents'&&!includeSkills){emptyFolder=false;skipped.ignored++;continue}
+   if(policy.excludes(file,item.isDirectory())){
+    if(!sub&&name==='.git'&&item.isDirectory())ordinary(path.join(folder,name),true);
+    else if(!rule||name!==rule||!item.isFile())emptyFolder=false;
+    skipped.ignored++;continue;
+   }
+   if(!item.isDirectory())emptyFolder=false;
+   try{safeName(file,item.isDirectory())}catch{emptyFolder=false;restrict(file,'path');continue}
    if(item.isDirectory())walk(file+'/');
    else if(item.isFile())add(file);
    else restrict(file,'link');
   }
+ }
+ function tryGitWalk(gitPaths:readonly string[]){
+  let fallback=false;
+  const checkIgnore=(text:string)=>{if(gitIgnoreRequiresWalk(text))fallback=true};
+  rules('',checkIgnore);
+  if(fallback)return false;
+
+  const dirSet=new Set<string>();
+  for(const file of gitPaths){
+   let pos=file.indexOf('/');
+   while(pos>0){
+    dirSet.add(file.slice(0,pos));
+    pos=file.indexOf('/',pos+1);
+   }
+  }
+  const dirs=[...dirSet].sort((a,b)=>{
+   const da=a.split('/').length,db=b.split('/').length;
+   return da-db||(a<b?-1:a>b?1:0);
+  });
+  const pruned=new Set<string>();
+  const isPruned=(rel:string)=>{
+   let pos=rel.indexOf('/');
+   while(pos>0){
+    if(pruned.has(rel.slice(0,pos)))return true;
+    pos=rel.indexOf('/',pos+1);
+   }
+   return false;
+  };
+  for(const dirRel of dirs){
+   if(isPruned(dirRel)){pruned.add(dirRel);continue}
+   const leaf=dirRel.slice(dirRel.lastIndexOf('/')+1);
+   if(dirRel.includes('\\')){restrict(dirRel,'path');pruned.add(dirRel);continue}
+   if(leaf==='.agents'&&!includeSkills){skipped.ignored++;pruned.add(dirRel);continue}
+   if(policy.excludes(dirRel,true)){skipped.ignored++;pruned.add(dirRel);continue}
+   try{safeName(dirRel,true)}catch{restrict(dirRel,'path');pruned.add(dirRel);continue}
+   const fullDir=path.join(folder,dirRel);
+   const st=fs.lstatSync(fullDir,{throwIfNoEntry:false});
+   if(!st){pruned.add(dirRel);continue}
+   if(!st.isDirectory()||st.isSymbolicLink()){restrict(dirRel,'link');pruned.add(dirRel);continue}
+   try{ordinary(fullDir,true)}catch{restrict(dirRel,'link');pruned.add(dirRel);continue}
+   rules(dirRel+'/',checkIgnore);
+   if(fallback)return false;
+  }
+
+  for(const file of gitPaths){
+   if(isPruned(file))continue;
+   const slash=file.lastIndexOf('/');
+   const parentSub=slash<0?'':file.slice(0,slash+1);
+   const leaf=slash<0?file:file.slice(slash+1);
+   const rule=ruleFile(leaf);
+   if(rule&&rule!==leaf&&!fs.existsSync(path.join(folder,parentSub,rule)))fail('项目中的忽略文件名请使用小写');
+   if(options.rulesOnly)continue;
+   if(file.includes('\\')){restrict(file,'path');continue}
+   if(leaf==='.agents'&&!includeSkills){skipped.ignored++;continue}
+   if(policy.excludes(file,false)){skipped.ignored++;continue}
+   try{safeName(file,false)}catch{restrict(file,'path');continue}
+   const st=fs.lstatSync(path.join(folder,file),{throwIfNoEntry:false});
+   if(!st)continue;
+   if(st.isDirectory())return false;
+   if(st.isFile()&&!st.isSymbolicLink())add(file);
+   else restrict(file,'link');
+  }
+  return true;
+ }
+ function resetWalkState(){
+  policy=new CopyIgnore(ignore);
+  loaded=new Set<string>();
+  verifiedDirs=new Set<string>();
+  ruleHashes=[];
+  names=new Set<string>();
+  candidates=[];
+  skipped={ignored:0,oversize:0,limit:0,unsafe:0};
+  delete files.copy_report;
  }
  if(selected){
   // The explicit path never enumerates siblings. It reads only the named
@@ -255,7 +345,14 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
    add(file,item.sha256);
   }
  }else{
-  walk('');
+  const gitPaths=probeGitFiles(folder,{enabled:options.gitFastScan});
+  let usedGit=false;
+  if(gitPaths?.some(file=>!ruleFile(path.basename(file)))){
+   usedGit=tryGitWalk(gitPaths);
+   if(!usedGit)resetWalkState();
+  }
+  if(!usedGit)walk('');
+  stats.scan_mode=usedGit?'git':'walk';
   candidates.sort((a,b)=>a.rank-b.rank||(a.file<b.file?-1:a.file>b.file?1:0));
  }
  // A repository change must not un-ignore host files for an automatic
@@ -263,12 +360,33 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
  const rules_sha256=digest(JSON.stringify(ruleHashes.sort()));
  if(!selected&&options.rules_sha256&&options.rules_sha256!==rules_sha256)
   fail('目录忽略规则已变化，请重新预览并保存工作区');
+ function fileStat(file:string,filename:string){
+  if(!selected){
+   const slash=file.lastIndexOf('/');
+   const parentSub=slash<0?'':file.slice(0,slash+1);
+   if(verifiedDirs.has(parentSub)){
+    const st=fs.lstatSync(filename,{bigint:true});
+    if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1n)fail('项目不能包含链接、目录联接或特殊文件');
+    return st;
+   }
+  }
+  return ordinary(filename);
+ }
+ function makeLazyStream(filename:string,st:fs.BigIntStats,meta:{sha256:string,text:boolean}):StreamFile{
+  const chunks=()=>readChunks(filename,st);
+  const validate=()=>{
+   const now=ordinary(filename);
+   if(now.ino!==st.ino||now.dev!==st.dev||now.nlink!==1n||now.ctimeNs!==st.ctimeNs||
+     now.mtimeNs!==st.mtimeNs||now.size!==st.size)fail(changed);
+  };
+  return {length:Number(st.size),sha256:meta.sha256,chunks,text:meta.text,validate};
+ }
  for(const {file,sha256} of candidates){
   copyProgress('scan',files.size,bytes,candidates.length);
   const isNote=note.test(file)&&!skill.test(file),previewOnly=isNote&&!trusted&&!enabled.has(file);
   const filename=path.join(folder,file);
   try{
-   const st=ordinary(filename);
+   const st=fileStat(file,filename);
    if(isNote&&st.size>32*MiB&&enabled.has(file))fail('单份项目说明超过 32 MiB');
    if(st.size>maxFile||isNote&&st.size>32*MiB){skip(file,'oversize');continue}
    const size=Number(st.size);
@@ -277,7 +395,24 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
     previewBytes+=size;
    }else if(files.size+occupied.size>=maxCount||priorBytes+bytes+size>maxBytes){skip(file,'limit');continue}
    const scoped=!!options.expectedIdentity||!!options.preview&&!!openStore();
-   if(!isNote&&(size>32*MiB||resident+size>64*MiB||scoped&&size>=8*MiB&&isBinaryAsset(file))){
+   const streamNeeded=!isNote&&(size>32*MiB||resident+size>64*MiB||scoped&&size>=8*MiB&&isBinaryAsset(file));
+   if(!isNote&&!selected&&scoped){
+    const metaHit=scan.lookupMeta(file,st);
+    const baseEntry=options.baseHashes?.get(file);
+    const baseMatches=!!metaHit&&!!baseEntry&&baseEntry.length===size&&contentHash(baseEntry)===metaHit.sha256;
+    if(metaHit&&(baseMatches||options.lazyMeta||streamNeeded)){
+     if(sha256!==undefined&&metaHit.sha256!==sha256)fail(changed);
+     const warning=metaHit.warning?{file,...metaHit.warning}:undefined;
+     if(excluded(file,warning))continue;
+     recordInput(files,file,warning);
+     files.set(file,makeLazyStream(filename,st,metaHit));
+     stats.reused++;
+     stats.reused_bytes+=size;
+     bytes+=size;
+     continue;
+    }
+   }
+   if(streamNeeded){
     let processed=0;
     const {item,warning}=streamEntry(file,filename,st,scoped,workspace,n=>{
      processed=n;copyProgress('scan',files.size,bytes+n,candidates.length);
@@ -285,6 +420,8 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
     stats.read_bytes+=processed;
     if(!processed)stats.reused_bytes+=size;
     if(sha256!==undefined&&item.sha256!==sha256)fail(changed);
+    if(scoped)scan.saveMeta(file,st,{sha256:item.sha256,text:item.text,
+     warning:warning&&{reason:warning.reason,line:warning.line,column:warning.column}});
     if(excluded(file,warning))continue;
     recordInput(files,file,warning);
     files.set(file,item);
@@ -297,12 +434,17 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
    }
    const entry=scan.content(file,st,()=>readBytes(filename,st),selected||options.rulesOnly?undefined:filename);
    const buf=entry.data;
-   if(sha256!==undefined&&digest(buf)!==sha256)fail(changed);
+   const fileDigest=sha256!==undefined||scoped&&!isNote&&!previewOnly?digest(buf):undefined;
+   if(sha256!==undefined&&fileDigest!==sha256)fail(changed);
    const text=textFile(buf);
    if(text===undefined&&(isNote||!workspace&&!isBinaryAsset(file)))throw new BinaryFinding('unsupported');
    if(!previewOnly){
     const finding:CopyFinding|undefined=text===undefined?checkBinary(buf,file,workspace)??
       (nativeInput(buf)?{file,reason:'native'}:undefined):entry.classify(text);
+    if(scoped&&!isNote&&fileDigest){
+     scan.saveMeta(file,st,{sha256:fileDigest,text:text!==undefined,
+      warning:finding&&{reason:finding.reason,line:finding.line,column:finding.column}});
+    }
     if(excluded(file,finding))continue;
     recordInput(files,file,finding);
    }
@@ -326,5 +468,5 @@ export function readProjectSource(value:string,options:ProjectSourceOptions={}){
  scan.flush();
  copyProgress('scan',files.size,bytes,files.size,bytes,stats.reused_bytes);
  return {files,rules_sha256,skipped,...(files.copy_report??emptyCopyReport()),notes,note_count,bytes,ignore:suggestions,identity:id,stats,
-  ...(options.rulesOnly?{directoryRules:policy}:{})};
+  ...(emptyFolder?{empty_folder:true}:{}),...(options.rulesOnly?{directoryRules:policy}:{})};
 }

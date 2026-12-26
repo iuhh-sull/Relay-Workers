@@ -12,7 +12,7 @@ const start=async t=>{
   export {computeProfile,checkDelegation} from './src/config/compute.ts';
   export {allocate,reserveBox,reserveRender,computeUsage} from './src/orchestration/compute.ts';
   export {localSandbox} from './src/application/sandbox.ts';
-  export {recordLaunch,markOom} from './src/runtime/task-resources.ts';
+  export {recordLaunch,markOom,computeWarnings} from './src/runtime/task-resources.ts';
   export {localWorkspace} from './src/application/workspaces.ts';
   export {noLimits,baseline,commandNetwork} from './shared/compute.ts';
  `)
@@ -159,4 +159,18 @@ test('workspace preview locks only ticked file hashes across launches and catche
  assert.equal(receipt.manifest_sha256,preview.preview_sha256)
  fs.writeFileSync(file,'other')
  assert.throws(()=>a.prepareRun({task:'Read',bundle:'locked'}),/锁定/)
+})
+
+test('computeWarnings surfaces GPU and packages fallback only when requested capability is downgraded',async t=>{
+ const {api:a}=await start(t)
+ const both=a.computeProfile({gpu_access:true,packages:true,workspace_cli:true})
+ const r={id:randomUUID(),compute:both,context:{appliedCompute:{gpu_access:false,gpu_reason:'probe',packages:false,packages_reason:'landlock'}}}
+ assert.deepEqual(a.computeWarnings(r),[
+  {code:'gpu_fallback',requested:true,applied:false,reason:'probe'},
+  {code:'packages_fallback',requested:true,applied:false,reason:'landlock'}
+ ])
+ const ok={id:randomUUID(),compute:both,context:{appliedCompute:{gpu_access:true,packages:true}}}
+ assert.equal(a.computeWarnings(ok),undefined)
+ const none={id:randomUUID(),compute:a.computeProfile({workspace_cli:true}),context:{appliedCompute:{gpu_access:false,packages:false}}}
+ assert.equal(a.computeWarnings(none),undefined)
 })

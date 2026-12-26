@@ -49,7 +49,7 @@ export function liveDetail(r:RecordJob,live:boolean,key:unknown,after:unknown){
   partial_text:r.partial_text,permission_notice:r.context?.permissionNotice,scope_conflict:activeIssue(r),workspace_notice:projectAccess(r).notice,
   tool_status:rehearsal?undefined:toolSummary(r),workspace_sync:workspaceSyncInfo(r),process_settings:processSummary(r),
   command_review:commandReview(r,effective.command_review),tools:effective.tools,network:effective.network,level:access(effective),
-  paused:paused(id),capabilities:caps,turnId:caps.turnId,window:windowCount(r),threshold:threshold(r),reminder:r.context?.reminder,
+  paused:paused(id),stuck:r.context?.stuck,capabilities:caps,turnId:caps.turnId,window:windowCount(r),threshold:threshold(r),reminder:r.context?.reminder,
   ...(queueChanged?{queue:messages(id)}:{})
  };
  // Missing optional values must clear previously rendered notices and approvals.

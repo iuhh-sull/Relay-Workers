@@ -38,18 +38,28 @@ for line in sys.stdin:
   print(json.dumps(dict(rpc_id=key,identical=q==first)),flush=True)
 `
 await build({platform:'node',format:'esm',bundle:true,packages:'external',outfile:out,
- stdin:{resolveDir:process.cwd(),contents:['providers/box-adapter','providers/output','runtime/execution','providers/tool-feedback','permissions/denial','permissions/toolset','box','config/windows','config/location','application/environment']
+ stdin:{resolveDir:process.cwd(),contents:['providers/box-adapter','providers/output','runtime/execution','providers/tool-feedback','permissions/denial','permissions/toolset','box','sandbox/registry','config/windows','config/location','application/environment']
    .map(p=>"export * from './src/"+p+".ts'").join('\n')},plugins:[{name:'local-stdio',setup(b){
   b.onLoad({filter:/[\\/]src[\\/]box\.ts$/},({path:file})=>{
    const code=readFileSync(file,'utf8')
-   const a=code.indexOf('  if(!process.env.SystemRoot'),z=code.indexOf("  this.child.on('error'",a)
-   assert.ok(a>0&&z>a)
-   const local="this.child=spawn(process.platform==='win32'?'python':'python3',['-I','-B','-c',"+JSON.stringify(script)+"],{stdio:'pipe'});\n"
-   return {contents:(code.slice(0,a)+local+code.slice(z)).replace("120000:q.op==='poll'?5000","175:q.op==='poll'?175")
-      .replace(/  const stop=spawn\(this.exe,.*\n/,'\n'),loader:'ts'}
+   return {contents:code.replace("120000:q.op==='poll'?5000","175:q.op==='poll'?175"),loader:'ts'}
   })
  }}]})
-const {adaptCall,checkItem,ExecutionGuard,toolFeedback,deniedOperation,Box,powerShell,wslArgs,wslPath,localPath,parseWslCheck,environmentReport}=await import(pathToFileURL(out))
+const {adaptCall,checkItem,ExecutionGuard,toolFeedback,deniedOperation,Box,setSandboxDriverForTest,powerShell,wslArgs,wslPath,localPath,parseWslCheck,environmentReport}=await import(pathToFileURL(out))
+const {spawn}=await import('node:child_process')
+setSandboxDriverForTest({
+ id:'mock',
+ capabilities:{available:true,mountIsolation:true,networkIsolation:true,commandIsolation:true,cgroupLimits:true,gpuPassthrough:false,helperScripts:false},
+ unavailableMessage:'mock unavailable',
+ supported:()=>true,
+ resolveGuestPath:p=>p,
+ probe:async()=>({driver:'mock',ok:false,stage:'launch',capabilities:{available:true,mountIsolation:true,networkIsolation:true,commandIsolation:true,cgroupLimits:true,gpuPassthrough:false,helperScripts:false},missing_tools:[]}),
+ launch:()=>{
+  const child=spawn(process.platform==='win32'?'python':'python3',['-I','-B','-c',script],{stdio:'pipe'})
+  return {child,stop:()=>{child.kill()}}
+ }
+})
+test.after(()=>setSandboxDriverForTest(undefined))
 const choice={read_file:true,list_files:true,write_file:true,run:'allow',web_search:false}
 const live={version:7,available:choice,choice,declared:['list_files','read_file','write_file','run'],
  connected:true,installed:true,ready:true,structured:false}

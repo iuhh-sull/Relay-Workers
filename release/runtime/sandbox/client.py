@@ -278,6 +278,10 @@ def arguments(q, port, event_id, command_socket=None, tool_socket=None):
         'history.persistence':'none','analytics.enabled':False,'feedback.enabled':False,'project_doc_max_bytes':0,
         'check_for_update_on_startup':False,
     }
+    # SSE comments alone do not reset the CLI's stream idle timer while
+    # Relay backs off. Retry ownership stays with Relay, never with the CLI.
+    if q.get('continuous_retry') is True:
+        settings['model_providers.relay.stream_idle_timeout_ms'] = 900000
     if agents:
         # In CLI 0.177.4 the V1 count excludes the parent. V2 does not
         # implement max_depth; keep the explicitly selected depth effective.

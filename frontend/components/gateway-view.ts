@@ -16,12 +16,23 @@ const decisions:Record<string,string>={
   eligible:'允许自动重试',forbidden:'站方禁止重试',permanent:'不自动重试',unsafe:'无法确认可安全重发',
   exhausted:'自动重试已用完',aborted:'本地已中止',rejected:'本地已拒绝'
 }
+const rejectReasons:Record<string,string>={
+  policy_changed:'策略或授权已变化',deadline_exceeded:'超过任务时限',capability_denied:'工具能力未授权',
+  empty_or_duplicate_output:'上游返回空或重复内容',invalid_output_schema:'响应结构或工具协议异常',
+  response_too_large:'响应体积超过上限',effort_conflict:'推理强度与要求冲突',
+  model_unavailable:'所选模型不可用',rejected_unknown:'未分类本地拒绝'
+}
+const computeWarnLabels:Record<string,string>={
+  gpu_fallback:'GPU 请求已回落为 CPU',packages_fallback:'白名单软件源已回落为离线'
+}
 const causes:Record<string,string>={backoff:'短暂退避',retry_after:'按站方要求等待',cooldown:'共享冷却',probe:'等待恢复名额',window:'滚动窗口'}
 const scopes:Record<string,string>={request:'本次请求',site:'本站',model:'当前模型'}
 const phaseNames:Record<string,string>={tracking:'已记录临时失败',cooldown:'冷却中',recovering:'等待下一次恢复请求',probing:'已有请求尝试恢复'}
 const lookup=(map:Record<string,string>,v:unknown)=>typeof v==='string'&&Object.hasOwn(map,v)?map[v]:undefined
 const count=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0?v:undefined
 const n=(v:unknown)=>count(v)??'—'
+const num=(v:unknown)=>count(v)!==undefined?count(v)!.toLocaleString('en-US'):'—'
+const pct=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1?(v*100).toFixed(1)+'%':'—'
 const fields=(v:unknown):Data=>isRecord(v)?v:{}
 const duration=(v:unknown)=>{
   const t=count(v)
@@ -140,7 +151,12 @@ export function gatewayView({btn,e,pairs,tab,label,blank}:Ui) {
     if(r)return e(translated(brief(r),retryNumber(r)))+' · <span'+(r.in_flight?'':' data-wait-time')+'>'+e(t(waitTime(r)))+'</span>'
     if(d.limit?.kind==='quota')return d.limit.scope==='group'?'分组余额不足，请核对站点。':'额度耗尽，请核对站点。'
     if(d.limit?.kind==='rate')return '请求受限，请核对恢复时间。'
-    if(d.error||d.transfer_error)return e(shortFailure(d.error)||'任务需要核对，请查看恢复记录。')
+    if(d.error||d.transfer_error){
+      const short=shortFailure(d.error)
+      if(short)return e(short)
+      if(d.status==='failed'&&typeof d.error==='string'&&d.error.trim())return e(d.error.trim().slice(0,140))
+      return e('任务需要核对，请查看恢复记录。')
+    }
     return ''
   }
   function waitCard(d:Detail) {
@@ -168,16 +184,17 @@ export function gatewayView({btn,e,pairs,tab,label,blank}:Ui) {
       const status=count(item.status)
       const code=status&&status>=100&&status<=599?'HTTP '+status:'未收到响应头'
       const why=lookup(categories,item.category)??lookup(outcomes,item.outcome)??'未分类'
+      const rejectWhy=lookup(rejectReasons,item.reason_code)
       const decision=lookup(decisions,item.retry_decision)??(item.forbidden===true?'站方禁止重试':undefined)
       const source=item.token_source==='reported'?'站方上报':item.token_source==='estimated'?'本机估算输入':''
-      const usage=source?source+' '+n(item.tokens)+' Token':'用量未知'
-      const cache=item.token_source==='reported'&&count(item.cached_tokens)!==undefined?'含缓存 '+n(item.cached_tokens):undefined
+      const usage=source?source+' '+num(item.tokens)+' Token':'用量未知'
+      const cache=item.token_source==='reported'&&count(item.cached_tokens)!==undefined?'含缓存 '+num(item.cached_tokens):undefined
       const attempt=count(item.attempt)
       const site=typeof item.provider==='string'&&d.auto_destinations?.includes(item.provider)?item.provider:undefined
       const mode=attempt&&attempt>1?'自动重试 '+(attempt-1):site&&item.switched===true?'自动切站':item.resumed===true?'手动重试':''
       return `<div class="traceEntry"><div class="wrap"><time>${stamp(item.at)}</time><strong>${lookup(kinds,item.kind)??'请求'}</strong>
         ${site?'<span>'+e(site)+'</span>':''}
-        <span class="status ${item.outcome==='complete'?'live':'warn'}">${code} · ${why}</span></div>
+        <span class="status ${item.outcome==='complete'?'live':'warn'}">${code} · ${why}${rejectWhy?' · '+rejectWhy:''}</span></div>
         <div>${joined('尝试 '+n(attempt),mode,decision,usage,cache)}</div>
         <small>之前等待 ${duration(item.wait_ms)} · 响应头 ${duration(item.headers_ms)} ·
           首事件 ${duration(item.first_event_ms)} · 本次耗时 ${duration(item.duration_ms)}
@@ -233,7 +250,10 @@ export function gatewayView({btn,e,pairs,tab,label,blank}:Ui) {
     const automatic=items.filter(item=>(count(item.attempt)??0)>1).length
     const autoKnown=items.length>0&&items.every(item=>!!count(item.attempt))
     const all=items.length===count(l.attempts)
-    const tokens=old?n(u.used):n(t.total)
+    const tokens=old?num(u.used):num(t.total)
+    const inputCount=count(old?u.input:t.input),cachedCount=count(old?u.cached:t.cached),totalCount=count(old?u.used:t.total)
+    const nonCached=count(t.non_cached)??(totalCount!==undefined&&cachedCount!==undefined?Math.max(0,totalCount-cachedCount):undefined)
+    const cacheRatio=typeof t.cache_hit_ratio==='number'?t.cache_hit_ratio:(inputCount&&cachedCount!==undefined?cachedCount/inputCount:undefined)
     const statistics=pairs([
       ['用户 / 助手消息',n(l.user_messages)+' / '+n(l.assistant_messages)],
       ['工具调用',local('tool_calls',u.tools)],['累计交互项',local('interactions',d.interactions)],
@@ -248,13 +268,15 @@ export function gatewayView({btn,e,pairs,tab,label,blank}:Ui) {
       ['网络尝试',local('attempts',u.attempts)],['近 60 秒尝试',n(l.attempts_last_60s)],
       ['重试总数（含手动）',local('retries',u.retries)],
       [!all&&items.length?'近 '+items.length+' 次中的自动重试':'自动重试',autoKnown?automatic:'—'],
-      ['总 Token',tokens],[d.backend==='sdk'?'SDK 剩余 Token':'距 Token 提醒',t.budget===null?'未设置':n(t.remaining_budget)]
+      ['总 Token',tokens],['非缓存 Token',num(nonCached)],['缓存命中率',pct(cacheRatio)],
+      [d.backend==='sdk'?'SDK 剩余 Token':'距 Token 提醒',t.budget===null?'未设置':num(t.remaining_budget)]
     ])+'<small>按本机记录统计。网络尝试包括目录与标题，同一请求重试不增加逻辑轮。</small></section>'+
     (t.budget?'<small>'+(d.backend==='sdk'?'SDK 按站点已报告用量检查，单次响应可能超过剩余额度。':'提醒值不限制执行或费用。')+'</small>':'')+
     shared(extra)+recent(d,extra)+
     '<section><h3>站方上报 · 本任务</h3>'+pairs([
-      ['输入 Token',n(old?u.input:t.input)],['输出 Token',n(old?u.output:t.output)],
-      ['缓存 Token',n(old?u.cached:t.cached)],[d.backend==='sdk'?'SDK Token 限制':'Token 提醒',t.budget===null?'未设置':n(t.budget)],
+      ['输入 Token',num(old?u.input:t.input)],['输出 Token',num(old?u.output:t.output)],
+      ['缓存 Token',num(old?u.cached:t.cached)],['非缓存 Token',num(nonCached)],['缓存命中率',pct(cacheRatio)],
+      [d.backend==='sdk'?'SDK Token 限制':'Token 提醒',t.budget===null?'未设置':num(t.budget)],
       ['余额','—'],['分组余额','—'],[locale()==='en'?'Reported charges':'费用 · 已上报小计',
         costLabel(fields(extra?.billing).reported_charges??d.execution_phase?.charges)]
     ])+'<small>'+(locale()==='en'?'A dash means unknown. Input includes cached tokens. Only charges with a reported amount and currency are included. Check the provider invoice for the final cost.':
@@ -274,7 +296,12 @@ export function gatewayView({btn,e,pairs,tab,label,blank}:Ui) {
     const percent=typeof metrics.cpuPercent==='number'&&Number.isFinite(metrics.cpuPercent)&&metrics.cpuPercent>=0?
       +metrics.cpuPercent.toFixed(2)+'%':'—'
     const memory=(v:unknown)=>count(v)===undefined?'—':+(Number(v)/1048576).toFixed(1)+' MiB'
-    return shared(extra)+recent(d,extra)+channel(extra)+
+    const warnings=Array.isArray(extra.compute_warnings)?extra.compute_warnings:d.compute_warnings
+    const warnHtml=Array.isArray(warnings)&&warnings.length?'<section class="check"><h3>算力与隔离降级告警</h3>'+
+      warnings.map((w:any)=>'<p class="alert">! '+e(t(lookup(computeWarnLabels,w.code)??String(w.code)))+' · '+e(t('原因'))+'：'+e(String(w.reason??t('未知')))+'</p>').join('')+'</section>':''
+    const stuckHtml=d.stuck?'<section class="check"><h3>卡死检测记录</h3><p class="alert" data-user-content>! '+e(d.stuck.hint)+'</p>'+
+      pairs([['模式',d.stuck.pattern],['工具',d.stuck.tool],['连续次数',d.stuck.count],['级别',t(d.stuck.level==='pause'?'软暂停':'换路提示')]])+'</section>':''
+    return stuckHtml+warnHtml+shared(extra)+recent(d,extra)+channel(extra)+
       '<details><summary>本机调度诊断</summary>'+pairs([
         ['站点可用名额',n(extra.provider_slots)],['站点总额 / 外部预留',n(b.ceiling)+' / '+n(b.external)],
         ['插件可用上限',n(b.limit)],['排队时间',duration(extra.queue_wait_ms)],['全局占用 / 可用',n(g.occupied)+' / '+n(g.free)],

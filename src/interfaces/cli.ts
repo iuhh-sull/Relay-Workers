@@ -19,6 +19,9 @@ const help={
   'result ID [--offset N] [--limit 1..2000] [--source answer|previous|partial] [--reply N]',
   'collect ID [--offset N] [--limit N] [--apply]',
   'diagnostics ID',
+  'disk',
+  'prune [--days 14] [--keep-latest 10] [--apply] [--no-orphan-assets]',
+  'doctor [--no-sandbox]',
   'call TOOL --stdin   {"...":"..."}',
   'call --stdin   {"name":"worker_wait","arguments":{"job_id":"..."}}'
  ],
@@ -26,6 +29,7 @@ const help={
  notes:['run 和追问可传 --operation-id 复用同一操作编号，--wait-ms 控制等待时间。',
   'run --retry-mode continuous 每轮重试 5 次，直至成功或用 stop-retry ID 主动停止重试。--retry 是简写。省略时沿用站点设置。',
   'collect 默认查看变更。显式加 --apply 后按项目授权和回收策略处理。',
+  'disk 统计本地任务库与共享素材占用；prune 默认 Dry-Run 预览过期已关闭记录与孤立素材，传 --apply 才执行清理；doctor 一键检查 Node、存储、站点配置、沙箱与多端技能同步。',
   'call 按当前 MCP 配置执行原始工具。仅 --stdin 从管道读取一份 UTF-8 JSON。']
 };
 class UsageError extends Error{}
@@ -106,9 +110,82 @@ export async function cliRequest([verb,...argv]:string[],full:boolean):Promise<R
  return {name:'worker_'+(verb==='ask'?'continue':verb),args};
 }
 
-export async function runCli(argv:string[],full:boolean,call:Call){
+export function parsePruneCli(argv:string[]){
+ const {values,positionals,tokens}=parseArgs({
+  args:argv,
+  options:{
+   days:{type:'string'},
+   'keep-latest':{type:'string'},
+   apply:{type:'boolean'},
+   'orphan-assets':{type:'boolean'}
+  },
+  allowPositionals:true,
+  allowNegative:true,
+  tokens:true
+ });
+ if(positionals.length)invalid('prune 不接受位置参数。');
+ const names=tokens.filter(t=>t.kind==='option').map(t=>t.name.replace(/^no-/,''));
+ if(new Set(names).size!==names.length)invalid('同一参数请只传一次。');
+ const out:Record<string,unknown>={};
+ for(const [key,field] of [['days','days'],['keep-latest','keep_latest']] as const){
+  if(values[key]===undefined)continue;
+  const raw=values[key];
+  if(typeof raw!=='string'||!/^\d+$/.test(raw)||!Number.isSafeInteger(Number(raw)))invalid('--'+key+' 需要非负整数。');
+  out[field]=Number(raw);
+ }
+ if(values.apply!==undefined)out.apply=values.apply;
+ if(values['orphan-assets']!==undefined)out.orphan_assets=values['orphan-assets'];
+ return out;
+}
+
+export function parseDoctorCli(argv:string[]){
+ const {values,positionals,tokens}=parseArgs({
+  args:argv,
+  options:{sandbox:{type:'boolean'}},
+  allowPositionals:true,
+  allowNegative:true,
+  tokens:true
+ });
+ if(positionals.length)invalid('doctor 不接受位置参数。');
+ const names=tokens.filter(t=>t.kind==='option').map(t=>t.name.replace(/^no-/,''));
+ if(new Set(names).size!==names.length)invalid('同一参数请只传一次。');
+ return {sandbox:values.sandbox};
+}
+
+export async function runCli(argv:string[],full:boolean,call:Call,local?:{disk:()=>unknown,prune:(args:Record<string,unknown>)=>unknown,doctor?:(args:{sandbox?:boolean})=>Promise<unknown>}){
  if(!argv.length||['help','--help','-h'].includes(argv[0])||argv.length===2&&['--help','-h'].includes(argv[1])){
   console.log(JSON.stringify(help));
+  return;
+ }
+ if(local&&argv[0]==='disk'){
+  if(argv.length>1){
+   console.log(JSON.stringify({code:'INVALID_CLI_ARGUMENTS',message:'disk 不接受额外参数。',retry_hint:'node relay.mjs help'}));
+   process.exitCode=2;
+   return;
+  }
+  console.log(JSON.stringify(local.disk()));
+  return;
+ }
+ if(local&&argv[0]==='prune'){
+  let parsed:Record<string,unknown>;
+  try{parsed=parsePruneCli(argv.slice(1))}
+  catch(e){
+   console.log(JSON.stringify({code:'INVALID_CLI_ARGUMENTS',message:e instanceof UsageError?e.message:'prune 参数无效。',retry_hint:'node relay.mjs help'}));
+   process.exitCode=2;
+   return;
+  }
+  console.log(JSON.stringify(local.prune(parsed)));
+  return;
+ }
+ if(local?.doctor&&argv[0]==='doctor'){
+  let parsed:{sandbox?:boolean};
+  try{parsed=parseDoctorCli(argv.slice(1))}
+  catch(e){
+   console.log(JSON.stringify({code:'INVALID_CLI_ARGUMENTS',message:e instanceof UsageError?e.message:'doctor 参数无效。',retry_hint:'node relay.mjs help'}));
+   process.exitCode=2;
+   return;
+  }
+  console.log(JSON.stringify(await local.doctor(parsed)));
   return;
  }
  let request:Request;

@@ -48,6 +48,8 @@ def validate_runtime(current):
         '.codex-plugin/plugin.json', '.mcp.json', 'THIRD-PARTY.txt', 'modules.json',
         'server.mjs', 'client.mjs', 'profiles.json', 'open.ps1', 'vault.ps1',
         'skills/relay-workers/SKILL.md', 'skills/relay-workers/agents/openai.yaml',
+        'skills/relay-workers/references/workspace-cli.md', 'skills/relay-workers/references/advanced-policy.md',
+        'skills/relay-workers/references/full-profile.md',
         'panel/app.js', 'panel/index.html', 'panel/style.css', 'panel/terminal.css',
         'panel/terminal.js', 'panel/fit.js', 'sandbox/bridge.py', 'sandbox/registry.py', 'sandbox/client.py',
         'sandbox/command.py', 'sandbox/components.py', 'sandbox/install-cli.py',
@@ -164,7 +166,7 @@ def main():
     data = {'plugins/relay-workers/' + path: blob for path,blob in current.items()}
     data['LICENSE'] = (root / 'LICENSE').read_bytes()
     data['.agents/plugins/marketplace.json'] = (windows / 'marketplace.json').read_bytes()
-    for name in ('manage.ps1','relay.mjs','Install-Relay.ps1','一键安装.cmd','Switch-RelayVersion.ps1','一键升级.cmd','一键回退.cmd','Open-Workbench.ps1','打开子代理工作台.cmd','Maintain-Module.ps1','module-manager.mjs'):
+    for name in ('manage.ps1','relay.mjs','relay.cmd','Install-Relay.ps1','一键安装.cmd','Switch-RelayVersion.ps1','一键升级.cmd','一键回退.cmd','Open-Workbench.ps1','打开子代理工作台.cmd','Maintain-Module.ps1','module-manager.mjs'):
         data[name] = (windows / name).read_bytes()
     # Keep the installed-plugin shortcut and the extracted-copy shortcut in sync.
     launcher = data['打开子代理工作台.cmd']

@@ -55,11 +55,12 @@ export function assistantsView(data:Data){
     <p>为不同任务保留独立配置。开始对话前可核对渠道、模型和访问范围。</p>
     <div class="recent">${entries(data.assistants).map(a=>{
       const id=String(a.assistant_id)
-      return `<section class="entry"><div class="row"><h2>${e(identity(id))}</h2><small>版本 ${e(a.version)}</small></div>
+      return `<section class="entry"><div class="row"><h2 data-user-content>${e(identity(id))}</h2><small>版本 ${e(a.version)}</small></div>
         <p>${e(a.model||'渠道默认模型')} · ${e(a.effort||'默认档位')}</p><p>${a.at?'更新于 '+e(date(Number(a.at))):'跟随渠道默认设置'}</p>
         <small>${e(ceilingSummary(a.ceiling))}</small>
-        <div class="wrap">${btn('chatWith','开始对话',id,'primary')}${btn('instructionProfile','技能与 AGENTS.md',id)}${btn('ceiling','权限上限',id)}${btn('byAssistant','查看会话',id)}${btn('retention','本地记忆',id)}
-        ${Object.entries(centers).map(([key,name])=>btn('manage',name,key+'/'+id)).join('')}</div></section>`
+        <div class="wrap">${btn('chatWith','开始对话',id,'primary')}${btn('instructionProfile','技能与 AGENTS.md',id)}${btn('byAssistant','查看会话',id)}</div>
+        <details class="assistantMore"><summary aria-label="${e('更多管理 · '+identity(id))}">更多管理</summary><div class="wrap">${btn('ceiling','权限上限',id)}${btn('retention','本地记忆',id)}
+        ${Object.entries(centers).map(([key,name])=>btn('manage',name,key+'/'+id)).join('')}</div></details></section>`
     }).join('')}</div>`
 }
 export function managementPanel(name:string,assistant:string,data:Data,task?:Detail){

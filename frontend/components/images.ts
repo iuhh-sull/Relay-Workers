@@ -33,7 +33,7 @@ const errors:Record<string,[string,string]>={
   revision:['镜像版本已变化，请先刷新。','The image has changed. Refresh before continuing.'],
   source:['软件源校验未通过。','Package source verification failed.'],
   ubuntu:['请确认 Ubuntu 包名、签名源和网络可用。','Check Ubuntu package names, signed sources and network access.'],
-  unavailable:['尚未确认结果，请先刷新镜像列表。','Result unknown. Refresh the image list before retrying.'],
+  unavailable:['尚未确认结果，请先刷新镜像列表','Result unknown. Refresh the image list before retrying.'],
   wheel:['仅支持可安全解包的 py3-none-any 纯 Python 包。','Only py3-none-any wheels suitable for safe extraction are supported.']
 }
 const option=(key:string,text:string,chosen=false)=>'<option data-user-content value="'+e(key)+'"'+(chosen?' selected':'')+'>'+e(text)+'</option>'

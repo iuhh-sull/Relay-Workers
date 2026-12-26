@@ -59,16 +59,17 @@ function result(value:Data,input:Data){
   out.answer_page=answer_page;
   if(source==='partial')out.partial_text=answer;
   else out[previous?'previous_result':'result'].answer=answer;
+  out.content_trust='untrusted_worker_output';
  }
  return out;
 }
 function events(value:Data){
  const rows:Data[]=[];
- let bytes=0;
+ let bytes=2; // Include the array brackets and each comma on the wire.
  for(const row of value.events){
   const item={...pick(row,['job_id','event','at','phase','kind','reply','message_id','delivery_id','code','reason']),
    notifications:publicNotices(row.notifications)};
-  bytes+=Buffer.byteLength(JSON.stringify(item));
+  bytes+=Buffer.byteLength(JSON.stringify(item))+(rows.length?1:0);
   if(rows.length&&bytes>6000)break;
   rows.push(item);
  }
@@ -80,8 +81,9 @@ function collection(value:Data,input:Data){
  const {answer,items,...rest}=value;
  const rows=items.slice(0,input.limit??10);
  const has_more=value.has_more||rows.length<items.length;
+ const pagedAnswer=value.offset===0&&answer?answerPage('answer',value.reply,answer):undefined;
  return {...rest,items:rows,has_more,next_offset:has_more?value.offset+rows.length:undefined,
-  ...(value.offset===0&&answer?answerPage('answer',value.reply,answer):{})};
+  ...(pagedAnswer?{...pagedAnswer,content_trust:'untrusted_worker_output'}:{})};
 }
 export function queuePage(queue:Data[],{offset=0,limit=10}:Data={}){
  const rows=queue.slice(offset,offset+limit);
@@ -91,10 +93,35 @@ export function queuePage(queue:Data[],{offset=0,limit=10}:Data={}){
 
 // Project only at the calling-agent boundary, after idempotency replay. The
 // terminal, workbench, event log and persisted operation results stay intact.
-export function agentFeedback(name:string,value:any,input:Data){
+export function agentFeedback(name:string,value:any,input:Data,fullProfile=false){
  switch(name){
-  case 'worker_list':return {...value,jobs:value.jobs.map((row:Data)=>pick(row,
-   ['job_id','bundle','status','provider','model','event','reply','ready','updated','execution_phase','awaiting_input']))};
+  case 'worker_list':{
+   const detail=input.detail==='full'?'full':'summary';
+   const includeClosed=input.include_closed??(detail==='full'||fullProfile);
+   const limit=input.jobs_limit??(detail==='full'?25:10);
+   const allJobs:Data[]=value.jobs??[];
+   let filtered=allJobs;
+   if(typeof input.bundle==='string')filtered=filtered.filter((row:Data)=>row.bundle===input.bundle);
+   if(!includeClosed){
+    const open=filtered.filter((row:Data)=>!['cancelled','closed'].includes(row.status));
+    filtered=[...open.filter((row:Data)=>row.status!=='failed'),...open.filter((row:Data)=>row.status==='failed')];
+   }
+   const jobs=filtered.slice(0,limit).map((row:Data)=>detail==='full'?receipt(row):pick(row,
+    ['job_id','bundle','status','provider','model','event','reply','ready','updated','execution_phase','awaiting_input']));
+   const providers=detail==='full'?value.providers:(value.providers??[]).map((p:Data)=>{
+    const {effective_continuity:c,rolling,metrics,...rest}=p;
+    const summary=c?{enabled:c.enabled,retry_mode:c.retry_mode,retry_limit:c.retry_limit,idle_minutes:c.idle_minutes}:undefined;
+    const activeRolling=rolling&&(rolling.requests||rolling.tokens||rolling.reasons?.length)?rolling:undefined;
+    const activeMetrics=metrics&&(metrics.attempts||metrics.errors||metrics.cooldown)?metrics:undefined;
+    return {...rest,...(summary?{continuity_summary:summary}:{}),...(activeRolling?{rolling:activeRolling}:{}),...(activeMetrics?{metrics:activeMetrics}:{})};
+   });
+   return {...value,detail,providers,jobs,jobs_total:allJobs.length,jobs_omitted:Math.max(0,allJobs.length-jobs.length)};
+  }
+  case 'assistant_capabilities':{
+   if(input.detail==='full'||!Array.isArray(value?.items))return value;
+   return {...value,detail:'summary',items:value.items.map((it:Data)=>
+    pick(it,['name','type','risk','available','relayDefault']))};
+  }
   case 'worker_batch':return value.map((row:Data)=>receipt(row));
   case 'worker_run':case 'worker_spawn':case 'worker_project':
    return receipt(value,true);
@@ -108,6 +135,7 @@ export function agentFeedback(name:string,value:any,input:Data){
     const {answer,answer_page}=answerPage(value.ready?'answer':'partial',value.reply,text);
     out[value.ready?'answer_preview':'partial_preview']=answer;
     out.answer_page=answer_page;
+    out.content_trust='untrusted_worker_output';
    }
    return out;
   }
@@ -125,7 +153,7 @@ export function agentFeedback(name:string,value:any,input:Data){
   }
   case 'worker_handoff':{
    const {text,range}=page(value.text,input);
-   return {...value,text,text_page:range};
+   return {...value,text,text_page:range,content_trust:'untrusted_worker_output'};
   }
   default:return value;
  }

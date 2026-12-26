@@ -16,3 +16,11 @@
 #fields .collectionPolicy label:has(input:checked) {border-color:var(--accent)}
 #fields .collectionPolicy label:has(input:disabled) {cursor:default;color:var(--muted)}
 .collectionPolicy legend {padding-inline:6px;max-width:100%;overflow-wrap:anywhere}
+dialog:has(.mergeHunk) {width:min(920px,94vw)}
+.mergeHunk {min-width:0;border:1px solid var(--line);border-radius:10px;padding:10px;margin:10px 0;background:var(--layer)}
+.mergeHunk.mergeConflict {border-color:var(--warn)}
+.mergeHunk legend {font-size:13px;font-weight:600;padding-inline:6px}
+.mergeHunk .diff {grid-template-columns:repeat(2,minmax(0,1fr));max-height:24dvh;overflow:auto;border-radius:7px;margin-top:6px;overflow-wrap:anywhere}
+.mergeChoices {gap:12px;margin:8px 0 0}
+#fields .mergeChoices label {display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer}
+@media(max-width:680px) {.mergeHunk .diff {grid-template-columns:minmax(0,1fr)}}

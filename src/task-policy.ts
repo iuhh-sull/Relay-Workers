@@ -73,8 +73,8 @@ export const jobInput=z.object({
  selected_files:z.array(z.strictObject({file:z.string().min(1).max(200),sha256:z.string().regex(/^[a-f0-9]{64}$/).optional()})).min(1).max(20000).optional(),
  tools:z.array(z.enum(toolNames)).max(13).default([]),network:z.enum(['disabled','public-search']).default('disabled'),
  timeout:z.number().int().min(0).max(604800).default(0),max_turns:z.number().int().min(0).max(100000).default(0),
- max_tokens:z.number().int().min(64).max(1000000).optional(),token_budget:z.number().int().min(0).max(50000000).default(0),
- token_reservation:z.int().min(0).max(50000000).optional(),
+ max_tokens:z.number().int().min(64).max(1000000).optional(),token_budget:z.number().int().min(0).max(1000000000).default(0),
+ token_reservation:z.int().min(0).max(1000000000).optional(),
  output:z.array(z.enum(['patch','artifacts','test_report'])).default(['patch','artifacts','test_report']),
  command_review:z.boolean().optional(),continuity:continuity.optional(),stream:z.boolean().default(false),fallback:z.boolean().default(false),
  persistent:z.union([z.boolean(),z.strictObject({

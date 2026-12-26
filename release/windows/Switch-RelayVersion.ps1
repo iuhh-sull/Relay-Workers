@@ -3,8 +3,8 @@
 if($Action -notin @('Upgrade','Rollback') -or !$codex){throw '请从 manage.ps1 运行 Upgrade 或 Rollback。'}
 $source=Join-Path $catalog 'plugins/relay-workers'
 $cacheRoot=Split-Path -Parent $cache
-$newVersion='2.5.0'
-$backupPattern='^version-backup-(2[.]3[.]1|2[.]4[.][012])-\d{8}-\d{6}-\d{3}-[a-f0-9]{8}$'
+$newVersion='2.6.0'
+$backupPattern='^version-backup-(2[.]3[.]1|2[.]4[.][012]|2[.]5[.]0)-\d{8}-\d{6}-\d{3}-[a-f0-9]{8}$'
 
 # Version switching never opens a job database or follows a relocated store.
 # Changes require an explicit data backup and compatibility check.
@@ -43,7 +43,7 @@ function Confirm-RelayVersion([string]$Version,[string]$Expected){
  $status=Read-RelayStatus @($Version)
  $installed=Join-Path $cacheRoot $Version
  $items=@(Get-ChildItem -LiteralPath $cacheRoot -Force)
- if(!$status.installed -or !$status.enabled -or $items.Count -ne 1 -or
+ if(!$status -or !$status.installed -or !$status.enabled -or $items.Count -ne 1 -or
     $items[0].Name -cne $Version -or !(Test-RelayMcp $installed)){
    throw "请先确认 $Version 已启用、仅有一个缓存版本，且 MCP 从对应缓存启动。"
  }
@@ -90,8 +90,8 @@ function Switch-RelayVersion {
     (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot $marketplace)).Hash){
    throw '本地市场注册清单与发行包不符，已保留原安装。'
  }
- $status=Read-RelayStatus @('2.3.1','2.4.0','2.4.1','2.4.2',$newVersion)
- if(!$status.installed){throw '请先使用 manage.ps1 -Action Install 安装插件。'}
+ $status=Read-RelayStatus @('2.3.1','2.4.0','2.4.1','2.4.2','2.5.0',$newVersion)
+ if(!$status -or !$status.installed){throw '请先使用 manage.ps1 -Action Install 安装插件。'}
  $version=$status.version
  $before=Get-RelayVersionDigest $source $version
  Confirm-RelayVersion $version $before
@@ -161,6 +161,12 @@ function Switch-RelayVersion {
    throw "版本切换失败，已恢复并校验 $version。$problem"
  }
  Write-Host "Relay Workers $version → $targetVersion 完成。市场、缓存和 MCP 检查通过。请重新打开 Codex。"
+ $agPlugin=Join-Path ([Environment]::GetFolderPath('UserProfile')) '.gemini\config\plugins\relay-workers'
+ if($Action -eq 'Upgrade' -and !$SyncAntigravity -and (Test-Path -LiteralPath $agPlugin -PathType Container)){
+   Write-Host '提示：检测到本机同时接入了 Antigravity 插件，可运行 manage.ps1 -Action Check -SyncAntigravity 同步最新 SKILL.md 与参考文档（不会覆盖 mcp_config.json）。'
+ }elseif($Action -eq 'Rollback' -and (Test-Path -LiteralPath $agPlugin -PathType Container)){
+   Write-Host "提示：已回退 Codex 至 $targetVersion。如同时使用 Antigravity，请按需从目标版本目录核对技能文件。"
+ }
 }
 
 $lockFile=Join-Path $store 'version-switch.lock'

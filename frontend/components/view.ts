@@ -51,10 +51,13 @@ const labels:Record<string,string>={
   command:'命令',exit_code:'退出码',scope:'范围',tools:'工具',network:'网络',disabled:'已禁用',default:'默认',
   'public-search':'公开检索',public:'公开',exec:'隔离执行',read:'只读',write:'可写',
   added:'新增',modified:'修改',deleted:'已删除',decision:'本人决定',comparison:'比对来源',
-  proof:'依据摘要',reply:'答复编号',event:'事件序号',at:'记录时间'
+  proof:'依据摘要',reply:'答复编号',event:'事件序号',at:'记录时间',
+  tests_sha256:'测试证据哈希',verified_commands:'已核验命令',executed:'已执行',
+  reason_code:'拒绝原因码',non_cached:'非缓存 Token',cache_hit_ratio:'缓存命中率'
 }
 export const label=(s?:string)=>t(s && Object.hasOwn(labels,s)?labels[s]:s||'—')
-export const status=(s:string,awaitingInput?:boolean)=>{
+export const status=(s:string,awaitingInput?:boolean,isPaused?:boolean,stuckPause?:boolean)=>{
+  if (isPaused&&!ended(s)) return `<span class="status warn">! ${e(t(stuckPause?'已软暂停':'已暂停'))}</span>`
   if (s==='interrupted'&&awaitingInput) return `<span class="status quiet">○ ${e(t('等你回复'))}</span>`
   const [tone,symbol]=s==='failed'?['bad','×']:pending(s)?['warn','!']:active(s)?['live','●']:ended(s)?['rest','■']:['quiet','○']
   return `<span class="status ${tone}">${symbol} ${e(t(label(s)))}</span>`
@@ -70,10 +73,20 @@ export function structured(value:unknown,depth=0,field=""):string {
   return depth===0||text.length>100||text.includes('\n')||/(?:^|_)(?:id|sha256|digest|hash|command|argv|stdout|stderr)$/i.test(field)
     ?pre(text):'<span class="scalar">'+e(text)+'</span>'
 }
-export const date=(stamp:string|number)=>new Date(stamp).toLocaleString(typeof navigator!=='undefined'&&navigator.language?.toLowerCase().startsWith('zh')?'zh-CN':'en-US',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})
+export const date=(stamp:string|number)=>new Date(stamp).toLocaleString(locale()==='zh'?'zh-CN':'en-US',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})
+function compactTok(n:number){
+  if(n>=1_000_000)return (n/1_000_000).toFixed(n>=10_000_000?0:1)+'M'
+  if(n>=1_000)return (n/1_000).toFixed(n>=10_000?0:1)+'K'
+  return String(n)
+}
 export function jobCard(j:Job,id='') {
-  return `<div class="jobRow" data-job="${e(j.id)}"><button class="job ${id===j.id?'chosen':''}" data-do="job" data-arg="${e(j.id)}" title="${e(j.title)}">
-    <strong data-user-content>${e(j.title||j.id)}</strong><span>${status(j.status,j.awaiting_input)} <small>${j.demo?t('本地演练'):e(label(j.provider))}</small><time>${e(date(j.updated))}</time></span></button>
+  const tok=j.non_cached!==undefined&&j.non_cached>0?compactTok(j.non_cached)+(locale()==='en'?' net':' 净')+(j.cache_hit_ratio!==undefined?' · '+Math.round(j.cache_hit_ratio*100)+'%':'')
+    :j.tokens&&j.tokens>0?compactTok(j.tokens)+' tok':''
+  const chg=j.changed&&j.changed>0?j.changed+(locale()==='en'?' diff':' 变更'):''
+  const meta=j.demo?t('本地演练'):[j.project,label(j.provider),tok,chg].filter(Boolean).join(' · ')
+  const tip=[j.title||j.id,meta].filter(Boolean).join('\n')
+  return `<div class="jobRow" data-job="${e(j.id)}"><button class="job ${id===j.id?'chosen':''}" data-do="job" data-arg="${e(j.id)}" title="${e(tip)}">
+    <strong data-user-content>${e(j.title||j.id)}</strong><span>${status(j.status,j.awaiting_input,j.paused,j.stuck)} <small>${e(meta)}</small><time>${e(date(j.updated))}</time></span></button>
     <button class="jobMore icon" type="button" data-do="jobMenu" aria-label="${e(t('会话操作'))} · ${e(j.title||j.id)}" aria-haspopup="menu" aria-controls="jobMenu" aria-expanded="false" title="${e(t('会话操作（也可右键）'))}">⋯</button></div>`
 }
 export const demoSample='统计今日完成数量，设计 3，开发 5，测试 7'
@@ -86,7 +99,7 @@ export function board(jobs:Job[],mode:string,demo=false,bucket='main',hasWorkspa
   }
   const groups=['待处理','运行与排队','已答复与休眠','已结束']
   const lists=groups.map(()=>[] as Job[])
-  for (const j of jobs) lists[pending(j.status)?0:ended(j.status)?3:active(j.status)?1:2].push(j)
+  for (const j of jobs) lists[pending(j.status)||j.paused&&!ended(j.status)?0:ended(j.status)?3:active(j.status)?1:2].push(j)
   if (mode==='board') return `<h1>任务看板</h1><p>按当前筛选显示已加载的会话</p><div class="board">
     ${groups.map((name,i)=>`<section><h3>${name}<b>${lists[i].length}</b></h3>
     ${lists[i].map(j=>jobCard(j)).join('')||blank('暂无任务')}</section>`).join('')}</div>`
@@ -133,8 +146,8 @@ export function workspaceSyncButton(d:Detail,scanning=false){
   const label=scanning?syncText('正在扫描…','Scanning…'):sync.state==='queued'?syncText('等待同步','Sync queued'):
     sync.state==='applying'?syncText('正在同步…','Syncing…'):syncText('同步工作区','Sync workspace')
   const hint=syncText('加入新文件，刷新副本中未修改的文件。冲突和删除保留副本。','Add new files and refresh unchanged copies. Keep local edits and deletions.')
-  return `<button type="button" data-do="syncWorkspace" title="${e(hint)}" ${waiting||scanning?'disabled':''}>${e(label)}</button>`+
-    (!waiting&&!scanning&&sync.revisit?btn('syncReview',syncText('重新核对已跳过项','Review skipped files')):'')
+  return `<span class="tabActions"><button type="button" class="tabAction" data-do="syncWorkspace" title="${e(hint)}" ${waiting||scanning?'disabled':''}>${e(label)}</button>`+
+    (!waiting&&!scanning&&sync.revisit?btn('syncReview',syncText('重新核对已跳过项','Review skipped files'),'','tabAction'):'')+'</span>'
 }
 export function workspaceSyncSuccess(sync:NonNullable<Detail['workspace_sync']>){
   if(sync.state!=='done'||sync.conflicts?.length||sync.skipped||sync.warnings||sync.unknown||sync.unsent||sync.review_required||sync.missing_count)return ''
@@ -173,7 +186,7 @@ export function taskSettings(d:Detail,scanning=false){
 const gateway=gatewayView({btn,e,pairs,tab,label,blank})
 export function identity(d:Detail) {
   const name=e(d.assistant_id && d.assistant_id!=='default'?d.assistant_id:label(d.role))
-  return `<h2><span class="assistantName" title="${name}">${name}</span> ${status(d.status,d.awaiting_input)}${persistentTag(d)}</h2><small>${d.bucket==='archive'?t('已归档')+' · ':d.bucket==='trash'?t('回收站')+' · ':''}${d.demo?t('本地演练')+' · 规则统计 · 未调用模型':e(label(d.provider))+' · '+e(d.model)+' · '+e(label(d.effort))} ${d.legacy?' · 旧版':''}</small>`
+  return `<h2><span class="assistantName" title="${name}">${name}</span> ${status(d.status,d.awaiting_input,d.paused,d.stuck?.level==='pause')}${persistentTag(d)}</h2><small>${d.bucket==='archive'?t('已归档')+' · ':d.bucket==='trash'?t('回收站')+' · ':''}${d.demo?t('本地演练')+' · 规则统计 · 未调用模型':e(label(d.provider))+' · '+e(d.model)+' · '+e(label(d.effort))} ${d.legacy?' · 旧版':''}</small>`
 }
 export function queueView(d:Detail,sentIds=new Set<string>()) {
   const entries=queue(d)
@@ -194,9 +207,17 @@ export function queueView(d:Detail,sentIds=new Set<string>()) {
 export function excludedNotice(x:Detail['excluded']){
   return x?`<p class="alert">部分文件未回收。受限 ${e(x.restricted)} 项，超出容量或数量 ${e(x.limits)} 项，读取失败 ${e(x.unreadable)} 项。未确认删除项。可先下载可用成果，终端在线时可让助手整理后重新提交。</p>`:''
 }
+const rejectReasonText:Record<string,string>={
+  policy_changed:'策略或授权已变化',deadline_exceeded:'超过任务时限',capability_denied:'工具能力未授权',
+  empty_or_duplicate_output:'上游返回空或重复内容',invalid_output_schema:'响应结构或工具协议异常',
+  response_too_large:'响应体积超过上限',effort_conflict:'推理强度与要求冲突',
+  model_unavailable:'所选模型不可用',rejected_unknown:'未分类本地拒绝'
+}
 export function banner(d:Detail,elapsed:number) {
   const notice=d.workspace_notice?`<div class="alert" role="status">${e(t(d.workspace_notice))}</div>`:''
-  return stagingBanner(d)+taskBanner(d,elapsed)+notice
+  const computeWarn=d.compute_warnings?.length?`<div class="alert" role="status">! ${e(d.compute_warnings.map(w=>(w.code==='gpu_fallback'?t('GPU 已回落为 CPU'):t('软件源已回落为离线'))+'（'+w.reason+'）').join(' · '))} ${tab('recovery')}</div>`:''
+  const rejectWarn=d.rejected_reason&&(d.status==='interrupted'||d.status==='failed')?`<div class="alert" role="status">! ${e(t('最近一次上游响应未通过本地检查'))}：${e(t(rejectReasonText[d.rejected_reason]??d.rejected_reason))} ${tab('recovery')}</div>`:''
+  return stagingBanner(d)+taskBanner(d,elapsed)+computeWarn+rejectWarn+notice
 }
 function taskBanner(d:Detail,elapsed:number) {
   if(d.can_upgrade&&!queue(d).length&&!d.paused&&!d.scope_conflict)
@@ -224,8 +245,18 @@ function taskBanner(d:Detail,elapsed:number) {
   if (d.scope_conflict)return `<div class="alert">${e(d.scope_conflict)} ${copy}${tab('permissions')}</div>`
   if (d.rebuild||d.recovery_files)return `<div class="alert">原终端已断开，${e(date((d.rebuild??d.recovery_files)!.at))} 保存了本地进度。${d.rebuild?.blocked?e(d.rebuild.blocked)+'。':''}${copy}${d.rebuild&&!d.rebuild.blocked?btn('rebuild','核对同站恢复'):''}${tab('recovery')}</div>`
   if (d.legacy) return '<div class="alert">旧版归档 · 只读查看</div>'
+  if (d.status==='awaiting_confirmation'&&!d.project_proposal) {
+    const risk=d.network==='public-search'?' · 已申请公开检索（public-search），请核对敏感信息':''
+    return `<div class="alert" role="status">待你确认后才会启动${e(risk)}。${btn('addRequest','定位确认区','','primary')} ${btn('cancel','取消草稿','','danger')}</div>`
+  }
   if (queue(d).some(m=>m.delivery_state==='uncertain'))return `<div class="alert">投递结果未知，请核对队首。 ${btn('showQueue','查看队列')}</div>`
-  if ((d.paused||d.status==='paused')&&!ended(d.status))return `<div class="alert">任务已暂停。恢复后请核对中断记录。 ${tab('recovery')}</div>`
+  if ((d.paused||d.status==='paused')&&!ended(d.status)){
+    if(d.stuck?.level==='pause'){
+      const steerBtn=!d.demo&&d.backend!=='sdk'?btn('resumeStuck','插话并继续','','primary'):''
+      return `<div class="alert" role="status">! ${e(d.stuck.hint)} ${steerBtn} ${d.capabilities?.resume===true?btn('pause','直接恢复','',steerBtn?'':'primary'):''} ${btn('cancel','终止任务','','danger')} ${btn('tab','查看诊断','recovery')}</div>`
+    }
+    return `<div class="alert">任务已暂停。恢复后请核对中断记录。 ${d.capabilities?.resume===true?btn('pause','继续任务','','primary'):''} ${tab('recovery')}</div>`
+  }
   const retry=waiting(d)
   if (retry)return gateway.alert(d,retry)
   if(d.tool_status?.reload?.state==='failed'&&!d.permission_notice&&!d.error&&d.tool_status.pending.length)
@@ -248,19 +279,28 @@ export function insights(d:Detail) {
   const u=d.usage, count=d.window??d.interactions, threshold=d.threshold??90
   const rules=isRecord(d.config_snapshot?.continuity)?d.config_snapshot.continuity:{}
   const byCount=rules.enabled!==false&&rules.interactions!==false
+  const totalUsed=typeof u.used==='number'&&Number.isSafeInteger(u.used)?u.used:undefined
+  const cachedUsed=typeof u.cached==='number'&&Number.isSafeInteger(u.cached)?u.cached:undefined
+  const inputUsed=typeof u.input==='number'&&Number.isSafeInteger(u.input)?u.input:undefined
+  const nonCachedUsed=d.execution_phase?.non_cached_tokens??(totalUsed!==undefined&&cachedUsed!==undefined?Math.max(0,totalUsed-cachedUsed):undefined)
+  const hitRatio=d.execution_phase?.cache_hit_ratio??(inputUsed&&cachedUsed!==undefined?cachedUsed/inputUsed:undefined)
+  const fmtTok=(n?:number)=>n!==undefined?n.toLocaleString('en-US'):'—'
   const next=d.status==='awaiting_confirmation'?'核对内容后，在对话中确认启动。':
     queue(d)[0]?.delivery_state==='uncertain'?'投递结果未知，请核对队首消息。':
-    d.paused||d.status==='paused'?'任务已暂停。':gateway.notice(d)||
+    d.paused||d.status==='paused'?(d.stuck?.hint?e(d.stuck.hint):'任务已暂停。'):gateway.notice(d)||
     (d.after_reply_id&&queue(d)[0]?.id===d.after_reply_id?'答复后自动发送，接管期间等待归还。':queue(d).length?'答复后展开消息队列，发送队首消息。':
       d.demo&&d.status==='answered'?'输入数字继续统计，或接管终端手动输入。':'')
-  return `${status(d.status,d.awaiting_input)}<p>${e(date(d.updated))} 更新</p>
-    ${next?`<h3>下一步</h3><p>${next}</p><div class="wrap">${queue(d).length?btn('showQueue','查看队列'):d.error||d.retry?tab('recovery'):tab('chat')}${d.files?.length?tab('changes'):''}</div>`:''}
+  return `${status(d.status,d.awaiting_input,d.paused,d.stuck?.level==='pause')}<p>${e(date(d.updated))} ${e(t('更新'))}</p>
+    ${next?`<h3>下一步</h3><p>${next}</p><div class="wrap">${queue(d).length?btn('showQueue','查看队列'):d.error||d.retry||d.stuck?tab('recovery'):tab('chat')}${d.files?.length?tab('changes'):''}</div>`:''}
     ${executionPhase(d)}${agentTree(d)}${taskResources(d)}
     <h3>交互项 <b>${e(count??'—')}${byCount?' / '+e(threshold):''}</b></h3>
     ${!byCount?'<small>'+(rules.enabled===false?'Relay 自动压缩已关闭':'按交互项压缩已关闭')+'</small>':''}
     ${byCount&&count!==undefined?`<progress max="${e(threshold)}" value="${e(count)}"></progress>`:''}
     <small>本窗口 · 累计 ${e(d.interactions??"—")} 项${d.reminder?" · 即将切换上下文":""}</small>
-    ${pairs([['逻辑轮',u.turns],[d.demo?'本地统计':'网络尝试',u.attempts],['重试',u.retries],['工具调用',u.tools],['总 Token',u.used===0&&u.input!==0&&u.output!==0?'—':u.used]])}
+    ${pairs([['逻辑轮',u.turns],[d.demo?'本地统计':'网络尝试',u.attempts],['重试',u.retries],['工具调用',u.tools],
+      ['总 Token',totalUsed===0&&u.input!==0&&u.output!==0?'—':fmtTok(totalUsed)],
+      ...(nonCachedUsed!==undefined?[['非缓存 Token',fmtTok(nonCachedUsed)] as [string,string]]:[]),
+      ...(typeof hitRatio==='number'&&Number.isFinite(hitRatio)?[['缓存命中率',(hitRatio*100).toFixed(1)+'%'] as [string,string]]:[])])}
     <h3>计划与进度</h3>${(d.plan??milestones(d)).slice(-4).map(t=>`<p class="step">${e(t)}</p>`).join('')||blank('尚无进度记录')}
     <h3>权限申请</h3>${d.approvals?.length?structured(d.approvals):tab('permissions')}
     <h3>会话操作</h3><div class="wrap">${tab('recovery')}${idle(d.status)?btn('close','保存并结束'):''}
@@ -346,16 +386,24 @@ function dependencyLinks(d:Detail){
   if(!deps?.items.length)return ''
   const policy=deps.requirement==='verified'?'核验通过':deps.requirement==='accepted'?'本人接受':'给出完整答复'
   const waiting=['queued','awaiting_confirmation'].includes(d.status)
+  const nodes=deps.items.map((row,i)=>{
+    const tone=row.reason==='dependency_failed'?'bad':row.reason?'warn':'live'
+    const state=row.reason==='dependency_failed'?'已停止':row.reason==='dependency_verified'?'待核验':
+      row.reason==='dependency_accepted'?'待本人接受':row.reason?'未完成':'已满足'
+    const rowStatus=row.paused&&!ended(row.status)?t(row.stuck?'已软暂停':'已暂停'):label(row.status)
+    return `<button type="button" class="dagNode dag-${tone}" data-do="job" data-arg="${e(row.id)}">
+      <strong>#${i+1} · ${e(row.id.slice(0,8))}</strong>
+      <small>${e(rowStatus)} · ${e(t(state))}${row.receipt?' · #'+e(row.receipt):''}</small></button>`
+  }).join('')
   return `<details class="entry" ${waiting?'open':''}>
     <summary>${deps.items.length} 个前置任务 · ${waiting?'等待条件':'启动条件'}为全部${e(policy)}</summary>
-    <small>仅控制启动顺序，未自动附加任何前置材料。以下显示前置任务的当前状态。</small>
+    <small>仅控制启动顺序，未自动附加任何前置材料。以下显示前置任务的依赖拓扑与当前状态。</small>
     ${deps.changed?'<p class="alert">放行依据已经变化，请等待调度重新核对。</p>':''}
-    ${deps.items.map((row,i)=>{
-      const state=row.reason==='dependency_failed'?'已停止':row.reason==='dependency_verified'?'待核验':
-        row.reason==='dependency_accepted'?'待本人接受':row.reason?'未完成':'已满足'
-      return `<div class="wrap peerLinks">${btn('job','前置任务 '+(i+1),row.id)}
-        <small>${e(row.id.slice(0,8))} · ${e(label(row.status))} · ${state}${row.receipt?' · 回执 #'+e(row.receipt):''}</small></div>`
-    }).join('')}
+    <div class="dagFlow" role="region" aria-label="${e(t('任务依赖关系'))}">
+      <div class="dagCol">${nodes}</div>
+      <div class="dagEdge" aria-hidden="true"><span class="dagArrow">→</span><small>${e(t(policy))}</small><span class="dagArrow">→</span></div>
+      <div class="dagTarget"><strong>${e(t('当前任务'))}</strong><small>${e(d.job_id.slice(0,8))} · ${e(label(d.status))}</small></div>
+    </div>
     ${d.status==='queued'?btn('schedule','查看等待原因'):''}</details>`
 }
 function persistentTag(d:Detail){
@@ -369,8 +417,9 @@ function taskFocus(d:Detail){
   const changed=changes?.count??d.collection?.changed??d.files?.length??0
   const elapsed=d.created?Math.max(0,Math.floor(((d.status==='running'?Date.now():new Date(d.updated).getTime())-Date.parse(d.created))/60000)):0
   const stats=[elapsed>0?t('已用时')+' '+elapsed+' '+t('分钟'):'',changed?changed+' '+t('个文件有变更'):''].filter(Boolean).join(' · ')
+  const showChanges=!!(changes||changed>0||d.patch||d.manifest||d.status!=='failed')
   return '<div class="taskFocus">'+(stats?'<small>'+stats+'</small>':'')+
-   '<div class="wrap">'+(!ended(d.status)?btn('addRequest','追加要求'):'')+btn('tab',changes?previewAction():'查看成果','changes')+
+   '<div class="wrap">'+(!ended(d.status)?btn('addRequest','追加要求'):'')+(showChanges?btn('tab',changes?previewAction():'查看成果','changes'):'')+
    (d.collection?.pending?btn('collection','核对回收','inspect:0'):'')+'</div></div>'
 }
 function chat(d:Detail,lines:Line[]) {
@@ -406,7 +455,7 @@ function chat(d:Detail,lines:Line[]) {
     ${decisionLine(d)}
     ${d.partial_text?`<details class="fragment"><summary>中断片段 · 未完成</summary>${pre(d.partial_text)}</details>`:''}
     ${d.preview_text?`<section class="preview"><h3>实时预览 · 尚未提交</h3>${answerText(d.preview_text,'preview')}</section>`:''}
-    ${!d.preview_text && active(d.status) && d.status!=='awaiting_confirmation'?`<p class="step">${e(milestones(d).at(-1)??label(d.status))}</p>`:''}`
+    ${!d.preview_text && active(d.status) && !d.paused && d.status!=='awaiting_confirmation'?`<p class="step">${e(milestones(d).at(-1)??label(d.status))}</p>`:''}`
 }
 export function diffView(patch:string,layout:Layout='line-by-line') {
   const shown=numberedDiff(patch,layout)

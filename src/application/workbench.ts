@@ -50,15 +50,15 @@ import {localMemoryAction} from '../memory/index.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
-import {clean,config,fail,profileIssue,localExtensionAction,localPermissionAction,localConfigAction} from '../policy.js';
+import {clean,config,checkText,fail,profileIssue,localExtensionAction,localPermissionAction,localConfigAction} from '../policy.js';
 import {action} from '../interfaces/actions.js';
 import {notifications} from '../interfaces/wait.js';
-import {messages,settleMessage,read,status,dir,readTerminalSnapshot,access,snapshot,instructions,factsSince,cancelled,UUID,type RecordJob} from '../state.js';
+import {messages,settleMessage,read,status,dir,readTerminalSnapshot,access,snapshot,instructions,factsSince,cancelled,enqueue,UUID,type RecordJob} from '../state.js';
 import {deskRecords} from '../sessions/tasks.js';
 import {recordState} from '../storage/history.js';
 import {historyDelta,localHistory,pendingCleanup} from './history.js';
 import {backupSite,transferPreview} from '../handoff.js';
-import {capabilities} from '../orchestration/control.js';
+import {capabilities,request as controlRequest} from '../orchestration/control.js';
 import {paused} from '../orchestration/scheduler.js';
 import {windowCount,threshold} from '../context/index.js';
 import {interruptJob,runtimeCapabilities,steerJob} from '../runtime/connections.js';
@@ -75,17 +75,26 @@ import {localImages} from './images.js';
 import {renderAction} from './render.js';
 import {computeUsage} from '../orchestration/compute.js';
 import {localSandbox,sandboxSettings} from './sandbox.js';
+import {diskUsage,pruneSchema,pruneStorage} from './disk.js';
+import {doctorReport} from './doctor.js';
+import {computeWarnings} from '../runtime/task-resources.js';
 
 export function listJobs(offset=0,limit=60,view:unknown='main',after?:number){
  if(!Number.isSafeInteger(limit)||limit<1||limit>200)fail('分页数量无效');
  const bucket=validator.enum(['main','archive','trash']).parse(view);
  const delta=historyDelta(after);
  const rows=deskRecords(limit+1,offset,bucket),budget=readBudgetAt(state),sites=budget?.sites;
- const jobs=rows.slice(0,limit).map(r=>({id:r.id,project:projectOf(r),assistant_id:r.assistant_id,from:r.from,handoff:r.handoff,
-  event:r.event,bucket:r.bucket,record_version:r.record_version,
-  title:clean(r.job.task).slice(0,110),provider:r.provider,model:r.model,role:r.job.role,effort:r.job.effort,
-  awaiting_input:r.status==='interrupted'&&!!r.pid&&r.context?.awaitingInput===true&&!cancelled(r.id),
-  status:cancelled(r.id)?'cancelled':r.status,updated:r.updated,created:r.created,tokens:r.meter.used,reply:r.reply??0}));
+ const jobs=rows.slice(0,limit).map(r=>{
+  const non_cached=typeof r.meter.used==='number'&&typeof r.meter.cached==='number'?Math.max(0,r.meter.used-r.meter.cached):undefined;
+  const cache_hit_ratio=typeof r.meter.input==='number'&&r.meter.input>0&&typeof r.meter.cached==='number'?Number((r.meter.cached/r.meter.input).toFixed(3)):undefined;
+  const changed=typeof r.result?.count==='number'&&r.result.count>0?r.result.count:undefined;
+  return {id:r.id,project:projectOf(r),assistant_id:r.assistant_id,from:r.from,handoff:r.handoff,
+   event:r.event,bucket:r.bucket,record_version:r.record_version,
+   title:clean(r.job.task).slice(0,110),provider:r.provider,model:r.model,role:r.job.role,effort:r.job.effort,
+   awaiting_input:r.status==='interrupted'&&!!r.pid&&r.context?.awaitingInput===true&&!cancelled(r.id),
+   paused:paused(r.id),stuck:r.context?.stuck?.level==='pause'||undefined,
+   status:cancelled(r.id)?'cancelled':r.status,updated:r.updated,created:r.created,tokens:r.meter.used,non_cached,cache_hit_ratio,changed,reply:r.reply??0};
+ });
  const defaults=rehearsal?undefined:sandboxSettings();
  return {demo:rehearsal,compute_defaults:defaults?{memory_gib:defaults.memory_gib,cpu_percent:defaults.cpu_percent??200,cpu_auto:!!defaults.cpu_auto}:undefined,workspaces:rehearsal?undefined:allWorkspaces().map(publicWorkspace),storage:rehearsal?undefined:{folder:dataRoot,fallback:storageSettings().fallback},profile_issue:profileIssue,jobs,bucket,...delta,cleanup:bucket==='trash'?pendingCleanup():undefined,
   hasMore:rows.length>limit,roles:Object.keys(config.roles),finite_token_pool:budget?.tokens!==undefined,
@@ -116,15 +125,18 @@ export function describe(id:string,live:boolean,r=read(id),includeInputs=false){
   try{files=sealedArtifacts(r)}
   catch{files=undefined;export_error='无法核对完整成果清单，请检查本地存储'}
  }
- return {...status(r),recovery:r.status==='interrupted'?recoveryInfo(r):undefined,collection:collectionSummary(r),persistent:persistentInfo(r),...recordState(store(),id),live_key:liveKey(r,live),demo:rehearsal,command:undefined,assistant_id:r.assistant_id,task:r.job.task,role:r.job.role,tools:effective.tools,network:effective.network,
-  ...(live?{can_reopen:false}:reopenInfo(r)),workspace_sync:workspaceSyncInfo(r),process_settings:processSummary(r),copy_report:r.context?.copyReport,
-  project:projectOf(r),bundle:r.job.bundle,project_proposal:pendingProposal(r),can_bind:!rehearsal&&!live&&canBindDraft(r)&&staged?.size===0,dependencies:dependencySummary(r),instruction_files:r.context?.extensions?.resources,instruction_issue:notesIssue,
+ const safe=<T>(fn:()=>T):T|undefined=>{try{return fn()}catch{return undefined}};
+ const rejected_reason=r.timing?.recent?.slice().reverse().find(s=>s.reason_code)?.reason_code;
+ return {...status(r),recovery:r.status==='interrupted'?safe(()=>recoveryInfo(r)):undefined,collection:safe(()=>collectionSummary(r)),persistent:safe(()=>persistentInfo(r)),...recordState(store(),id),live_key:liveKey(r,live),demo:rehearsal,command:undefined,assistant_id:r.assistant_id,task:r.job.task,role:r.job.role,tools:effective.tools,network:effective.network,
+  ...(live?{can_reopen:false}:safe(()=>reopenInfo(r))),workspace_sync:safe(()=>workspaceSyncInfo(r)),process_settings:safe(()=>processSummary(r)),copy_report:r.context?.copyReport,
+  stuck:r.context?.stuck,compute_warnings:safe(()=>computeWarnings(r)),rejected_reason,
+  project:projectOf(r),bundle:r.job.bundle,project_proposal:pendingProposal(r),can_bind:!rehearsal&&!live&&canBindDraft(r)&&staged?.size===0,dependencies:safe(()=>dependencySummary(r)),instruction_files:r.context?.extensions?.resources,instruction_issue:notesIssue,
   scope_conflict:staged||r.pid||r.context?.restorable||recovery?siteIssue(r)??projectAccess(r).issue??scopeConflict(r.job,r.provider)??notesIssue:undefined,
-  recovery_files:!live?recoveryFilesInfo(r):undefined,
-  rebuild:recovery?{...recovery,blocked:rebuildBlock(r)}:undefined,
+  recovery_files:!live?safe(()=>recoveryFilesInfo(r)):undefined,
+  rebuild:recovery?{...recovery,blocked:(()=>{try{return rebuildBlock(r)}catch{return '无法核对恢复条件，请刷新'}})()}:undefined,
   command_review:commandReview(r,effective.command_review,!!staged),
   sandbox:!rehearsal&&staged?{...sandboxSettings(),...r.compute}:undefined,
-  changes:currentChanges(r),
+  changes:safe(()=>currentChanges(r)),
   inputs:staged?inputManifest(staged):undefined,revision:r.revision,scope:r.job.classification,level:access(effective),live,restorable:!!r.context?.restorable&&!r.pid,queue:messages(id),paused:paused(id),capabilities:capabilities(r),turnId:runtime.turnId,
   window:windowCount(r),threshold:threshold(r),reminder:r.context?.reminder,
   terminal_snapshot:live?undefined:readTerminalSnapshot(id),partial_text:r.partial_text,
@@ -140,6 +152,24 @@ export function describe(id:string,live:boolean,r=read(id),includeInputs=false){
 
 export async function deskAction(q:any){
  const {action:name,...args}=q;
+ if(name==='local_resume_stuck'){
+  const input=validator.strictObject({job_id:validator.string().regex(UUID),
+   message:validator.string().trim().min(1).max(8000),operation_id:validator.string().regex(UUID),
+   expected_version:validator.number().int().nonnegative()}).parse(args);
+  const prior=read(input.job_id);
+  if(prior.backend==='sdk'||rehearsal)fail('当前任务不支持插话解除软暂停');
+  if(cancelled(prior.id)||['cancelled','closed','failed','awaiting_confirmation'].includes(prior.status))
+   fail('当前状态无法继续');
+  if(input.expected_version!==prior.event)fail('任务版本冲突，请刷新');
+  checkText(input.message);
+  const message_id=enqueue(prior.id,input.message,input.operation_id,input.expected_version);
+  const afterEnqueue=read(prior.id);
+  if(paused(prior.id))controlRequest(prior.id,'resume',randomUUID(),afterEnqueue.event!);
+  const latest=read(prior.id);
+  if(latest.status==='interrupted'&&!latest.pid)requestRecovery(prior.id,true);
+  const final=read(prior.id);
+  return {ok:true,job_id:prior.id,message_id,resumed:true,status:final.status,event:final.event};
+ }
  if(name==='local_continue'){
   const input=validator.strictObject({job_id:validator.string().regex(UUID),
    message:validator.string().trim().min(1).max(8000),operation_id:validator.string().regex(UUID).optional(),
@@ -222,6 +252,22 @@ export async function deskAction(q:any){
   return 'items' in value?{...value,builtins:builtinCatalog()}:value;
  }
  if(name==='local_config')return localConfigAction(args);
+ if(name==='local_disk'){
+  if(rehearsal)fail('本地演练模式不提供本机磁盘清理');
+  const op=validator.enum(['usage','prune']).parse(args?.op??'usage');
+  if(op==='usage'){
+   validator.strictObject({op:validator.literal('usage').optional()}).parse(args??{});
+   return diskUsage();
+  }
+  const {op:_,params,...top}=args??{};
+  if(params!==undefined&&Object.keys(top).length)fail('参数不能同时放在 params 和顶层字段');
+  return pruneStorage(pruneSchema.parse(params!==undefined?params:top));
+ }
+ if(name==='local_doctor'){
+  const parsed=validator.strictObject({sandbox:validator.boolean().optional()}).parse(args??{});
+  if(rehearsal)return {healthy:true,version:'2.6.0',demo:true,runtime:{node:process.versions.node,node_ok:true,platform:process.platform}};
+  return doctorReport({sandbox:parsed.sandbox});
+ }
  if(name==='conversation'){
   const through=args.through_event;
   if(through!==undefined&&(!Number.isSafeInteger(through)||through<0))fail('历史版本无效');

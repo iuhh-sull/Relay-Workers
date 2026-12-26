@@ -14,12 +14,12 @@ const env=await fixture(`
  export {channelStats,usageDetails} from './src/interfaces/usage.ts';
  export {action} from './src/interfaces/actions.ts';
  export {clientFor,observeSdk} from './src/gateway.ts';
- export {config} from './src/policy.ts';
+ export {config,WorkerError} from './src/policy.ts';
  export {interactiveRelay} from './src/relay.ts';
  export {classify,Failure} from './src/limits.ts';
 `);
 const {CircuitRequest,MemoryCircuits,shared,accounting,windowUsage,closeWindows,recordTiming,
- recordUsage,recover,openResponse,channelStats,usageDetails,classify,Failure}=env.api;
+ recordUsage,recover,openResponse,channelStats,usageDetails,classify,Failure,WorkerError}=env.api;
 after(()=>{shared.close();closeWindows();env.close()});
 const start=Date.UTC(2026,11,15,12);
 const invoke=promisify(execFile);
@@ -369,4 +369,24 @@ test('等待恢复名额时本机照常复查，每个连续的范围只写一�
   assert.equal(row.timing.recent.at(-1).wait_ms,60000);
   assert.equal(count,2);
  }finally{site.release();model.release()}
+});
+
+test('非瞬时拒绝记录脱敏 reason_code，且不泄露原始错误文本或凭据',async()=>{
+ const cases=[
+  ['policy_changed',Object.assign(new Error('secret-token-123'),{name:'CapabilityDenied',reason:'changed'})],
+  ['capability_denied',Object.assign(new Error('secret-token-456'),{name:'CapabilityDenied',reason:'scope'})],
+  ['empty_or_duplicate_output',new WorkerError('上游响应未提供可用正文 secret-xyz')],
+  ['response_too_large',new WorkerError('响应数据过大超过上限')],
+  ['effort_conflict',new WorkerError('上游推理强度冲突，未交给客户端')],
+  ['deadline_exceeded',new WorkerError('超过任务时限')],
+  ['rejected_unknown',new Error('completely arbitrary private detail https://internal.local/x')]
+ ];
+ for(const [expected,err] of cases){
+  const {opts,samples}=setup('reject-'+expected);
+  await assert.rejects(recover(opts,async()=>{throw err}));
+  assert.equal(samples.length,1,expected);
+  assert.equal(samples[0].retry_decision,'rejected',expected);
+  assert.equal(samples[0].reason_code,expected,expected);
+  assert.doesNotMatch(JSON.stringify(samples[0]),/secret-token|secret-xyz|private detail|internal\.local/);
+ }
 });

@@ -12,6 +12,7 @@ import {checkEffort,modelLevels,nativePersistent,nativeUltra,validEffort} from '
 import {nativeRequest,receivedSummary} from './context/native.js';
 import {requestTools,clientTool,reserveCalls} from './providers/output.js';
 import {repeatedFailure,toolFeedback} from './providers/tool-feedback.js';
+import {detectStuck,type StuckSignal} from './providers/stuck-detector.js';
 import type {Permit} from './providers/box-adapter.js';
 import {codeEntries,declared} from './providers/declarations.js';
 import {activeNames,describeTools,scopedJob,type LiveTools} from './permissions/toolset.js';
@@ -31,6 +32,7 @@ export type RelayHooks={
  stopRetry?:AbortSignal,retryState?:(notice?:RetryNotice)=>void,
  signalPhase?:(phase:ResponsePhase)=>void,
  authorize?:()=>void,preview?:(s:string)=>void,
+ onStuck?:(signal:StuckSignal)=>boolean|void,
  agent?:{name:string,turns:number,used:number,reported?:true,input?:number,cached?:number,output?:number},
  beforeCommit?:()=>void,
  committed?:(input:any[],output:any[],permits:Permit[],denials?:ToolDenial[])=>void,
@@ -125,6 +127,19 @@ export function interactiveRelay(record:RecordJob,client:OpenAI,signal:AbortSign
    if(hint){
     v.input.push({role:'developer',content:[{type:'input_text',text:hint}]});
     if(!r.activity.includes(hint))note(r,hint);
+   }
+   const cont=r.context?.configSnapshot?.continuity??j.continuity;
+   const stuck=detectStuck(v.input,{enabled:cont?.stuck_detection,threshold:cont?.stuck_threshold});
+   if(stuck){
+    (r.context??={}).stuck={...stuck,at:clock.now()};
+    if(!r.activity.includes(stuck.hint))note(r,stuck.hint);
+    if(stuck.level==='pause'&&hooks.onStuck?.(stuck)===true){
+     signal.throwIfAborted();
+     fail(stuck.hint);
+    }
+    if(!hint)v.input.push({role:'developer',content:[{type:'input_text',text:stuck.hint}]});
+   }else if(r.context?.stuck){
+    delete r.context.stuck;
    }
   }
   const effort=v.reasoning?.effort;

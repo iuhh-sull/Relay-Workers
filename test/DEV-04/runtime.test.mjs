@@ -9,9 +9,12 @@ import {setImmediate as tick} from 'node:timers/promises';
 const scratch=fs.mkdtempSync(path.join(tmpdir(),'relay-runtime-'));
 after(()=>{closeStorage();fs.rmSync(scratch,{recursive:true,force:true})});
 const mocked={
- 'runtime/workspace-sync':`export const applyWorkspaceSync=async()=>{}`,
+ 'auto-workspace':`export const boundWorkspace=()=>({mode:'auto'}),workspaceIssue=()=>{},messageWorkspace=()=>{}`,
+ 'runtime/workspace-sync':`export const applyWorkspaceSync=async()=>{},workspaceSyncSummary=()=>({available:true}),
+  refreshBeforeTurn=async()=>globalThis.sim.refresh()`,
  'application/recovery-policy':`export const recoveryPolicy=()=>({save_copy:false}),automaticRecovery=()=>true`,
- 'application/collection':`export const finishCollection=()=>{}`,
+ 'application/collection':`export const finishCollection=()=>{},
+  collectAfterCommand=async(r,base,collect,ready)=>{if(ready())await collect()}`,
  'orchestration/leases':`
   export class CapacityBusy extends Error{};export const leaseProbe=()=>()=>{},tryTurn=()=>globalThis.sim.tryTurn?globalThis.sim.tryTurn():()=>{},
   running=()=>true,checkLease=()=>{},reserveTurn=()=>{},clearTurn=()=>{}`,
@@ -22,7 +25,7 @@ const mocked={
   inventory=r=>r.context?.toolRuntime,toolInventory=()=>({}),availableFrom=()=>[],getLocal=()=>{},setLocal=()=>{},
   liveTools=()=>({version:0,available:{run:'off'}}),toolPolicy=()=>({version:0,choice:{run:'off'}}),
   maximum=()=>({}),intersect=x=>x`,
- 'runtime/delivery-note':`export const deliveryNote=async()=>{}`,
+ 'runtime/delivery-note':`export const deliveryNote=async()=>{if(globalThis.sim.noteError)throw Error('delivery note')}`,
  'permissions/assistant':`export const scopeConflict=()=>globalThis.sim.restricted?'助手上限':undefined,
   enforceCeiling=()=>{if(scopeConflict())throw Error('助手上限')}`,
  'config/paths':`export const state=${JSON.stringify(scratch)},dataRoot=state,root=state,storageSettings=()=>({}),requireCurrentLocation=()=>{},onLocationChange=()=>{}`,
@@ -49,24 +52,27 @@ const mocked={
  completeRollover=r=>{r.generation++;r.interactions=0;r.meter.handoffs++}`,
  box:`export class Box {
  async info(){return {image:'default',image_revision:'image.fixture',available:['codex','codex-code-mode-host']}}
- async stage(){} async collect(){return new Map()}
+ async stage(){} async collect(mode){if(mode==='checkpoint')globalThis.sim.checkpoint();return new Map()}
  async ask(q){return globalThis.sim.ask(q)}
  async close(){globalThis.sim.closed=true}
  }`
 };
 const result=await build({platform:'node',format:'esm',bundle:true,write:false,
- stdin:{resolveDir:process.cwd(),contents:['attend','runtime/execution','runtime/frames','runtime/app-server','runtime/rollover','terminal/index','storage/database']
+ stdin:{resolveDir:process.cwd(),contents:['attend','runtime/command-refresh','runtime/execution','runtime/frames','runtime/app-server','runtime/rollover','terminal/index','storage/database']
  .map(p=>"export * from './src/"+p+".ts'").join('\n')},
  plugins:[{name:'local-only',setup(build){
   build.onResolve({filter:/\/task-policy\.js$/},()=>({path:'policy',namespace:'mock'}));
+  build.onResolve({filter:/\/workspaces\.js$/},({importer})=>{
+   if(['active.ts','command-refresh.ts'].includes(path.basename(importer)))return {path:'auto-workspace',namespace:'mock'}
+  });
   build.onResolve({filter:/\.js$/},({path:p})=>{
-   const key=p==='./paths.js'?'config/paths':p.replace(/^(?:\.\.?\/)+/,'').slice(0,-3);
+   const key=p==='./workspace-sync.js'?'runtime/workspace-sync':p==='./paths.js'?'config/paths':p.replace(/^(?:\.\.?\/)+/,'').slice(0,-3);
    if(Object.hasOwn(mocked,key))return {path:key,namespace:'mock'}
   });
   build.onLoad({filter:/.*/,namespace:'mock'},({path:p})=>({contents:mocked[p]}))
  }}]});
 const {closeStorage,ControlLease,ScreenBuffer,TerminalFilter,KeyBuffer,ExecutionGuard,Frames,AppServer,
- prepareSession,handoffPrompt,attend}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].contents).toString('base64'));
+ prepareSession,handoffPrompt,CommandRefresh,attend}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].contents).toString('base64'));
 const encode=s=>Buffer.from(s).toString('base64');
 const request=(input,extra={})=>({headers:{},body:encode(JSON.stringify({model:'model',reasoning:{effort:'persistent'},stream:true,input,...extra}))});
 const user=content=>({role:'user',content});
@@ -328,13 +334,69 @@ test('首次请求前异常退出仅重启一次，不重放首轮',async()=>{
  assert.equal(s.sends.length,1);
  assert.equal(s.r.status,'completed',s.r.error)
 });
-test('保存失败保留现场，明确结束时重试保存，不重跑请求',async()=>{
- const s=fixture();s.saveError=true;
+function commandEvents(id,code){
+ const event={execution_id:id.repeat(32),tool:'run'};
+ return [{...event,state:'started'},{...event,state:'finished',code,timeout:false,result_sha256:'f'.repeat(64)}];
+}
+
+for(const failedFirst of [true,false])test('同一 PTY 混合回执阻止本轮提前回收，下一轮成功命令恢复回收，失败先到 '+failedFirst,async t=>{
+ const s=fixture(),scans=[],captures=[];
+ let now=Date.now();
+ t.mock.method(Date,'now',()=>now);
+ s.r.interactions=0;
+ s.r.context={workspaceVersion:1};
+ s.r.job.bundle='project';
+ s.refresh=()=>scans.push(s.sends.length);
+ s.checkpoint=()=>captures.push(s.sends.length);
+ const first=commandEvents('a',1),second=commandEvents('b',0);
+ const mixed=failedFirst?[...first,...second]:[...second,...first];
+ s.response=async({r,input,hooks})=>{
+  const n=s.sends.length;
+  hooks.committed(input,n%2?[{...call,call_id:'tool'+n}]:[]);
+  if(n%2===0)r.summary='done';
+ };
+ s.next=q=>{
+  const n=s.sends.length;
+  if(n===2&&s.r.status==='answered'){
+   fs.rmSync(path.join(s.folder,'finish'),{force:true});
+   now+=3000; // clear the per-PTY scan cooldown
+   return {request:request([user('next')])};
+  }
+  if(n%2&&q.frames.some(f=>f.end)){
+   const call_id='tool'+n;
+   return {events:n===1?mixed:commandEvents('c',0),request:request([{...call,call_id},{...output,call_id}])};
+  }
+  return {};
+ };
+ await play(s);
+ assert.equal(s.r.status,'completed',s.r.error);
+ assert.equal(s.r.reply,2);
+ assert.equal(s.ops.filter(op=>op==='open').length,1);
+ assert.deepEqual(scans,[1,3]);
+ assert.deepEqual(captures,[3]);
+});
+
+test('终端中断导出部分成果不结束命令刷新轮次',async t=>{
+ const finish=t.mock.method(CommandRefresh.prototype,'finishTurn');
+ const s=fixture();
+ s.response=async({input,hooks})=>hooks.committed(input,[]);
+ s.next=q=>q.frames.some(f=>f.end)?{events:commandEvents('a',1),finished:true,code:0}:{};
+ await play(s);
+ assert.equal(s.r.result.partial,true);
+ assert.equal(s.r.reply,undefined);
+ assert.equal(finish.mock.callCount(),0);
+});
+
+for(const failure of ['saveError','noteError'])test('保存失败保留现场，明确结束时重试保存，不重跑请求 '+failure,async t=>{
+ const finish=t.mock.method(CommandRefresh.prototype,'finishTurn');
+ const s=fixture();s[failure]=true;
  s.next=()=>{
-  if(s.r.result?.export_error){s.saveError=false;s.mark('finish')}
+  if(s.r.result?.export_error){s.beforeRetry=finish.mock.callCount();s[failure]=false;s.mark('finish')}
   return {}
  };
  await play(s);
  assert.equal(s.r.status,'completed',s.r.error);assert.equal(s.sends.length,1);
- assert.ok(s.history.some(r=>r.status==='interrupted'&&r.result?.partial))
+ assert.ok(s.history.some(r=>r.status==='interrupted'&&r.result?.partial));
+ assert.equal(s.beforeRetry,0);
+ assert.equal(finish.mock.callCount(),1);
 });

@@ -8,7 +8,8 @@ export type Bucket='main'|'archive'|'trash'
 export type Job = {
   id:string; title:string; status:string; role:string; provider:string; model:string
   event?:number; bucket?:Bucket; record_version?:number
-  awaiting_input?:boolean; updated:string|number; project?:string; assistant_id?:string; effort?:string; demo?:boolean
+  awaiting_input?:boolean; paused?:boolean; stuck?:boolean; updated:string|number; project?:string; assistant_id?:string; effort?:string; demo?:boolean
+  tokens?:number; non_cached?:number; cache_hit_ratio?:number; changed?:number
 }
 export type StorageSummary={folder:string;fallback?:'occupied'|'space'|'unavailable'}
 export type WorkspaceAccess='read'|'write'|'exec'
@@ -40,6 +41,9 @@ export type RetryNotice={
 export type Detail = Omit<Job,'id'|'title'> & GatewayFlags & {
   changes?:import('../../shared/change-preview.js').ChangePreview
   execution_phase?:import('../../shared/execution-phase.js').ExecutionPhase
+  stuck?:{level:'nudge'|'pause',pattern:string,count:number,tool:string,hint:string,at?:number}
+  compute_warnings?:{code:'gpu_fallback'|'packages_fallback',requested:true,applied:false,reason:string}[]
+  rejected_reason?:string
   compute?:Compute;applied_compute?:Applied;resources?:ResourceSample;agents?:AgentReport
   oom?:{at:number,memory_gib?:number,attempted:boolean,checkpoint?:number}
   collection?:import('./collection.js').CollectionSummary
@@ -74,7 +78,7 @@ export type Detail = Omit<Job,'id'|'title'> & GatewayFlags & {
   manifest?:string;partial_manifest?:string;excluded?:Exclusions;artifacts_enabled?:boolean
   decision?:{decision:'accepted'|'changes_requested';event:number;reply:number;at:string;proof:string}
   recorded_check?:{event:number;at:string;digest:string;verified:boolean;tests_passed:boolean}
-  dependencies?:{requirement:string;changed:boolean;items:{id:string;status:string;reason?:string;reply:number;receipt?:number}[]}
+  dependencies?:{requirement:string;changed:boolean;items:{id:string;status:string;reason?:string;reply:number;receipt?:number;paused?:boolean;stuck?:boolean}[]}
   previous_stage?:{id:string;reply:number}
   next_stages?:{id:string;reply:number;assistant_id:string;provider:string;role:string;current:boolean;status:string}[]
   review_of?:{id:string;reply:number}
@@ -142,7 +146,8 @@ export async function post<T=Data>(route:Route, body:Data={}, upload?:Blob, canc
     route==='action'&&(body.action==='local_workspace'||body.action==='local_workspace_sync'||body.action==='local_collection')?(body.op==='pick'?190000:3600000):
     route==='action'&&['local_rebuild_preview','local_reopen'].includes(String(body.action))||route==='rebuild'||route==='recover'?3600000:
     route==='attach'?180000:
-    route==='action'&&['local_environment','local_site_catalog'].includes(String(body.action))?40000:15000)
+    route==='action'&&body.action==='local_disk'?(body.op==='prune'?300000:60000):
+    route==='action'&&['local_environment','local_doctor','local_site_catalog'].includes(String(body.action))?40000:15000)
   let response:Response,result:unknown
   try {
     response=await fetch('./'+route,{

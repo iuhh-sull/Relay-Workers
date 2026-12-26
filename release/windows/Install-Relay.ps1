@@ -10,7 +10,7 @@ $codexHome=if($env:CODEX_HOME){$env:CODEX_HOME}else{Join-Path ([Environment]::Ge
 $cache=Join-Path $codexHome 'plugins/cache/relay-local-v2/relay-workers'
 $market=Join-Path $store 'relay-local-v2'
 
-Write-Host 'Relay Workers 2.5.0 · 首次安装'
+Write-Host 'Relay Workers 2.6.0 · 首次安装'
 Write-Host '仅在缺少基础镜像时从 Ubuntu 官方源和 npm 下载工具及 Linux Codex CLI，存放在 WSL 用户目录 ~/.local/share/relay-workers-v2。'
 Write-Host '在当前用户的 Codex 中注册本地插件和 MCP，然后打开工作台。不会安装系统依赖或填写站点凭据。'
 foreach($file in @($manage,$open,(Join-Path $plugin 'sandbox/images.py'),(Join-Path $plugin 'SHA256SUMS'))){
@@ -22,7 +22,7 @@ $manifest=Join-Path $market 'plugins/relay-workers/.codex-plugin/plugin.json'
 $registeredVersion=if(Test-Path -LiteralPath $manifest -PathType Leaf){
  (Get-Content -LiteralPath $manifest -Raw -Encoding utf8 | ConvertFrom-Json).version
 }
-$priorVersions=@('2.4.2','2.4.1','2.4.0','2.3.1')
+$priorVersions=@('2.5.0','2.4.2','2.4.1','2.4.0','2.3.1')
 if($registeredVersion -in $priorVersions -or ($priorVersions | Where-Object { Test-Path -LiteralPath (Join-Path $cache $_) })){
  # PowerShell reformats exception text to fit the console width. Keep
  # copyable commands on separate lines even when stderr is redirected.
@@ -34,7 +34,7 @@ if($registeredVersion -in $priorVersions -or ($priorVersions | Where-Object { Te
 '@)
  throw '检测到 Relay Workers 旧版文件，未覆盖。'
 }
-if((Test-Path -LiteralPath $market) -and $registeredVersion -cne '2.5.0'){
+if((Test-Path -LiteralPath $market) -and $registeredVersion -cne '2.6.0'){
  throw '本地市场已有其他版本或无法确认来源，已保留原目录。请先按 MIGRATION.md 核对旧安装。'
 }
 # Reject an unowned market before preparing the WSL image, even without a plugin cache.
@@ -57,7 +57,7 @@ $reuse=(Test-Path -LiteralPath $cache) -and @(Get-ChildItem -LiteralPath $cache 
 if($reuse){
  try{& $manage -Action Check | Out-Null}
  catch{throw "已保留现有插件。请按 MIGRATION.md 核对市场、缓存和 MCP。$($_.Exception.Message)"}
- Write-Host '已核验并复用 2.5.0 插件。'
+ Write-Host '已核验并复用 2.6.0 插件。'
 }
 
 Write-Host '[2/3] 检查 Ubuntu WSL2 基础镜像'

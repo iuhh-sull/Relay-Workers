@@ -48,7 +48,7 @@ function fields(s:State){
   <details><summary>${text('提醒与空闲休眠','Reminders and auto-sleep')}</summary>
    <small>${text('达到提醒值后终端继续运行。填 0 可关闭对应提醒。','The terminal stays open when a reminder is reached. Enter 0 to turn it off.')}</small>
    <p>${text('已用','Used')} · ${e(s.turns)} ${text('轮','turns')} · ${e(s.used)} Tokens</p>
-   <div class="grid">${num('max_turns',0,100000)}${num('token_budget',0,50000000)}${num('timeout',0,604800)}</div>
+   <div class="grid">${num('max_turns',0,100000)}${num('token_budget',0,1000000000)}${num('timeout',0,604800)}</div>
    <small>${text('修改时间提醒后，从新设置生效时重新计时。','The timer restarts when the new setting takes effect.')}</small>
    <label><input type="checkbox" name="idle" ${v.idle?'checked':''}>${labels.idle}</label>
    ${num('idle_minutes',1,10000)}
@@ -69,7 +69,7 @@ export async function processSettingsDialog(d:Detail,dialog:Dialog,refresh:()=>v
  }
  const limits=s.reopen_limits
  if(limits?.length){
-  const labels=names(),max={timeout:604800,max_turns:100000,token_budget:50000000}
+  const labels=names(),max={timeout:604800,max_turns:100000,token_budget:1000000000}
   const fields=limits.map(key=>{
    const min=1+Math.max(s.current[key],key==='max_turns'?s.turns:key==='token_budget'?s.used:0)
    return `<label>${labels[key]} · ${text('原提醒值','Previous reminder')} ${e(s.current[key])}

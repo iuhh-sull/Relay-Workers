@@ -1,4 +1,5 @@
 import {mountImportTree} from './import-tree.js'
+import {writebackSharingHint} from './collection.js'
 import {computeFields,mountCompute,tr} from './compute-fields.js'
 import {persistentOptions} from './workflow-view.js'
 import {capacityFields,mountCapacity} from './workspace-capacity.js'
@@ -11,10 +12,11 @@ import {btn,e} from './view.js'
 import {locale,localize,t} from './i18n.js'
 import {accessLabels,amount,modeLabels,option,previewMarkup,skippedNotice,startLabel,summary,type ProjectPreview,type ProjectSkip} from './workspace-view.js'
 
-type Workspace=WorkspaceSummary&{folder:string,destination:string,identity:string,notes:string[],include?:string,ignore:string,file_scope?:string[]}
+type Workspace=WorkspaceSummary&{delegate_mask?:boolean,folder:string,destination:string,identity:string,notes:string[],include?:string,ignore:string,file_scope?:string[]}
 type List={items:Workspace[],bundles:string[],can_pick:boolean,sites:{provider:string,host:string,destination:string}[]}
 type Assistant={assistant_id:string,ceiling?:{policy?:{max_access:string,providers?:string[],public_search?:boolean}}}
-type Receipt={bundle:string,version:number,count:number,bytes:number,skipped:ProjectSkip,warning_count?:number,job_id?:string,revision?:number,event?:number}
+type Receipt={bundle:string,version:number,count:number,bytes:number,skipped:ProjectSkip,warning_count?:number,job_id?:string,revision?:number,event?:number,writeback_paused?:string[]}
+type Writeback={bundle:string,version:number,workspace_version:number,mode:'review'|'merge',after_command?:boolean,delete_files?:boolean}
 type Host={
   form:HTMLFormElement,
   dialog:(title:string,html:string,caption?:string,submit?:()=>Promise<void>)=>void,
@@ -70,6 +72,8 @@ export function workspaceFlow(host:Host){
   // or task text in the URL, localStorage or the history filter.
   const plan=persistentOptions()
   let text='',selection:string|undefined
+  let firstMount=true
+  const desktop=()=>matchMedia('(min-width: 760px)').matches&&!matchMedia('(pointer: coarse)').matches
   const choose=()=>host.page()?.workspaces?.find(w=>w.bundle===selection)
   const form=host.form
   const field=<T extends HTMLElement>(id:string)=>form.querySelector<T>('#'+id)!
@@ -104,6 +108,9 @@ export function workspaceFlow(host:Host){
       }
     }
     if(caret){task.focus({preventScroll:true});task.setSelectionRange(...caret)}
+    else if(firstMount&&desktop()&&document.activeElement===document.body&&!document.querySelector('dialog[open]'))
+      task.focus({preventScroll:true})
+    firstMount=false
     update()
   }
 
@@ -118,7 +125,11 @@ export function workspaceFlow(host:Host){
     if(!receipt.bundle||!Number.isSafeInteger(receipt.version))throw Error(t('工作区回执不完整，请刷新核对。'))
     selection=receipt.bundle
     const count=receipt.warning_count??0
-    const skipped=[Number.isSafeInteger(count)&&count>0?t('已带入，建议检查')+' '+count:'',skippedNotice(receipt.skipped)].filter(Boolean).join(' · ')
+    const paused=receipt.writeback_paused
+    const skipped=[paused?.includes('answer')?tr('自动写回已暂停，请在项目设置中重新选择。','Automatic write-back paused. Choose it again in project settings.'):
+      paused?.includes('command')?tr('命令后写回已暂停，请在项目设置中重新选择。','Command write-back paused. Choose it again in project settings.'):'',
+      paused?.includes('delete')?tr('自动删除已暂停，请在成果回收中重新确认。','Automatic deletion paused. Reconfirm it in collection settings.'):'',
+      Number.isSafeInteger(count)&&count>0?t('已带入，建议检查')+' '+count:'',skippedNotice(receipt.skipped)].filter(Boolean).join(' · ')
     if(!draft&&!task){
       host.refresh()
       host.warn([t('工作区已保存'),receipt.bundle,skipped].filter(Boolean).join(' · '))
@@ -195,6 +206,12 @@ export function workspaceFlow(host:Host){
     const scope=proposedFiles??existing?.file_scope
     const who=draft?.assistant_id??existing?.assistant_id??host.assistant()
     const where=draft?.provider??existing?.provider??host.provider()
+    const stale=!!existing&&!list.sites.some(s=>s.provider===where&&s.destination===existing.destination)
+    const saved=existing?await post<Writeback>('action',{action:'local_collection',op:'get',
+      bundle:existing.bundle,workspace_version:existing.version}):undefined
+    if(saved&&(saved.bundle!==existing?.bundle||saved.workspace_version!==existing?.version||!Number.isSafeInteger(saved.version)))
+      throw Error(t('工作区已变化，请刷新。'))
+    const currentWriteback=saved?.mode==='merge'?(saved.after_command?'command':'answer'):'review'
     const assistantData=await action('assistant_list')
     const assistants=assistantData.assistants as Assistant[]
     if(!Array.isArray(assistants)||!assistants.length)throw Error(t('未找到助手，请刷新'))
@@ -212,7 +229,7 @@ export function workspaceFlow(host:Host){
     const search=existing?.public_search===true
     const suggested=!existing&&(proposal?.public_search||draft?.network==='public-search')
     if(draft&&!list.sites.some(s=>s.provider===where))throw Error(t('当前站点不可用，请核对站点与限额。'))
-    let preview:ProjectPreview|undefined,tree:ReturnType<typeof mountImportTree>
+    let preview:ProjectPreview|undefined,previewIdentity:string|undefined,tree:ReturnType<typeof mountImportTree>
     const include=()=>field<HTMLTextAreaElement>('workInclude').value
     const manifest=()=>input('workLock').checked
     const notes=new Set(existing?.notes??[])
@@ -242,11 +259,13 @@ export function workspaceFlow(host:Host){
       <section id="workReused" hidden></section>
       <fieldset id="workSetup">
         <label>本机项目目录<span class="workFolder">
-          <input id="workFolder" required autocomplete="off" maxlength="2048" placeholder="粘贴完整的本机目录路径" value="${e(existing?.folder??proposal?.folder??'')}" ${existing?'readonly':''}>
+          <input id="workFolder" aria-keyshortcuts="Enter" required autocomplete="off" maxlength="2048" placeholder="粘贴完整的本机目录路径" value="${e(existing?.folder??proposal?.folder??'')}" ${existing?'readonly':''}>
           ${list.can_pick&&!existing?'<button type="button" id="workPick">选择文件夹</button>':''}</span></label>
         <div class="workFormRow">
           <label>助手<select id="workAssistant" ${draft?'disabled':''}>${assistants.map(a=>option(a.assistant_id,a.assistant_id==='default'?t('默认助手'):a.assistant_id,a.assistant_id===who)).join('')}</select></label>
-          <label>站点<select id="workSite" ${draft?'disabled':''}>${list.sites.map(s=>option(s.provider,s.provider+' · '+s.host,s.provider===where)).join('')}</select></label>
+          <label>站点<select id="workSite" required ${draft?'disabled':''}>
+            <option value="" disabled>请选择交互站点</option>
+            ${list.sites.map(s=>option(s.provider,s.provider+' · '+s.host,!stale&&s.provider===where)).join('')}</select></label>
         </div>
         <div class="workspacePresets">
           <button type="button" id="workReview">${tr('只读审查','Review')}</button>
@@ -258,10 +277,19 @@ export function workspaceFlow(host:Host){
           <label>助手可以做什么${picker('workLevel',accessLabels,Object.hasOwn(accessLabels,level)?level:'read')}</label>
           <label>什么时候问我${picker('workMode',modeLabels,mode)}</label>
         </div>
+        <label>${tr('写回本机','Local write-back')}<select id="workWriteback" aria-describedby="workWritebackHint">
+          ${option('review',tr('只保存到任务库','Save to the task only'),currentWriteback==='review')}
+          ${option('answer',tr('完整答复后自动写回','After each complete answer'),currentWriteback==='answer')}
+          ${option('command',tr('命令成功后提前写回','After successful commands'),currentWriteback==='command')}
+        </select></label>
+        <small id="workWritebackHint" role="status"></small>
         <label class="ack"><input type="checkbox" id="workSearch" aria-describedby="workSearchHint" ${search?'checked':''}>允许公开搜索</label>
         <small id="workSearchHint" role="status"></small>
         <p id="workHint"></p>
         <label class="ack" id="workPersistentRow"><input type="checkbox" id="workPersistent" ${existing?.persistent_default?'checked':''}>${tr('默认持久开发，完成或需要决定时停止','Continue by default until done or a decision is needed')}</label>
+        <div class="wrap"><button type="button" id="workPreview">预览文件和项目说明</button>
+          <small>自动跳过受限与超限文件</small></div>
+        <div id="workFiles" aria-live="polite"></div>
         <section class="workTrust">
           <div class="wrap">
             <label><input id="workTrust" type="checkbox" aria-describedby="workTrustHint" ${existing?.trust_instructions?'checked':''}>
@@ -285,12 +313,11 @@ export function workspaceFlow(host:Host){
           <label>${tr('只带入匹配项（可选）','Include only matching files (optional)')}<textarea id="workInclude" maxlength="131072" rows="2" placeholder="src/**&#10;*.md" data-user-content>${e(existing?.include??proposal?.include??'')}</textarea></label>
           <label>额外忽略的文件<textarea id="workIgnore" maxlength="131072" rows="2" placeholder="每行一条，例如 cache/**">${e(existing?.ignore??proposal?.ignore??'')}</textarea></label>
           <small>${tr('每行一个 glob 模式。排除规则优先。留空时包含全部可导入文件。','One glob per line. Exclusions take priority. Leave blank to include all eligible files.')}</small>
+          <label class="ack"><input id="workDelegateMask" type="checkbox" ${existing?.delegate_mask?'checked':''}>${tr('允许主端请求代脱敏','Allow masking requests from the host agent')}</label>
+          <small>${tr('仅动态目录。主端可请求自动遮盖新文件中的简单凭据，无法安全遮盖时仍需本人核对。','Dynamic folders only. The host can request masking for simple credentials, including in new files. Other matches still require your review.')}</small>
           <label class="ack"><input id="workLock" type="checkbox" ${existing?.lock_manifest||proposal?.lock_manifest?'checked':''}>${tr('锁定 SHA-256 清单','Lock SHA-256 manifest')}</label>
           <small>${tr('只使用本次选中的文件和版本。文件内容变化后需重新导入。','Pin the selected files and versions. Reimport after their contents change.')}</small>
         </details>
-        <div class="wrap"><button type="button" id="workPreview">预览文件和项目说明</button>
-          <small>自动跳过受限与超限文件</small></div>
-        <div id="workFiles" aria-live="polite"></div>
       </fieldset>
       ${withTask?`<label>任务要求<textarea id="workRequest" rows="2" maxlength="16000" placeholder="可留空，先保存工作区">${e(text)}</textarea></label>`:''}
       <p>只在隔离副本里工作。文件内容和工具结果可能发往所选站点。</p>
@@ -300,7 +327,7 @@ export function workspaceFlow(host:Host){
       const w=selected()
       if(w)return use(w,draft)
       const target=site()
-      if(!target)throw Error(t('当前站点不可用，请核对站点与限额。'))
+      if(!target||siteField.selectedOptions[0]?.disabled)throw Error(t('当前站点不可用，请核对站点与限额。'))
       const task=taskText()?.trim()?taskText():undefined
       const name=input('workName').value.trim()||undefined
       if(name&&!/^[a-zA-Z0-9_-]{1,64}$/.test(name)){
@@ -309,12 +336,17 @@ export function workspaceFlow(host:Host){
         throw Error(t('可使用英文、数字、短横线和下划线。'))
       }
       const persistent_default=!input('workPersistent').disabled&&input('workPersistent').checked
+      // Pin the policy shown in the editor even if the user kept the default.
+      // Displaying a saved choice is not consent to extend it to a wider scope.
+      const when=writeback.value===currentWriteback?undefined:writeback.value
       const request={capacity:capacity(),compute:compute.value(),include:include(),lock_manifest:manifest(),persistent_default,
         preview_sha256:await tree?.digest(),folder:input('workFolder').value.trim(),bundle:name||preview?.bundle,
         ...instructions(),public_search:input('workSearch').checked,file_scope:fileScope(),
+        ...(saved||when?{writeback:{when,expected_version:saved?.version}}:{}),
+        ...(input('workDelegateMask').checked&&!manifest()&&!fileScope()?{delegate_mask:true}:{}),
         assistant_id:select('workAssistant').value,provider:target.provider,destination:target.destination,
         access:select('workLevel').value,mode:select('workMode').value as WorkspaceMode,ignore:ignore(),
-        identity:existing?.identity??preview?.identity,expected_version:existing?.version??0,
+        identity:existing?.identity??previewIdentity,expected_version:existing?.version??0,
         operation_id:crypto.randomUUID(),...(draft?{draft:stamp(draft)}:task?{task,...plan.values()}:{})}
       if(!request.folder)throw Error(t('请选择或粘贴项目目录。'))
       if(!existing&&request.bundle&&list.items.some(w=>w.bundle.toLowerCase()===request.bundle!.toLowerCase()))
@@ -344,20 +376,25 @@ export function workspaceFlow(host:Host){
     const initial=existing?existing.compute:draft?proposal?.compute??draft.compute:newWorkspaceCompute()
     const compute=mountCompute(root,initial,host.page()?.compute_defaults)
     const submit=field<HTMLButtonElement>('submit')
-    const levelField=select('workLevel'),modeField=select('workMode')
+    const levelField=select('workLevel'),modeField=select('workMode'),siteField=select('workSite')
+    if(stale||!where||!list.sites.some(s=>s.provider===where))siteField.value=''
+    const writeback=select('workWriteback')
     const full=field<HTMLButtonElement>('workFull'),searchField=input('workSearch')
     const trust=input('workTrust'),trustImport=field<HTMLButtonElement>('workTrustImport')
     const request=field<HTMLTextAreaElement>('workRequest')
     const area=field('workFiles')
+    let initialSite=true
     const update=()=>{
       const w=selected()
       const setup=field<HTMLFieldSetElement>('workSetup')
       setup.hidden=setup.disabled=!!w
       field('workReused').hidden=!w
+      const taskAccess=w&&(draft?.role==='reviewer'||draft?.level==='read'?'read':
+        draft?.level==='write'&&w.access==='exec'?'write':w.access)
       if(w){
-        const readOnly=draft?.role==='reviewer'||draft?.level==='read'
-        const label=locale()==='en'?'Read-only for this task. Workspace permissions':'本次只读。工作区授权上限'
-        field('workReused').innerHTML=localize(`${readOnly?'<strong>'+e(label)+'</strong>':''}<p data-user-content>${e(summary(w))}</p><code>${e(w.folder)}</code><p>${e(modeHint[w.mode])}</p>`)
+        const label=taskAccess==='write'?tr('本次可修改副本，不能执行命令。工作区授权上限','File edits only for this task. Workspace permissions'):
+          tr('本次只读。工作区授权上限','Read-only for this task. Workspace permissions')
+        field('workReused').innerHTML=localize(`${taskAccess&&taskAccess!=='exec'?'<strong>'+e(label)+'</strong>':''}<p data-user-content>${e(summary(w))}</p><code>${e(w.folder)}</code><p>${e(modeHint[w.mode])}</p>`)
       }
       const policy=assistants.find(a=>a.assistant_id===select('workAssistant').value)?.ceiling?.policy
       const ceiling=draft?.role==='reviewer'?'read':policy?.max_access??'exec'
@@ -370,9 +407,13 @@ export function workspaceFlow(host:Host){
         searchField.checked?'仅限已脱敏或非敏感副本。搜索词会发给所选站点，已发出的检索词无法撤回。':
         suggested?'Agent 建议公开搜索。勾选后才会授权这个工作区。':'关闭时仍可在隔离副本中工作。')
 
-      for(const o of select('workSite').options)o.disabled=!!policy?.providers?.length&&!policy.providers.includes(o.value)
-      if(!draft&&!existing&&select('workSite').selectedOptions[0]?.disabled)
-        select('workSite').value=[...select('workSite').options].find(o=>!o.disabled)?.value??''
+      for(const o of siteField.options)o.disabled=!o.value||!!policy?.providers?.length&&!policy.providers.includes(o.value)
+      if(!draft&&siteField.selectedOptions[0]?.disabled){
+        // Never replace a saved binding or guess between multiple recipients.
+        const allowed=[...siteField.options].filter(o=>!o.disabled)
+        siteField.value=initialSite&&!existing&&allowed.length===1?allowed[0].value:''
+      }
+      initialSite=false
       modeField.querySelector<HTMLOptionElement>('option[value=commands]')!.disabled=levelField.value!=='exec'
       if(modeField.value==='commands'&&levelField.value!=='exec')modeField.value='confirm'
       const auto=levelField.value==='exec'&&modeField.value==='auto'
@@ -383,30 +424,64 @@ export function workspaceFlow(host:Host){
       const activePreset=!selectedFull&&auto&&compute.workspaceCli()&&compute.teamEnabled()?'workAuto':auto&&!searchField.checked?'workStandard':
         levelField.value==='read'&&!searchField.checked?'workReview':''
       for(const id of ['workReview','workStandard','workAuto'])field(id).setAttribute('aria-pressed',String(id===activePreset))
-      const maxed=levelField.value===''||select('workSite').selectedOptions[0]?.disabled||!site()
+      const target=site()
+      const maxed=levelField.value===''||siteField.selectedOptions[0]?.disabled||!target
       const selectedMode=w?.mode??modeField.value as WorkspaceMode
       const limited=proposedFiles||(w?w.files_only:input('workLimitFiles')?.checked)
-      field('workHint').textContent=t(maxed?'当前助手无法使用这个范围，请检查助手权限。':
+      const access=taskAccess??levelField.value as WorkspaceAccess
+      writeback.disabled=access==='read'
+      const early=writeback.querySelector<HTMLOptionElement>('option[value=command]')!
+      early.disabled=selectedMode!=='auto'||!!limited||manifest()
+      if(writeback.disabled||early.disabled&&writeback.value==='command')writeback.value='review'
+      const hint=writeback.disabled?tr('只读工作区不会写回本机。','Read-only workspaces cannot change local files.'):
+        writeback.value==='review'?tr('本机目录不会自动收到成果。','Results stay in the task.'):
+        writeback.value==='command'?tr('提前写回无冲突的新增和修改，可能触发 IDE 热重载。','Early additions and edits can trigger IDE hot reload.'):
+        tr('只写回无冲突的新增和修改。','Write back additions and edits without conflicts.')
+      field('workWritebackHint').textContent=[hint,
+        writeback.value!=='review'?writebackSharingHint():'',
+        saved&&writeback.value!=='review'&&writeback.value===currentWriteback?tr('扩大权限或文件范围后，自动写回会暂停。','Extending permissions or file access pauses automatic write-back.'):'',
+        saved?.after_command&&writeback.value!=='command'?tr('保存后将暂停命令后写回，可在此重新选择。','Saving pauses command write-back unless you reselect it here.'):'',
+        saved?.delete_files?tr('保存后将暂停自动删除，需在成果回收中重新确认。','Saving pauses automatic deletion. Reconfirm it in collection settings.'):''
+      ].filter(Boolean).join(' ')
+      const recipient=field('workTarget')
+      const route=!target&&[...siteField.options].some(o=>!o.disabled)?t('请选择交互站点'):
+        maxed?t('当前助手无法使用这个范围，请检查助手权限。'):
+        [target!.host,t(accessLabels[access]),t(modeLabels[selectedMode])].join(' · ')
+      const targetSummary=!w&&!maxed&&['answer','command'].includes(writeback.value)?
+        route+' · '+writeback.selectedOptions[0].textContent:route
+      if(recipient.textContent!==targetSummary)recipient.textContent=targetSummary
+      field('workHint').textContent=maxed?route:t(
         limited&&selectedMode==='auto'?'仅导入清单内的文件，主端可在原任务追问。':modeHint[selectedMode])
       const hasTask=!!draft||!!taskText()?.trim()
       submit.textContent=t(hasTask?startLabel(selectedMode):'保存工作区')
       submit.disabled=busy||(!w&&!!maxed)
+      const delegate=input('workDelegateMask')
+      delegate.disabled=!!w||manifest()||!!limited
+      if(delegate.disabled)delegate.checked=false
       field('workManualSkills').hidden=trust.checked
       trustImport.hidden=trust.checked
       trustImport.disabled=submit.disabled||!!w
       trustImport.textContent=t(!hasTask?'信任并一键导入':selectedMode==='confirm'?'信任并导入，稍后核对':'信任并开始任务')
     }
-    // A recipient change must not silently carry over either opt-in.
-    select('workAssistant').onchange=select('workSite').onchange=()=>{
+    // A recipient change must not silently carry over local opt-ins.
+    const resetRecipient=()=>{
+      writeback.value='review'
       searchField.checked=false
-      if(trust.checked){trust.checked=false;invalidate()}
+      input('workDelegateMask').checked=false
+      if(trust.checked||notes.size){
+        notes.clear()
+        trust.checked=false
+        invalidate()
+      }
     }
+    select('workAssistant').onchange=siteField.onchange=resetRecipient
     // Use the normal validated save path, including any preview identity,
     // draft revision, file restrictions and the chosen launch mode.
     trustImport.onclick=()=>{
       if(busy||host.working()||selected()||submit.disabled||!form.reportValidity())return
       trust.checked=true
-      invalidate()
+      // A pinned preview must still match after opting in to instructions.
+      if(!manifest())invalidate()
       update()
       submit.click()
     }
@@ -429,7 +504,9 @@ export function workspaceFlow(host:Host){
     field('workAuto').onclick=()=>choosePreset('autonomous')
     full.onclick=()=>{if(!full.disabled)choosePreset('all_allow')}
     const invalidate=(clear=false)=>{
-      if(clear){notes.clear();trust.checked=false;update()}
+      // Option changes can invalidate the file list, but never unbind a
+      // previewed directory until the user actually changes the path.
+      if(clear){previewIdentity=undefined;notes.clear();trust.checked=false;writeback.value='review';update()}
       preview=undefined;tree=undefined
       area.replaceChildren()
     }
@@ -468,18 +545,20 @@ export function workspaceFlow(host:Host){
          data.trust_instructions!==trust.checked||data.include_skills!==input('workSkills').checked||!sameCapacity(data.capacity,capacity())||
          JSON.stringify(data.file_scope)!==JSON.stringify(fileScope()))return
       preview=result
+      previewIdentity=result.identity
       area.innerHTML=localize(previewMarkup(result,notes,trust.checked))
-      tree=mountImportTree(area,result,files=>{
+      tree=mountImportTree(area,result,{include:data.include,ignore:data.ignore,fixed:!!data.file_scope,notes,readOnly:!!proposedFiles},scope=>{
         if(proposedFiles)return
-        input('workLimitFiles').checked=true
-        field('workScopeEditor').hidden=false
-        field<HTMLTextAreaElement>('workScope').value=files.join('\n')
+        field<HTMLTextAreaElement>('workInclude').value=scope.include
+        field<HTMLTextAreaElement>('workIgnore').value=scope.ignore
+        input('workLimitFiles').checked=!!scope.files
+        field('workScopeEditor').hidden=!scope.files
+        field<HTMLTextAreaElement>('workScope').value=scope.files?.join('\n')??''
         update()
       })
-      if(proposedFiles){
-        for(const control of area.querySelectorAll<HTMLInputElement>('#treeAll,#treeNone,#treeRows input'))control.disabled=true
-        area.querySelector('#treeRows')?.addEventListener('click',ev=>{if(ev.target instanceof HTMLInputElement)ev.preventDefault()})
-      }
+      tree?.setLocked(manifest())
+      const picker=area.querySelector<HTMLDetailsElement>('.importTree')
+      if(picker)picker.open=true
       for(const toggle of area.querySelectorAll<HTMLInputElement>('[data-note]')){
         const file=result.notes[Number(toggle.dataset.note)].file
         toggle.onchange=()=>{
@@ -512,7 +591,14 @@ export function workspaceFlow(host:Host){
       })
       area.scrollIntoView({block:'nearest'})
     }
-    field('workPreview').onclick=()=>inspect(listContents)
+    const previewButton=field<HTMLButtonElement>('workPreview')
+    previewButton.onclick=()=>inspect(listContents)
+    // Enter in a path field is a local preview, never an implicit grant.
+    folder.onkeydown=ev=>{
+      if(ev.key!=='Enter'||ev.isComposing||ev.keyCode===229)return
+      ev.preventDefault()
+      if(!ev.repeat)previewButton.click()
+    }
     if(!proposedFiles){
       input('workLimitFiles').onchange=()=>{
         field('workScopeEditor').hidden=!input('workLimitFiles').checked
@@ -520,6 +606,7 @@ export function workspaceFlow(host:Host){
       }
       field('workScope').oninput=()=>invalidate()
     }
+    input('workLock').onchange=()=>tree?.setLocked(manifest())
     input('workSkills').onchange=()=>invalidate()
     folder.oninput=()=>invalidate(true)
     for(const key of ['run-cli','run-team','run-studio','run-defaults']){
@@ -528,7 +615,9 @@ export function workspaceFlow(host:Host){
     levelField.onchange=modeField.onchange=name.oninput=field('workIgnore').oninput=field('workInclude').oninput=()=>invalidate()
     if(request)request.oninput=()=>{text=request.value;update()}
     root.onchange=()=>update()
+    if(stale)resetRecipient()
     update()
+    if(!existing&&!draft&&desktop())folder.focus({preventScroll:true})
   }
 
   async function handle(arg:string){

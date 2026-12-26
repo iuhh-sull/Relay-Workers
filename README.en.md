@@ -17,13 +17,13 @@ When mixing open-source models, local gateways, or third-party OpenAI-compatible
 
 ## What It Includes
 
-- **Local Workbench (EN / ZH)**: Workbench, Task Board, Schedule Queue, and Assistants views with offline Markdown/code rendering, session archiving/trash, import tree, and live change preview.
-- **Copy filtering, sync & inheritance**: Applies nested `.gitignore`, `.relayignore`, and `.relayprivacy` before launch with exact file counts, bytes, and SHA-256, supporting Standard and Large project tiers (up to 10,000 files, 8 GiB per file, 16 GiB total). **Sync workspace** imports new files and refreshes untouched ones while keeping local conflicts intact; `inherit_from` branches a new job from an existing verified copy while preserving read-only and file-scope limits.
+- **Local Workbench (EN / ZH)**: Workbench, Task Board, Schedule Queue (with visual dependency DAG), and Assistants views with offline Markdown/code rendering, session archiving/trash, import tree, live change preview, interactive 3-way / per-hunk conflict merge, built-in Doctor diagnostics, and Dry-Run disk cleanup.
+- **Copy filtering, sync & inheritance**: Applies nested `.gitignore`, `.relayignore`, and `.relayprivacy` (including controlled Shannon-entropy secret checks on security-adjacent assignments) before launch with exact file counts, bytes, and SHA-256, supporting Standard and Large project tiers (up to 10,000 files, 8 GiB per file, 16 GiB total). **Sync workspace** imports new files and refreshes untouched ones while keeping local conflicts intact; `inherit_from` branches a new job from an existing verified copy while preserving read-only and file-scope limits.
 - **Kernel-level WSL2 isolation & tool images**: Runs the image-pinned Linux CLI inside WSL2 Ubuntu `amd64` with `systemd-run --user`, `bwrap`, Landlock, and `seccomp`. `/mnt/c`, `/run/WSL`, `/run/docker.sock`, and host credentials are not mounted. With per-command approval enabled, commands run as `argv` arrays (no `/bin/bash`) checked against `.rules`.
 - **Four workspace presets**: **Read-Only Review**, **Standard Dev**, **High-Autonomy Dev**, and **All Allow** (`preset:"all_allow"`), configuring workspace CLI tools, allowlisted package downloads, public search, native subagents, GPU/Cycles rendering, and persistent dev in one place. See [COMPUTE.md](release/COMPUTE.md), [IMAGES.md](release/IMAGES.md), and [RENDER.md](release/RENDER.md).
 - **Live WebSocket terminal & native Codex exec**: Follows the workbench theme, supports `/`, `/skills`, `$`, `/model`, mid-run steering below the terminal, and opening the same session in a native Windows console. Direct-exec interactive tasks automatically enable native `exec_command`, `write_stdin`, and official `apply_patch`. Answered sessions release provider concurrency immediately; idle terminals sleep after 10 minutes by default.
-- **Host MCP & CLI**: Exposes 12 compact MCP tools via `relay-workers-v2` (`worker_run`, `worker_continue`, `worker_collect`, etc.; set `RELAY_MCP_PROFILE=full` for all 40), plus `relay-restricted` for locked-down third-party clients. Prefer scripting? Run `node relay.mjs` directly from the extracted folder (JSON output, no browser needed).
-- **Direct providers, local gateways & continuous retries**: Works with direct OpenAI Responses endpoints (keys stored in Windows DPAPI, optional multi-site failover) and local gateways (Ollama, LiteLLM, Bifrost, Magpie; registered local Magpie can auto-start with Relay). Enable continuous retry mode (`--retry continuous`, rounds of 5 retries) for flaky relays and stop it anytime with `stop-retry` without closing the terminal.
+- **Host MCP & CLI**: Exposes 12 compact MCP tools with standard `ToolAnnotations` via `relay-workers-v2` (`worker_run`, `worker_continue`, `worker_collect`, plus read-only `relay://job/{job_id}/result` & `/patch` resources; set `RELAY_MCP_PROFILE=full` for all 40), and `relay-restricted` for locked-down third-party clients. Prefer scripting? Run `relay.cmd` / `node relay.mjs` directly from the extracted folder, including `disk`, `prune`, and `doctor` (JSON output, no browser needed).
+- **Direct providers, local gateways, continuous retries & zero interactive token cutoffs**: Works with direct OpenAI Responses endpoints (keys stored in Windows DPAPI, optional multi-site failover) and local gateways (Ollama, LiteLLM, Bifrost, Magpie; registered local Magpie can auto-start with Relay). Enable continuous retry mode (`--retry continuous`, rounds of 5 retries) for flaky relays and stop it anytime with `stop-retry` without closing the terminal. Supports reminder-only token budgets up to 1B for interactive tasks with non-cached token & cache-hit ratio visibility (never hard-cutting interactive runs; background SDK tasks still honor hard budgets), plus semantic stuck detection that soft-pauses repeat-error / ping-pong / no-op loops with full state preserved.
 - **Portable skills & encrypted memory**: Edit and export selected assistant instructions and `SKILL.md` files as plain JSON (no credentials). Local memories are stored in SQLite with AES-256-GCM encryption.
 
 <details>
@@ -49,11 +49,11 @@ Runtime dependencies and frontend assets are pre-bundled. No `npm install` neede
 
 ### 1. Download and install
 
-Grab `Relay-Workers-2.5.0.zip` from [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.5.0) and extract it to an empty folder (keep hidden directories like `.agents`):
+Download [Relay-Workers-2.6.0.zip](https://github.com/iuhh-sull/Relay-Workers/releases/download/v2.6.0/Relay-Workers-2.6.0.zip) and [SHA256SUMS](https://github.com/iuhh-sull/Relay-Workers/releases/download/v2.6.0/SHA256SUMS). Verify the checksum, then extract the entire archive into an empty folder. Keep hidden directories such as `.agents`. See the [v2.6.0 release](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.6.0) for upgrade instructions.
 
 - **Preview the UI first**: double-click `启动本目录新版.cmd`
 - **Fresh install** (with Codex CLI and Ubuntu WSL2 ready): double-click `一键安装.cmd` to verify the base image, register the plugin, and open the Workbench
-- **Upgrade from 2.4.x / 2.3.1**: save tasks, close the old Workbench daemon and Codex windows, then run `一键升级.cmd` (`一键回退.cmd` rolls back; see [MIGRATION.md](release/MIGRATION.md))
+- **Upgrade from 2.5.0 / 2.4.x / 2.3.1**: save tasks, close the old Workbench daemon and Codex windows, then run `一键升级.cmd` (`一键回退.cmd` rolls back; see [MIGRATION.md](release/MIGRATION.md))
 
 <details>
 <summary>Optional: verify SHA256SUMS or run manual sandbox/MCP setup</summary>
@@ -71,7 +71,8 @@ Get-ChildItem -Recurse -File | Unblock-File
 # $env:RELAY_WSL_DISTRO = 'Ubuntu-24.04'
 .\manage.ps1 -Action SetupSandbox -Groups base
 .\manage.ps1 -Action Configure
-.\manage.ps1 -Action Install
+# Optional: sync Antigravity skills only (never touches mcp_config.json)
+.\manage.ps1 -Action Install -SyncAntigravity
 .\manage.ps1 -Action Check
 ```
 
@@ -91,10 +92,15 @@ Open **Settings → Providers & Limits → Register Site**:
 - **Host CLI**:
 
 ```powershell
-$job = node .\relay.mjs run "Run the tests" --bundle demo | ConvertFrom-Json
-node .\relay.mjs wait $job.job_id
-node .\relay.mjs ask $job.job_id "Fix the first failing test"
-node .\relay.mjs collect $job.job_id
+$job = .\relay.cmd run "Run the tests" --bundle demo | ConvertFrom-Json
+.\relay.cmd wait $job.job_id
+.\relay.cmd ask $job.job_id "Fix the first failing test"
+.\relay.cmd collect $job.job_id
+
+# Environment diagnostics, disk breakdown & safe pruning (Dry-Run by default)
+.\relay.cmd doctor
+.\relay.cmd disk
+.\relay.cmd prune
 ```
 
 ## Limits to Keep in Mind

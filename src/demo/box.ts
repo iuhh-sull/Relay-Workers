@@ -119,4 +119,4 @@ export class Box {
   }
  }
 }
-export async function inspectBox(){return {ok:false,demo:true,message:'本地演练未启动 WSL 或官方 CLI'}}
+export async function inspectBox(){return {ok:false,demo:true,driver:'mock',message:'本地演练未启动 WSL 或官方 CLI'}}

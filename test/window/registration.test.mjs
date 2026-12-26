@@ -96,13 +96,18 @@ test('四进程同一登记回执、下一站并发注册只能一个成功，�
  const q=proposal(a.localSites({op:'list'}).registry_hash);
  const child=async req=>{
   const code='import * as a from '+JSON.stringify(url)+';globalThis.fetch=()=>{throw Error("offline")};'+
-    'try{console.log(JSON.stringify(a.localSites('+JSON.stringify(req)+')))}catch(e){console.log(JSON.stringify({error:e.message}))}';
+    'try{console.log(JSON.stringify(a.localSites('+JSON.stringify(req)+')))}'+
+    'catch(e){console.log(JSON.stringify({error:e.message,code:e.code,errcode:e.errcode}))}';
   const {stdout}=await promisify(execFile)(process.execPath,['--input-type=module','-e',code],{cwd:tmp,
    env:{LOCALAPPDATA:tmp,USERPROFILE:tmp,HOME:tmp,TMPDIR:tmp},timeout:15000});
   return JSON.parse(stdout);
  };
  const receipts=await Promise.all(Array.from({length:4},()=>child(q)));
- assert.ok(receipts.every(r=>r.ok));assert.deepEqual(receipts,Array(4).fill(receipts[0]));
+ assert.ok(receipts.every(r=>r.ok),JSON.stringify(receipts.filter(r=>!r.ok).map(({code,errcode})=>({
+   code:typeof code==='string'&&/^ERR_[A-Z0-9_]{1,48}$/.test(code)?code:'unknown',
+   errcode:Number.isSafeInteger(errcode)?errcode:undefined
+  }))));
+ assert.deepEqual(receipts,Array(4).fill(receipts[0]));
  const list=a.localSites({op:'list'});
  assert.equal(list.sites.length,2);
  const changes=await Promise.all(['aa','bb'].map(id=>child(proposal(list.registry_hash,id))));

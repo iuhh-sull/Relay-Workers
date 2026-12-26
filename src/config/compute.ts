@@ -14,6 +14,7 @@ export const computeSchema=z.strictObject({
  memory_gib:memory,cpu_percent:cpu,gpu_access:z.boolean().optional(),packages:z.boolean().optional(),workspace_cli:z.boolean().optional(),cpu_auto:z.boolean().optional(),
  disk_mib:z.union([z.literal(0),z.int().min(128).max(1048576)]),
  package_hosts:z.array(domain).min(1).max(32).optional(),
+ readonly_http_hosts:z.array(domain).min(1).max(32).optional(),
  image:z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
  revision:z.string().regex(/^image\.[A-Za-z0-9_-]{1,64}$/).optional(),
  gpu:z.enum(['off','cpu','auto','cuda','optix','hybrid']),vram_mib:z.int().min(0).max(1048576),agents
@@ -29,6 +30,7 @@ export function computeProfile(input?:ComputeInput,defaults:ComputeInput=baselin
  if(input?.image&&input.image!==defaults.image&&!input.revision)delete result.revision;
  if(input?.cpu_percent!==undefined&&!input.cpu_auto)delete result.cpu_auto;
  if(!result.cpu_auto)delete result.cpu_auto;
+ if(result.readonly_http_hosts)result.readonly_http_hosts=[...new Set(result.readonly_http_hosts)];
  if(!result.gpu_access&&['off','cpu'].includes(result.gpu))result.vram_mib=0;
  return result;
 }
@@ -42,6 +44,11 @@ export function checkDelegation(request:ComputeInput,grant?:ComputeInput){
   fail('工作区尚未授权这项 CLI 功能，请先调整项目设置');
  if(next.packages&&(next.package_hosts??packageHosts).some(host=>!(limit.package_hosts??packageHosts).includes(host)))
   fail('软件源超出工作区授权，请先调整项目设置');
+ if(next.readonly_http_hosts?.length){
+  const allowed=limit.readonly_http_hosts??[];
+  if(!allowed.length||next.readonly_http_hosts.some(host=>!allowed.includes(host)))
+   fail('只读网络域名超出工作区授权，请先调整项目设置');
+ }
  if(next.gpu!==limit.gpu&&next.gpu!=='off'&&!(next.gpu==='cpu'&&limit.gpu!=='off'))
   fail('渲染设备未获授权，请先调整项目设置');
  if(limit.vram_mib&&(next.gpu_access||next.gpu!=='off'&&next.gpu!=='cpu')&&(!next.vram_mib||next.vram_mib>limit.vram_mib))

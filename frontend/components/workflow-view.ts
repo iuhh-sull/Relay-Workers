@@ -37,7 +37,7 @@ export function persistentOptions(){
     const count=Number(limit||20),tokens=Number(budget||0)
     if(steps.length>50||steps.some(x=>x.length>6000)||!Number.isInteger(count)||count<1||count>500||count<steps.length)
       throw Error(t('请核对阶段和自动接续次数'))
-    if(!Number.isInteger(tokens)||tokens<0||tokens>50000000)throw Error(t('请核对 Token 提醒值'))
+    if(!Number.isInteger(tokens)||tokens<0||tokens>1000000000)throw Error(t('请核对 Token 提醒值'))
     return {persistent:{stages:steps,max_advances:count},model:model.trim()||undefined,
       effort:effort.trim()||undefined,token_budget:tokens||undefined}
   }
@@ -52,7 +52,7 @@ export const persistentMarkup=()=>`
      <label>模型<input id="persistentModel" maxlength="96" placeholder="沿用项目设置"></label>
      <label>推理强度<input id="persistentEffort" maxlength="64" placeholder="沿用项目设置"></label>
      <label>最多自动接续次数<input type="number" id="persistentLimit" min="1" max="500"></label>
-     <label>Token 提醒<input type="number" id="persistentBudget" min="1" max="50000000" placeholder="可选"></label>
+     <label>Token 提醒<input type="number" id="persistentBudget" min="1" max="1000000000" placeholder="可选"></label>
     </div>
     <label>后续阶段<textarea id="persistentStages" rows="2" maxlength="50000" placeholder="可选，每行一个阶段"></textarea></label>
    </details>

@@ -9,8 +9,19 @@ import {MiB} from '../../shared/project-capacity.js';
 
 // This indexed result is about exact content, never a permission decision.
 // A project/file identity cannot authorize a read or bypass ignore checks.
-const revision='copy-index:1:';
+const revision='copy-index:2:';
+const metaRevision='scan-meta:2:';
 type Entry={sha:string,warning?:Omit<CopyFinding,'file'>};
+export type MetaEntry={
+ dev:string,ino:string,size:string,birthtimeNs:string,ctimeNs:string,mtimeNs:string,recordedAtNs:string,
+ sha256:string,text:boolean,warning?:Omit<CopyFinding,'file'>
+};
+const racyWindowNs=2_000_000_000n;
+const nsNow=()=>BigInt(Date.now())*1_000_000n;
+export function eligibleMetaStat(st:fs.BigIntStats,nowNs:bigint=nsNow()){
+ return st.isFile()&&st.nlink===1n&&st.ino!==0n&&
+  st.mtimeNs%1_000_000_000n!==0n&&nowNs-st.mtimeNs>=racyWindowNs;
+}
 const hot=new Map<string,Entry>();
 const buffers=new Map<string,{owner:string,data:Buffer,stamp:string,until:number,ready:boolean}>();
 let used=0;
@@ -84,7 +95,7 @@ export function watchAsset(key:string,filename:string,st:fs.BigIntStats,priorHas
   setImmediate(()=>{value.ready=true}).unref();
  }};
 }
-export type ScanStats={checked:number,reused:number,read_bytes:number,reused_bytes:number};
+export type ScanStats={checked:number,reused:number,read_bytes:number,reused_bytes:number,meta_hits?:number,scan_mode?:'walk'|'git'};
 export const emptyStats=():ScanStats=>({checked:0,reused:0,read_bytes:0,reused_bytes:0});
 
 function remember(key:string,entry:Entry){
@@ -128,6 +139,11 @@ export function projectScan(id:string,workspace:boolean,stats:ScanStats,persist:
  const buckets=new Map<string,Map<string,Entry>>();
  const dirty=new Set<string>();
  const bucket=(id:string)=>key+':'+id.slice(0,2);
+ const metaNamespace=metaRevision+Number(workspace)+':'+id;
+ const metaKey=metaRevision+(db?.vault.digest(metaNamespace)??metaNamespace);
+ const metaBuckets=new Map<string,Map<string,MetaEntry>>();
+ const metaDirty=new Set<string>();
+ const metaBucket=(id:string)=>metaKey+':'+id.slice(0,2);
  function readIndex(name:string){
   const prior=buckets.get(name);
   if(prior)return prior;
@@ -138,6 +154,45 @@ export function projectScan(id:string,workspace:boolean,stats:ScanStats,persist:
   }catch{/* A stale or corrupt cache never substitutes for scanning. */}
   buckets.set(name,index);
   return index;
+ }
+ function readMeta(name:string){
+  const prior=metaBuckets.get(name);
+  if(prior)return prior;
+  let index=new Map<string,MetaEntry>();
+  try{
+   const row=db?.db.prepare('SELECT value FROM meta WHERE key=?').get(name);
+   if(row&&db)index=new Map(db.vault.open<[string,MetaEntry][]>(name,row.value));
+  }catch{/* A stale or corrupt metadata cache never substitutes for scanning. */}
+  metaBuckets.set(name,index);
+  return index;
+ }
+ function lookupMeta(file:string,st:fs.BigIntStats,nowNs:bigint=nsNow()):MetaEntry|undefined{
+  if(!db||!eligibleMetaStat(st,nowNs))return;
+  const cacheKey=sha(metaKey+'\0'+file);
+  const entry=readMeta(metaBucket(cacheKey)).get(cacheKey);
+  if(!entry)return;
+  if(entry.dev!==String(st.dev)||entry.ino!==String(st.ino)||entry.size!==String(st.size)||
+     entry.birthtimeNs!==String(st.birthtimeNs)||entry.ctimeNs!==String(st.ctimeNs)||entry.mtimeNs!==String(st.mtimeNs))return;
+  try{
+   if(BigInt(entry.recordedAtNs)-st.mtimeNs<racyWindowNs)return;
+  }catch{return}
+  stats.meta_hits=(stats.meta_hits??0)+1;
+  return entry;
+ }
+ function saveMeta(file:string,st:fs.BigIntStats,value:{sha256:string,text:boolean,warning?:Omit<CopyFinding,'file'>},nowNs:bigint=nsNow()){
+  if(!db||!eligibleMetaStat(st,nowNs))return;
+  const cacheKey=sha(metaKey+'\0'+file);
+  const name=metaBucket(cacheKey),index=readMeta(name);
+  const entry:MetaEntry={
+   dev:String(st.dev),ino:String(st.ino),size:String(st.size),
+   birthtimeNs:String(st.birthtimeNs),ctimeNs:String(st.ctimeNs),mtimeNs:String(st.mtimeNs),
+   recordedAtNs:String(nowNs),
+   sha256:value.sha256,text:value.text,
+   ...(value.warning?{warning:value.warning}:{})
+  };
+  index.delete(cacheKey);
+  index.set(cacheKey,entry);
+  metaDirty.add(name);
  }
  function content(file:string,st:fs.BigIntStats,read:()=>Buffer,filename?:string){
   const cacheKey=sha(key+'\0'+file);
@@ -181,17 +236,28 @@ export function projectScan(id:string,workspace:boolean,stats:ScanStats,persist:
   return {data,classify};
  }
  function flush(){
-  if(!db||!dirty.size)return;
+  if(!db||!dirty.size&&!metaDirty.size)return;
   try{
-   const rows=[...dirty].flatMap(name=>{
-    const index=readIndex(name);
-    while(index.size>Math.floor(20000/256))index.delete(index.keys().next().value!);
-    return [name,db.vault.seal(name,[...index])];
-   });
-   const values=Array(dirty.size).fill('(?,?)').join(',');
-   db.db.prepare('INSERT OR REPLACE INTO meta(key,value) VALUES '+values).run(...rows);
-   db.db.prepare('DELETE FROM meta WHERE key=?').run(key); // legacy single-row index
+   if(dirty.size){
+    const rows=[...dirty].flatMap(name=>{
+     const index=readIndex(name);
+     while(index.size>Math.floor(20000/256))index.delete(index.keys().next().value!);
+     return [name,db.vault.seal(name,[...index])];
+    });
+    const values=Array(dirty.size).fill('(?,?)').join(',');
+    db.db.prepare('INSERT OR REPLACE INTO meta(key,value) VALUES '+values).run(...rows);
+    db.db.prepare('DELETE FROM meta WHERE key=?').run(key); // legacy single-row index
+   }
+   if(metaDirty.size){
+    const rows=[...metaDirty].flatMap(name=>{
+     const index=readMeta(name);
+     while(index.size>Math.floor(20000/256))index.delete(index.keys().next().value!);
+     return [name,db.vault.seal(name,[...index])];
+    });
+    const values=Array(metaDirty.size).fill('(?,?)').join(',');
+    db.db.prepare('INSERT OR REPLACE INTO meta(key,value) VALUES '+values).run(...rows);
+   }
   }catch{/* Optional acceleration must not interrupt a verified import. */}
  }
- return {content,flush};
+ return {content,flush,lookupMeta,saveMeta};
 }

@@ -55,7 +55,7 @@ try{
  out('vault.ps1',read('release/runtime/vault.ps1'));
  copy('open.ps1');
  if(fixtures)out('profiles.json',read('test/fixtures/profiles.json'));else copy('profiles.json');
- for(const name of ['SKILL.md','agents/openai.yaml'])out('skills/relay-workers/'+name,read('release/skills/relay-workers/'+name));
+ for(const name of ['SKILL.md','agents/openai.yaml','references/workspace-cli.md','references/advanced-policy.md','references/full-profile.md'])out('skills/relay-workers/'+name,read('release/skills/relay-workers/'+name));
  for(const name of ['bridge.py','registry.py','client.py','command.py','components.py','install-cli.py','images.py','images-packages.py','render.py','render-cycles.py','gpu-runtime.sh','launch.sh','setup.sh']){
   const file='sandbox/'+name;
   out(file,fs.readFileSync('release/runtime/'+file));

@@ -77,7 +77,7 @@ export function projectOutput(w:Workspace,j:Job,included?:string[]){
   for(const bytes of readChunks(dest,st))h.update(bytes);
   return {hash:h.digest('hex'),mode:Number(st.mode&0o777n),stamp:st};
  }
- function write(file:string,data:Buffer,expected:string|null){
+ function write(file:string,data:Buffer,expected:string|null,createMode?:number){
   if(data.length>limit)fail('成果超出工作区单文件容量');
   const dest=locate(file,true),parent=path.dirname(dest);
   const before=ordinary(parent,true);
@@ -92,6 +92,7 @@ export function projectOutput(w:Workspace,j:Job,included?:string[]){
    const fd=fs.openSync(temp,'wx',0o600);
    try{
     fs.writeFileSync(fd,data);
+    if(expected===null&&createMode!==undefined)fs.fchmodSync(fd,createMode&0o777);
     fs.fsyncSync(fd);
    }finally{
     try{pending=fs.fstatSync(fd,{bigint:true})}finally{fs.closeSync(fd)}
@@ -141,7 +142,8 @@ export function projectOutput(w:Workspace,j:Job,included?:string[]){
   if(createHash('sha256').update(data).digest('hex')!==expected)fail('写回前本机文件有变化');
   return data;
  }
- // Called only for a confirmed local reversal of a file created by this batch.
+ // The caller needs either confirmed undo of an addition or an explicit
+  // deletion policy and a durable backup of the matching version.
  function removeAddition(file:string,expected:string){
   const dest=locate(file),prior=inspect(file);
   if(!prior.stamp||prior.hash!==expected)fail('文件已有后续修改');

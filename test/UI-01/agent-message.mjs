@@ -4,11 +4,16 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {ptyFixture,until} from './pty-fixture.mjs'
+import {syntheticCall,assertDeniedReceipt} from '../demo/official-cli.mjs'
 
 test('自动项目从主端插话、答复后追问和保存结束后原编号唤醒，拒绝快捷命令',{timeout:35000},async t=>{
  const response=Promise.withResolvers()
- const f=await ptyFixture(t,false,async(n,answer)=>{
+ const write=syntheticCall('write_file',{path:'base.txt',text:'unexpected write'})
+ let denied
+ const f=await ptyFixture(t,false,async(n,answer,body)=>{
   if(n===1)await response.promise
+  if(n===8)return answer('',write)
+  if(n===9)denied=body
   return answer('REPLY_NO_'+n)
  },[],2)
  const folder=fs.mkdtempSync(path.join(import.meta.dirname,'project-steer-'))
@@ -56,12 +61,36 @@ test('自动项目从主端插话、答复后追问和保存结束后原编号�
   assert.equal(f.requests.length,4)
   assert.match(f.requests[3],/从原任务继续/)
   assert.equal(fs.readFileSync(path.join(f.work,'base.txt'),'utf8'),'seed')
+  // An existing task may still take text on its sealed copy. Neither a
+  // stricter grant nor a new grant with the same name can attach host files.
+  const resumed=f.pid(2)
+  const followCopy=async(message,count,notice)=>{
+   const receipt=await send(message)
+   assert.match(receipt.workspace_notice,notice)
+   await until(()=>f.requests.length===count&&f.record().status==='answered'&&!pending(),9000)
+   assert.equal(f.api.messageReceipt(r.id,receipt.operation_id).state,'accepted')
+   assert.equal(f.requests.at(-1),message)
+   assert.equal(f.pid(2),resumed)
+   assert.equal(f.api.automaticExecution(f.record()),false)
+   assert.equal(fs.readFileSync(path.join(f.work,'base.txt'),'utf8'),'seed')
+   assert.equal(fs.existsSync(path.join(f.work,'later.txt')),false)
+   assert.equal(fs.readFileSync(path.join(folder,'base.txt'),'utf8'),'host edit')
+   assert.equal(f.api.allowedTools(f.record()).write_file,false)
+   assert.equal(f.api.allowedTools(f.record()).run,'off')
+  }
   save(3,'read','confirm')
-  await assert.rejects(send('No longer automatic'),/自动追问/)
+  fs.writeFileSync(path.join(folder,'later.txt'),'outside old copy')
+  await followCopy('Check only the old copy',5,/原副本.*同步已关闭/)
   f.api.localWorkspace({op:'revoke',bundle,expected_version:4,operation_id:randomUUID()})
+  await followCopy('After revocation',6,/授权已撤销.*同步已关闭/)
   save(5)
-  await assert.rejects(send('Same name, new grant'),/自动追问/)
-  assert.equal(pending(),undefined)
+  await followCopy('Same name, new grant',7,/授权已撤销.*同步已关闭/)
+  await send('Verify write protection')
+  await until(()=>f.requests.length===9&&f.record().status==='answered'&&!pending(),9000)
+  // A PTY reopened read-only never declares the write tool.
+  assertDeniedReceipt(denied,write.call_id,'undeclared')
+  assert.equal(fs.readFileSync(path.join(f.work,'base.txt'),'utf8'),'seed')
+  assert.equal(fs.readFileSync(path.join(folder,'base.txt'),'utf8'),'host edit')
   assert.deepEqual(f.errors,[])
  }catch(error){
   const d=f.record()

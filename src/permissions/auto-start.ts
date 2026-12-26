@@ -4,7 +4,7 @@ import type {RecordJob} from '../state.js';
 import {config,inputs,type Job} from '../task-policy.js';
 import {destination} from '../config/site-access.js';
 import {assistantCeiling,scopeConflict,type Ceiling} from './assistant.js';
-import {workspace,workspaceIssue} from './workspaces.js';
+import {workspace,workspaceIssue,emptyProjectGrant} from './workspaces.js';
 import {access} from './task.js';
 import {getLocal,setLocal} from './live-tools.js';
 import {current} from '../sessions/records.js';
@@ -50,6 +50,7 @@ function grant(r:RecordJob,s:Store,files?:Map<string,Content>):Permit|undefined{
  if(w){
   if(r.compute)try{checkDelegation(r.compute,w.compute)}catch{return}
   if(w.mode==='confirm'||workspaceIssue(w,j,target)||r.context?.workspaceVersion!==w.version)return;
+  if(files&&!files.size&&!emptyProjectGrant(w,j))return;
  }else{
   if(r.compute?.agents.max_threads||r.compute&&(r.compute.gpu!=='off'||r.compute.gpu_access||r.compute.packages||r.compute.workspace_cli))return;
   // Static inbox grants never included consent to search the public web.
@@ -68,14 +69,14 @@ function grant(r:RecordJob,s:Store,files?:Map<string,Content>):Permit|undefined{
 // Caller publishes this exact job revision and its receipt in the same
 // transaction. Replaying an operation must not enqueue a second ticket.
 export function queueAutoStart(s:Store,r:RecordJob,files:Map<string,Content>){
- if(!r.job.bundle||!files.size||r.backend!=='codex'||rehearsal)return false;
+ if(!r.job.bundle||r.backend!=='codex'||rehearsal)return false;
  const match=grant(r,s,files);
  if(!match)return false;
  setLocal(s,queueKey(r.id),{permit:match,until:Date.now()+120_000});
  return true;
 }
 export function requestAutoStart(r:RecordJob,files:Map<string,Content>){
- if(!r.job.bundle||!files.size||r.backend!=='codex'||rehearsal)return false;
+ if(!r.job.bundle||r.backend!=='codex'||rehearsal)return false;
  return transaction(s=>current(s,r.id).event===r.event&&queueAutoStart(s,r,files));
 }
 export function pendingAutoStart(id:string){

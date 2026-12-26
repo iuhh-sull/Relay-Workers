@@ -78,24 +78,64 @@ function checkKey(){
  if(fingerprint!==keyFingerprint(state))fail('数据密钥已更换，禁止写入');
 }
 
+// Concurrent first opens may fail the journal-mode upgrade immediately,
+// before SQLite invokes the busy handler. Only retry this idempotent
+// pragma, never the schema, key creation or a caller's transaction.
+function enableWal(db:DatabaseSync){
+ const deadline=performance.now()+5000;
+ for(let delay=4;;delay=Math.min(delay*2,80)){
+  try{
+   if(db.prepare('PRAGMA journal_mode=WAL').get()?.journal_mode!=='wal')fail('任务数据库无法启用 WAL');
+   return;
+  }catch(error){
+   const sqlite=error as {code?:string,errcode?:number};
+   const remaining=deadline-performance.now();
+   // Include extended SQLITE_BUSY codes such as BUSY_RECOVERY (261).
+   if(sqlite.code!=='ERR_SQLITE_ERROR'||((sqlite.errcode??0)&0xff)!==5||remaining<=0)throw error;
+   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,Math.min(delay,remaining));
+  }
+ }
+}
+
 export function store():Store {
  if(instance)return instance;
  fs.mkdirSync(state,{recursive:true,mode:0o700});
  requireCurrentLocation();
  const file=path.join(dataRoot,'relay.sqlite');
  const db=new DatabaseSync(file);
+ let vault:Vault|undefined;
  try{
-  db.exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;');
-  if(db.prepare('PRAGMA journal_mode=WAL').get()?.journal_mode!=='wal')fail('任务数据库无法启用 WAL');
-  db.exec('PRAGMA synchronous=FULL; BEGIN IMMEDIATE');
-  requireCurrentLocation();
-  const version=db.prepare('PRAGMA user_version').get()?.user_version;
-  if(version!==0&&version!==1&&version!==2)fail('任务数据库版本不兼容');
+  db.exec('PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;');
+  enableWal(db);
+  db.exec('PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL');
+  const readVersion=()=>{
+   const v=db.prepare('PRAGMA user_version').get()?.user_version;
+   if(v!==0&&v!==1&&v!==2)fail('任务数据库版本不兼容');
+   return v;
+  };
+  // Opening an existing key can start a Windows process. Keep that wait
+  // outside the writer lock. Only the first writer may create a key.
+  let initial=readVersion();
+  if(!initial){
+   db.exec('BEGIN IMMEDIATE');
+   requireCurrentLocation();
+   // Another writer may have completed initialization while we waited.
+   initial=readVersion();
+   if(initial)db.exec('ROLLBACK');
+  }
+  let before:string|undefined;
+  if(initial){
+   before=keyFingerprint(state);
+   vault=new Vault(localKey(state,false));
+   db.exec('BEGIN IMMEDIATE');
+   requireCurrentLocation();
+  }
+  const version=readVersion();
+  if(version<initial)fail('任务数据库版本不兼容');
   if(!version)db.exec(schema);
-  const before=version?keyFingerprint(state):undefined;
-  const vault=new Vault(localKey(state,!version));
-  fingerprint=keyFingerprint(state);
-  if(before&&before!==fingerprint)fail('数据密钥已更换，禁止写入');
+  vault??=new Vault(localKey(state,!version));
+  const current=keyFingerprint(state);
+  if(before&&before!==current)fail('数据密钥已更换，禁止写入');
   if(!version)db.prepare("INSERT INTO meta VALUES ('key',?)").run(vault.digest('relay-v2'));
   if(db.prepare("SELECT value FROM meta WHERE key='key'").get()?.value!==vault.digest('relay-v2'))
    fail('数据密钥不匹配，存储已锁定');
@@ -104,6 +144,14 @@ export function store():Store {
   // receipt must not walk every progress event of a long-running task.
   db.exec('CREATE INDEX IF NOT EXISTS event_by_kind ON events(job,kind,seq)');
   db.exec('CREATE INDEX IF NOT EXISTS receipt_by_message ON deliveries(job,message_id,seq)');
+  // A task owns its notes. Erasing either endpoint removes the directed
+  // message. AUTOINCREMENT keeps issued cursors valid after erasure.
+  db.exec(`CREATE TABLE IF NOT EXISTS project_notes(
+   cursor INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+   channel TEXT NOT NULL, sender TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+   recipient TEXT REFERENCES tasks(id) ON DELETE CASCADE, body TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS project_notes_page ON project_notes(channel,cursor)`);
   // Filing a conversation must not change its execution cursor or idle clock.
   // Keep the id after erasure so a delayed retry cannot recreate that task.
   db.exec(`CREATE TABLE IF NOT EXISTS desk_history(
@@ -112,8 +160,9 @@ export function store():Store {
   );
   CREATE INDEX IF NOT EXISTS desk_bucket ON desk_history(bucket,version DESC)`);
   db.exec('COMMIT');
+  fingerprint=current;
   return instance={db,vault};
- }catch(error){db.close();throw error}
+ }catch(error){vault?.destroy();db.close();throw error}
 }
 
 onLocationChange(closeStorage);

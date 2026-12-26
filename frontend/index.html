@@ -26,7 +26,7 @@
   <button data-do="settings" class="icon" aria-label="设置" title="设置" data-icon="settings"></button>
   <button data-do="theme" class="icon" id="themeMode" aria-label="切换黑白主题" title="黑白主题">◐</button>
   <select id="language" aria-label="语言" title="语言"><option value="zh">中文</option><option value="en">English</option></select>
-  <button data-do="new" class="primary" data-icon="plus">新建<span class="wide">任务</span></button>
+  <button data-do="new" class="primary" data-icon="plus"><span class="newLabel">新建<span class="wide">任务</span></span></button>
 </header>
 <div id="notice" role="alert" hidden><span></span><button data-do="hide" data-icon="close" aria-label="关闭通知"></button></div>
 <div class="strip"><span id="demoFlag" hidden>本地演练<span class="wide"> · 离线</span></span><strong>活动助手</strong><div id="activity"></div><button data-do="refresh" id="connection" title="刷新列表与详情">正在连接</button></div>
@@ -74,7 +74,7 @@
             <span id="cliTools" hidden>
               <button type="button" popovertarget="cliHelp" aria-label="Codex CLI 快捷键">/ 快捷键</button>
               <aside id="cliHelp" popover="auto" aria-label="Codex CLI 快捷键">
-                <div class="row"><strong>Codex CLI</strong><button type="button" popovertarget="cliHelp" popovertargetaction="hide" data-icon="close" aria-label="关闭"></button></div>
+                <div class="row"><strong>Codex CLI</strong><button type="button" popovertarget="cliHelp" popovertargetaction="hide" data-icon="close" aria-label="关闭弹窗"></button></div>
                 <p>接管后，在终端输入以下快捷键。</p>
                 <dl>
                   <div><dt><kbd>/</kbd></dt><dd>打开命令菜单</dd></div>
@@ -131,9 +131,9 @@
 </div>
 <div id="jobMenu" popover="manual" role="menu" aria-label="会话操作"></div>
 <dialog id="modal" aria-labelledby="dialogTitle">
-  <div class="row"><h2 id="dialogTitle"></h2><button data-do="dismiss" data-icon="close" class="icon" aria-label="关闭"></button></div>
+  <div class="row"><h2 id="dialogTitle"></h2><button data-do="dismiss" data-icon="close" class="icon" aria-label="关闭弹窗"></button></div>
   <form id="form" autocomplete="off"><div id="fields" tabindex="0" role="region" aria-labelledby="dialogTitle"></div><p role="alert" id="formError"></p>
-    <footer><button type="button" data-do="dismiss">返回</button><button type="submit" class="primary" id="submit"></button></footer>
+    <footer><small id="workTarget" data-user-content></small><button type="button" data-do="dismiss">返回</button><button type="submit" class="primary" id="submit"></button></footer>
   </form>
 </dialog>
 <noscript>工作台需要本地 JavaScript 组件。</noscript>

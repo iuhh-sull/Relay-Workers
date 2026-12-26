@@ -113,7 +113,7 @@ async function openSettings(host:Host){
   '<details><summary>'+txt('自定义恢复步骤','Customize recovery steps')+'</summary>'+checks+
   '<small>'+txt('自动接续需要同时开启终端重连、原站恢复和接续未完成任务。','Automatic resumption requires terminal reconnection, original-site recovery and unfinished task resumption.')+'</small></details>'+
   '<p>'+txt('适用于本机任务。恢复沿用原权限、模型和提醒值，新的请求可能产生费用。消息或命令结果无法确认时会暂停。','Applies to tasks on this device. Recovery keeps the original permissions, model and reminders. New requests may incur charges. Unverified deliveries and commands pause recovery.')+
-  '</p></section>',txt('保存设置','Save settings'),async()=>{
+  '</p><div class="wrap">'+button('settings',txt('返回设置','Back to settings'))+'</div></section>',txt('保存设置','Save settings'),async()=>{
    const mode=root.querySelector<HTMLInputElement>('input[name=recovery_mode]:checked')!.value as Mode
    const prefs=Object.fromEntries(toggles.map(k=>[k,input(k).checked]))
    const result=settings(await action('local_recovery_policy',{op:'save',expected_version:saved.version,mode,...prefs}))

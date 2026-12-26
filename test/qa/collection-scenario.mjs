@@ -30,7 +30,7 @@ export async function collectionScenario(t){
  const r=read()
  r.status='answered'
  r.pid=process.pid
- r.context.toolRuntime={terminal:'desk',workspaceSync:2}
+ r.context.toolRuntime={terminal:'desk',workspaceSync:3}
  a.persist(r)
  const base=a.snapshot(read()),copy=new Map(base)
  const mode=(mode,expected_version)=>a.localCollection({op:'set',bundle:r.job.bundle,

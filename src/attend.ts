@@ -2,8 +2,9 @@ import {commandNetwork,packageHosts} from '../shared/compute.js';
 import {recordLaunch,sampleResources,markOom} from './runtime/task-resources.js';
 import {ExecutionSignals} from './runtime/execution-phase.js';
 import {applyWorkspaceSync} from './runtime/workspace-sync.js';
+import {CommandRefresh} from './runtime/command-refresh.js';
 import {automaticRecovery,recoveryPolicy} from './application/recovery-policy.js';
-import {finishCollection} from './application/collection.js';
+import {collectAfterCommand,finishCollection} from './application/collection.js';
 import {diskSize} from './permissions/file-content.js';
 import {automaticDestinations,advanceRoute,transientCatalog} from './runtime/direct-route.js';
 import {nativeTaskSkills} from './extensions/native-skills.js';
@@ -35,7 +36,7 @@ import {connect,catalog} from './gateway.js';
 import {type RecordJob,read,saveTerminalSnapshot,dir,persist,persistPreview,cancelled,snapshot,note,access,instructions,checkExtensions,lease,sleepJob,messages,claimMessage,settleMessage} from './state.js';
 import {interactiveRelay,StreamInterrupted} from './relay.js';
 import {saveTurn} from './runtime/copy-io.js';
-import {config,fail,validate,reason,jobInput,clean} from './policy.js';
+import {config,fail,validate,reason,jobInput,clean,type Files} from './policy.js';
 import {choice,inspectCommand,rememberPrefix,type Review} from './runtime/command-review.js';
 import {CompactInput} from './runtime/cli-compact.js';
 import {nativeRequest,boundary} from './context/native.js';
@@ -173,7 +174,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
  const initialWake=wake?structuredClone(r):undefined;
  let rebuilding=!!wake?.rebuild;
  r.context={...r.context,deadline,binding:bindingFingerprint(r),restorable:false,processControl:!rehearsal};
- const compactInput=new CompactInput(),options=settings(r);
+ const compactInput=new CompactInput();
  let settingsRetryAt=0;
  const keys=new KeyBuffer(),guard=new ExecutionGuard();
  const steps=new DynamicSteps();
@@ -284,10 +285,10 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
   const files=wake?.base??snapshot(r,{lazyLarge:true});
   const diskBytes=diskSize(wake?.files??files);
   const due=checkpointSchedule(!!diskBytes||!!wake&&!!diskSize(files));
-  const freeze=async()=>{
+  const freeze=async(captured?:Files)=>{
    try{
     if(!recoveryPolicy().save_copy)return;
-    await freezeWork(r,files,()=>box!.collect('checkpoint'),evidence);
+    await freezeWork(r,files,()=>captured?Promise.resolve(captured):box!.collect('checkpoint'),evidence);
     if(r.context!.workPoint)persist(r);
    }catch{
     // A failed additional checkpoint must not destroy a usable live PTY.
@@ -389,13 +390,13 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
   const nativeExec=(choice:typeof desired,report:typeof info)=>
    !rehearsal&&choice.run==='allow'&&choice.read_file&&choice.list_files&&choice.write_file&&
    report.command_isolation===true&&report.native_exec===1;
-  const launch={native_exec:nativeExec(desired,info),dynamic_steps:nativeExec(desired,info)&&dynamicExecution(r,desired),structured:desired.run==='confirm',tool_gate:!rehearsal,initial:!wake,model:r.model,effort:r.job.effort,cli:r.context?.configSnapshot?.cli,
+  const launch={continuous_retry:settings(r).retry_mode==='continuous',native_exec:nativeExec(desired,info),dynamic_steps:nativeExec(desired,info)&&dynamicExecution(r,desired),structured:desired.run==='confirm',tool_gate:!rehearsal,initial:!wake,model:r.model,effort:r.job.effort,cli:r.context?.configSnapshot?.cli,
    ...(rehearsal&&r.demoLocale==='en'?{englishDemo:true}:{}),
    agents:agents?.launch,native_skills:rehearsal?undefined:nativeTaskSkills(r,files),
    search:desired.web_search,access:declaredAccess(desired,info),confirmedPrompt:wake?.prompt??instructions(rehearsal?r:{...r,job:scopedJob(r.job,desired)},files)};
   if(!rehearsal){
    const old=inventory(r);
-   r.context.toolRuntime={...toolInventory(info,launch.structured,!!view),workspaceSync:2,nativeExec:launch.native_exec,applied:toolPolicy(r).version,
+   r.context.toolRuntime={...toolInventory(info,launch.structured,!!view),workspaceSync:3,nativeExec:launch.native_exec,applied:toolPolicy(r).version,
     reload:old?.reload?.state==='preparing'?{...old.reload,state:'failed',message:'上次重载未确认，沿用当前授权'}:old?.reload};
   }
   const declarations=(methods:unknown)=>{
@@ -446,7 +447,8 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
   const replace=async(confirmedPrompt:string)=>{
    switching=true;
    try{
-    const next=await prepareSession(box!,{...launch,initial:false,confirmedPrompt},size(),allowed);
+    const replacement={...launch,continuous_retry:settings(r).retry_mode==='continuous',initial:false,confirmedPrompt};
+    const next=await prepareSession(box!,replacement,size(),allowed);
     if(!allowed()||read(id).revision!==r.revision){
      await box!.ask({op:'discard'});fail('交接条件变化，已保留原终端')
     }
@@ -501,6 +503,14 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      if(signal.aborted||x!==current||x.auxiliary)return;
      r.preview_text=s?clean(s).slice(-32000):undefined;
      if(!s||Date.now()-lastPreview>=250){lastPreview=Date.now();persistPreview(r)}
+    },
+    onStuck(found){
+     if(found.level!=='pause'||x.agent||paused()||cancelled(id))return false;
+     const marker=path.join(dir(id),'pause');
+     try{if(!fs.existsSync(marker))fs.writeFileSync(marker,'',{flag:'wx',mode:0o600})}catch{}
+     state();persist(r);
+     abort.abort();
+     return true;
     },
     committed(input:any[],out:any[],checks:Permit[]=[],denials=[]){
      live(true);
@@ -582,7 +592,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     const confirmedPrompt=handoffText({...r,job:scopedJob(r.job,target)},5000)+'\n'+describeTools(target,undefined,false,dynamicExecution(r,target))+
      '\n用户已确认重载本任务。保留原进度，不重放任何已完成操作。'+
      (r.context.awaitingInput?'仅继续尚未执行的步骤。':'只确认接续，等待用户下一条指令。');
-    const fresh={...launch,initial:false,structured:target.run==='confirm',search:target.web_search,access:level(target),confirmedPrompt};
+    const fresh={...launch,continuous_retry:settings(r).retry_mode==='continuous',initial:false,structured:target.run==='confirm',search:target.web_search,access:level(target),confirmedPrompt};
     candidate=new Box(0,ctrl.signal,diskSize(copies),r);
     const report=await candidate.info(target.run!=='off');
     fresh.access=declaredAccess(target,report);
@@ -601,7 +611,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      if(!rehearsal)recordLaunch(next,report,candidate.effective);
      completeRollover(next,confirmedPrompt);
      next.context!.lastHandoff.reason='tools';
-     next.context!.toolRuntime={...toolInventory(report,fresh.structured,!!view),workspaceSync:2,nativeExec:fresh.native_exec,declared,ready:true,
+     next.context!.toolRuntime={...toolInventory(report,fresh.structured,!!view),workspaceSync:3,nativeExec:fresh.native_exec,declared,ready:true,
       dynamicSteps:fresh.dynamic_steps&&!!ready.methods?.includes('relay_step'),applied:version,reload:{operation:request.operation,state:'applied'}};
      next.context!.terminal={...next.context!.terminal,switching:false};
      delete next.context!.awaitingInput;delete next.context!.permissionNotice;
@@ -631,12 +641,27 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     state();note(r,result.state==='failed'?'重载未完成，保留原终端和现有授权 · '+result.message:'原任务已重载，继续使用已核对的副本');
    }
   };
+  const commandRefresh=new CommandRefresh();
+  const blockedSync=()=>agents?.busy||guard.uncertain||review||permitQueue.length||saveFailed||
+   switching||holdSync()||ctrl.signal.aborted;
   let nextSync=0;
   const syncInputs=async(force=false)=>{
-   if(!r.context?.workspaceVersion||agents?.busy||!force&&Date.now()<nextSync||guard.uncertain||review||permitQueue.length||saveFailed||
-      switching||holdSync()||ctrl.signal.aborted)return;
+   if(!r.context?.workspaceVersion||!force&&Date.now()<nextSync||blockedSync())return;
    nextSync=Date.now()+500;
-   try{await applyWorkspaceSync(r,files,box!)}
+   try{
+    const scan=!evidenceGap&&!dirtyInput&&!controlled()&&commandRefresh.flush(r,Date.now(),force);
+    if(scan){
+     await scan;
+     if(blockedSync()||dirtyInput||controlled())return;
+    }
+    await applyWorkspaceSync(r,files,box!);
+     if(scan){
+      const ready=()=>!blockedSync()&&!dirtyInput&&!controlled()&&!evidenceGap&&!guard.conflicted&&commandRefresh.clearToWrite(r);
+      let captured:Files|undefined;
+      await collectAfterCommand(r,files,async()=>captured=await box!.collect('checkpoint'),ready);
+      return captured;
+     }
+   }
    catch{/* a local sync failure must not end the current session */}
   };
   const holdSync=()=>paused()||cancelled(id)||!!restricted();
@@ -666,6 +691,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
     }
     state();
     note(r,out.excluded?'已回收可用文件，另有文件未回收。请核对后再结束。':partial?'已保存中断副本，尚未验收':'已收到答复，文件和执行证据待验收');
+    if(!partial)commandRefresh.finishTurn();
     evidence.length=0;evidenceGap=false;saveFailed=false;stagedResult=undefined
    }catch(e){
     if(prior)r.context!.localPoint=prior;
@@ -780,7 +806,11 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      else {await reload(policy.reload,policy.version);continue}
     }
    }
-   if(hold!==waitingPause){waitingPause=hold;note(r,hold?'已暂停新请求与输入':'已解除暂停')}
+   if(hold!==waitingPause){
+    waitingPause=hold;
+    if(!hold&&r.context?.stuck){delete r.context.stuck;persist(r)}
+    note(r,hold?'已暂停新请求与输入':'已解除暂停');
+   }
    if(marked('retry')){
     if(current?.waiting&&!hold&&!controlled()&&!guard.uncertain&&!restricted()){
      if(admitTurn()&&take('retry')){
@@ -815,6 +845,15 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      returnToPrompt(x,reason(e),partial);
      continue
     }else if(!x.committed&&!guard.uncertain&&(x.network?.signal.aborted||hold||restricted())){
+     // Stuck soft-pause returns the terminal cleanly to prompt and keeps
+     // `current` until its local notice frame flushes back to the CLI.
+     if(!restricted()&&r.context?.stuck?.level==='pause'){
+      const hint=r.context.stuck.hint;
+      if(!r.context?.workPoint&&!ctrl.signal.aborted)await freeze();
+      if(!hold)delete r.context.stuck;
+      returnToPrompt(x,hint);
+      continue
+     }
      // Honour an explicit pause or revoked grant. A recovered connection or
      // ordinary tool error never waits for a manual retry marker.
      x.waiting=true;
@@ -887,7 +926,8 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      review=undefined;
     }
    }
-   const batch=hold||!current?[]:agents?agents.frames(current):current.frames.take(frameCapacity);
+   const flushLocal=!!current&&current.settled&&!current.waiting&&!current.error&&!current.committed&&r.context?.awaitingInput===true;
+   const batch=(hold&&!flushLocal)||!current?[]:agents?agents.frames(current):current.frames.take(frameCapacity);
    const ended=batch.at(-1)?.end;
    const completed:string[]=[];
    if(!hold&&agents)for(const [key,x] of agents.children){
@@ -1018,6 +1058,7 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
      continue;
     }
     const row=evidenceRow(e);
+    if(!guard.conflicted)commandRefresh.observe(row);
     if(!guard.conflicted&&row.state==='finished')toolTime(r,row.duration_ms);
     evidence.push(row);if(evidence.length>2048)evidence.shift();
     state();
@@ -1225,8 +1266,8 @@ async function run(r:RecordJob,view?:View,wake?:Wake){
       note(r,'未能切换会话，沿用原终端 · '+reason(e));
      }
     }
-    await syncInputs(true);
-    if(!guard.uncertain&&!agents?.busy&&(due(r)||memoryPressure))await freeze()
+    const captured=await syncInputs(true);
+    if(!guard.uncertain&&!agents?.busy&&(due(r)||memoryPressure))await freeze(captured)
    }catch(e){
     if(current.compact){current.settled=true;current.frames.finish(400,'');note(r,reason(e))}
     else returnToPrompt(current,reason(e))

@@ -28,7 +28,8 @@ export const continuity=z.strictObject({
  prepare:toggle,prepare_at:count,remind:toggle,remind_at:count,verify:toggle,verify_at:count,
  native:z.enum(['default','custom']).optional(),native_tokens:cliOptions.shape.model_auto_compact_token_limit,
  native_scope:cliOptions.shape.model_auto_compact_token_limit_scope,
- native_post_turn_percent:cliOptions.shape.model_post_turn_compact_threshold_percent
+ native_post_turn_percent:cliOptions.shape.model_post_turn_compact_threshold_percent,
+ stuck_detection:toggle,stuck_threshold:z.int().min(3).max(20).optional()
 }).refine(v=>(v.native==='custom')===(v.native_tokens!==undefined),'自定义原生压缩需同时指定 Token 阈值');
 type Adjustments=z.infer<typeof continuity>;
 export function continuityDefaults(provider:string,registered?:boolean,upstreamGateway=false){

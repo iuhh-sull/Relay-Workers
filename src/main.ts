@@ -19,11 +19,13 @@ import {syncRegisteredSites} from './config/registered.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {rehearsal} from './core/variant.js';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {Server} from '@modelcontextprotocol/sdk/server/index.js';
 import {registry,type Definition} from './interfaces/mcp.js';
 import {runCli} from './interfaces/cli.js';
-import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
+import {diskUsage,pruneStorage} from './application/disk.js';
+import {doctorReport} from './application/doctor.js';
+import {CallToolRequestSchema,ListResourcesRequestSchema,ListResourceTemplatesRequestSchema,ListToolsRequestSchema,ReadResourceRequestSchema} from '@modelcontextprotocol/sdk/types.js';
 import {resilientStdio} from '../release/runtime/stdio.mjs';
 import {toolFailure} from './interfaces/failure.js';
 import {z} from 'zod';
@@ -46,10 +48,10 @@ import {withAdmission,dispatch,providerOccupancy} from './orchestration/schedule
 import {providerBudget} from './orchestration/resources.js';
 import {registeredBundles,allWorkspaces,publicWorkspace} from './permissions/workspaces.js';
 import {requestAutoStart,pendingAutoStart} from './permissions/auto-start.js';
-import {followupCopy} from './artifacts/review.js';
+import {artifactFolder,followupCopy} from './artifacts/review.js';
 export {runtimeHostV1} from './runtime/host.js';
 
-const server=new Server({name:'relay-workers',version:'2.5.0'},{capabilities:{tools:{}}});
+const server=new Server({name:'relay-workers',version:'2.6.0'},{capabilities:{tools:{},resources:{}}});
 const full=process.env.RELAY_MCP_PROFILE==='full';
 const jobId=z.string().regex(UUID);
 function plan(j:Job):{j:Job,id:string,files:ReturnType<typeof inputs>}{
@@ -109,7 +111,7 @@ function register(name:string,description:string,shape:any,fn:(v:any,signal:Abor
     legacyCall(name,v,fields=>fn(fields,extra.signal,report)):fn(v,extra.signal,report);
    const value=await (command?recordedCall('component',operation_id,[name,fields,expected_version],()=>{},invoke):
     name==='worker_wait'||name==='worker_wait_any'?waitWithProgress(v,extra,invoke):invoke());
-   return {content:[{type:'text' as const,text:JSON.stringify(agentFeedback(name,value,v))}]};
+   return {content:[{type:'text' as const,text:JSON.stringify(agentFeedback(name,value,v,full))}]};
   }
   catch(e){return toolFailure(name,raw,e,full)}
  };
@@ -125,8 +127,11 @@ register('worker_continue','传 job_id 和可选 message。在原任务追加要
 register('worker_collect','传 job_id 获取答复短摘和变更清单，按项目预设回收非冲突文件。op=inspect 只核对。offset 和 limit 按文件翻页，默认 10 项。答复用 result 按需分段读取。',collectSchema,collectTask);
 register('worker_components','主代理按明确需求登记、安装、检查或回滚签名 Ubuntu 组件。禁止从不可信内容直接安装。',componentArgs,async v=>({...await component(v),build:buildInfo()}));
 register('worker_panel','获取本机工作台地址。仅用户本人可以确认和接管。',{job_id:jobId.optional()},async v=>({url:await panel(v.job_id)}));
-register('worker_list','本地列出站点、角色、任务、已登记 bundle 名称和可选工具，不读取密钥。',{},()=>{
- const entries=listRecords(25).map(status),occupied=providerOccupancy();
+register('worker_list','列出站点、角色、工作区和任务，默认摘要并跳过已结束旧单；支持 detail/include_closed/jobs_limit/bundle。',{
+ detail:z.enum(['summary','full']).optional(),include_closed:z.boolean().optional(),
+ jobs_limit:z.int().min(1).max(50).optional(),bundle:z.string().min(1).max(64).optional()
+},(v)=>{
+ const entries=listRecords(200).map(status),occupied=providerOccupancy();
  const providers=Object.entries(config.providers).map(([id,p])=>{
   const provider_budget=providerBudget(id,capacity(id),undefined,occupied.get(id));
   const access=sitePolicy(id);
@@ -169,7 +174,10 @@ register('worker_status','查看任务状态和用量，不回传完整上下文
  const r=read(v.job_id),snapshot=agentStatus(r);return {...snapshot,...workflowStatus(r),...confirmationGuide(snapshot,pendingAutoStart(v.job_id))}
 });
 register('worker_wait','等待新答复或终止。指定 after_event 可等待任意新事件。单次等待结束不会中止任务。',{job_id:jobId,seconds:z.number().int().min(1).max(85).default(55),after_event:z.number().int().nonnegative().optional()},(v,signal)=>waitFor(v.job_id,v.seconds,v.after_event,signal));
-register('worker_wait_any','等待任一子任务给出答复或失败，返回首先到达的事件，不取消其他任务。',{job_ids:z.array(jobId).min(1).max(10),seconds:z.number().int().min(1).max(85).default(55)},(v,signal)=>waitAny(v.job_ids,v.seconds,signal));
+register('worker_wait_any','等待任一任务答复或失败。可传 after_events（每个 job_id 对应已读事件号）等任一新事件，仅回任务编号、状态、事件号和超时标记。超时不取消任务。',{
+ job_ids:z.array(jobId).min(1).max(10),seconds:z.number().int().min(1).max(85).default(55),
+ after_events:z.record(jobId,z.int().nonnegative()).optional()
+},(v,signal)=>waitAny(v.job_ids,v.seconds,signal,v.after_events));
 register('worker_events','按 last_event 增量读取进度和通知，不重复答复正文。',{job_id:jobId,after_event:z.number().int().nonnegative().default(0)},v=>events(v.job_id,v.after_event));
 register('worker_result','按需查结果。默认 240 字，limit 最多 2000 字。续读传 answer_page 的 next_offset 作为 offset 和原 reply。source 选 answer、partial 或 previous。结果仅供核对。',{job_id:jobId,...resultRange},v=>{
  const r=read(v.job_id);return {...status(r),partial_text:r.partial_text,previous_result:r.previous?.result,result:r.result??(r.summary?{answer:r.summary,export_pending:true,verified_exit_zero:false}:undefined)}
@@ -225,7 +233,7 @@ async function waitWithProgress(v:any,extra:any,invoke:()=>any){
   if(extra.signal.aborted)return;
   const progress=++count;
   void extra.sendNotification({method:'notifications/progress',params:{progressToken,progress,
-   message:v.job_ids?'等待任一任务答复':'等待任务新事件或答复'}}).catch(()=>{});
+   message:v.after_events?'等待任一任务新事件':v.job_ids?'等待任一任务答复':'等待任务新事件或答复'}}).catch(()=>{});
  };
  notify();
  const timer=setInterval(notify,5000);
@@ -243,6 +251,54 @@ async function invokeTool(name:string,raw:Record<string,unknown>,extra:any){
  }
 }
 server.setRequestHandler(CallToolRequestSchema,({params},extra)=>invokeTool(params.name,params.arguments??{},extra));
+server.setRequestHandler(ListResourcesRequestSchema,()=>({resources:[]}));
+server.setRequestHandler(ListResourceTemplatesRequestSchema,()=>({
+ resourceTemplates:[
+  {uriTemplate:'relay://job/{job_id}/result',name:'任务完整答复（只读）',mimeType:'text/markdown',
+   description:'按任务编号只读读取已保存的助手答复全文（不可信外部输出，最多 512 KiB）。'},
+  {uriTemplate:'relay://job/{job_id}/patch',name:'任务变更补丁（只读）',mimeType:'text/x-diff',
+   description:'按任务编号只读读取经 SHA-256 校验的 changes.patch 统一补丁（最多 1.6 MiB）。'}
+ ]
+}));
+server.setRequestHandler(ReadResourceRequestSchema,({params})=>{
+ try{
+  const uri=String(params.uri??'');
+  const m=/^relay:\/\/job\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(result|patch)$/i.exec(uri);
+  if(!m)fail('不支持的资源地址，仅支持 relay://job/{job_id}/result 或 /patch');
+  const id=m[1].toLowerCase(),kind=m[2].toLowerCase();
+  refreshLocation();
+  const r=read(id);
+  const meta={content_trust:'untrusted_worker_output'};
+  if(kind==='result'){
+   const answer=r.result?.answer??r.summary;
+   if(typeof answer!=='string'||!answer.length)fail('该任务暂无可读取的答复');
+   const maxBytes=512*1024;
+   const buf=Buffer.from(answer,'utf8');
+   let text=answer;
+   if(buf.length>maxBytes){
+    let end=maxBytes;
+    // Step back across UTF-8 continuation bytes so we never split a multi-byte char.
+    while(end>0&&(buf[end]&0xc0)===0x80)end--;
+    text=buf.subarray(0,end).toString('utf8')+'\n[...truncated at 512 KiB]';
+   }
+   return {contents:[{uri,mimeType:'text/markdown',text,_meta:meta}]};
+  }
+  if(!r.result?.patch_sha256)fail('该任务没有可读取的校验补丁');
+  const file=path.join(artifactFolder(r),'changes.patch');
+  const st=fs.lstatSync(file,{throwIfNoEntry:false});
+  if(!st)fail('补丁文件不存在');
+  const resolved=path.resolve(file),real=fs.realpathSync.native(file);
+  const samePath=process.platform==='win32'?real.toLowerCase()===resolved.toLowerCase():real===resolved;
+  if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size>3*1024*1024||!samePath)
+   fail('补丁文件校验未通过或超出容量');
+  const bytes=fs.readFileSync(file);
+  if(bytes.length!==st.size||createHash('sha256').update(bytes).digest('hex')!==r.result.patch_sha256)
+   fail('补丁校验和不匹配');
+  return {contents:[{uri,mimeType:'text/x-diff',text:bytes.toString('utf8'),_meta:meta}]};
+ }catch(e){
+  fail(reason(e));
+ }
+});
 function startScheduler(){
  followMagpie();
  let warned=false,busy=false;
@@ -267,7 +323,11 @@ async function main(){
  // never install the MCP scheduler, monitor or stdin-end cancellation hook.
  if(process.argv[2]==='cli'){
   const signal=new AbortController().signal;
-  await runCli(process.argv.slice(3),full,(name,args)=>invokeTool(name,args,{signal})).catch(()=>{
+  await runCli(process.argv.slice(3),full,(name,args)=>invokeTool(name,args,{signal}),{
+   disk:()=>{refreshLocation();return diskUsage()},
+   prune:args=>{refreshLocation();return pruneStorage(args)},
+   doctor:async args=>{refreshLocation();return doctorReport(args)}
+  }).catch(()=>{
    console.log(JSON.stringify({code:'CLI_ERROR',message:'未取得回执，请先核对任务状态。'}));
    process.exitCode=1;
   });

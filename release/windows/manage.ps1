@@ -1,9 +1,11 @@
-﻿[CmdletBinding()]
+﻿#Requires -Version 7.0
+[CmdletBinding()]
 param(
  [ValidateSet('Install','Upgrade','Rollback','Update','RestoreRuntime','Remove','Check','CheckMarket','SetupSandbox','ListKeys','SetKey','RestoreKey','RemoveKey','Resume','Configure')]
  [string]$Action='Check',
  [string]$Name,
  [switch]$ConfirmDataBackup,
+ [switch]$SyncAntigravity,
  [ValidateSet('base','extended','data','media','graphics','dev','docs')][string[]]$Groups=@('extended')
 )
 $ErrorActionPreference='Stop'
@@ -12,7 +14,7 @@ $homePath=if($env:CODEX_HOME){$env:CODEX_HOME}else{Join-Path ([Environment]::Get
 $cfg=Join-Path $homePath 'config.toml'
 $catalog=Join-Path $store 'relay-local-v2'
 $plugin=Join-Path $PSScriptRoot 'plugins\relay-workers'
-$cache=Join-Path $homePath 'plugins\cache\relay-local-v2\relay-workers\2.5.0'
+$cache=Join-Path $homePath 'plugins\cache\relay-local-v2\relay-workers\2.6.0'
 $slot='relay-workers@relay-local-v2'
 function Find-RelayCodex {
  foreach($candidate in @('codex.exe','codex.cmd')){
@@ -54,7 +56,7 @@ function Test-RelayPath([string]$Actual,[string]$Expected) {
  if($IsWindows){return [String]::Equals($left,$right,[StringComparison]::OrdinalIgnoreCase)}
  return [String]::Equals($left,$right,[StringComparison]::Ordinal)
 }
-function Read-RelayStatus([string[]]$Versions=@('2.5.0')) {
+function Read-RelayStatus([string[]]$Versions=@('2.6.0')) {
  $json=(& $codex plugin list --marketplace relay-local-v2 --json 2>$null | Out-String)
  if($LASTEXITCODE -ne 0){throw '未能读取 Codex 插件状态。请确认 CLI 支持 plugin list --marketplace relay-local-v2 --json。'}
  $list=$json | ConvertFrom-Json
@@ -77,7 +79,9 @@ function Get-RelayMcp {
 }
 function Test-RelayMcp([string]$ExpectedCache=$cache) {
  $entry=Get-RelayMcp
+ if(!$entry){return $false}
  $launch=$entry.transport
+ if(!$launch){return $false}
  return $entry.name -ceq 'relay-workers-v2' -and $entry.enabled -is [bool] -and $entry.enabled -and
     $launch.type -ceq 'stdio' -and $launch.command -ceq 'node' -and
     $launch.args -is [array] -and $launch.args.Count -eq 1 -and $launch.args[0] -ceq 'server.mjs' -and
@@ -120,7 +124,7 @@ function Update-RelayRuntime {
        throw '文件清单变化，请关闭使用该插件的进程后重新安装'
      }
      if($change.SideIndicator -eq '=>'){
-       $edits+=[pscustomobject]@{file=(Join-Path $root 'demo.mjs');remove=$true;relative="$tag\demo.mjs"}
+       $edits+=[pscustomobject]@{file=(Join-Path $root 'demo.mjs');input='';remove=$true;added=$false;relative="$tag\demo.mjs"}
      }
    }
    foreach($name in $files){
@@ -133,7 +137,7 @@ function Update-RelayRuntime {
         (Get-RelayRegistration $old $relative) -cne (Get-RelayRegistration $new $relative)){
        throw '注册清单变化，请关闭使用该插件的进程后重新安装'
      }
-     $edits+=[pscustomobject]@{file=$old;input=$new;relative="$tag\$name";added=$added}
+     $edits+=[pscustomobject]@{file=$old;input=$new;remove=$false;relative="$tag\$name";added=$added}
    }
  }
  if(!$edits.Count){Write-Host '运行包已经一致';return}
@@ -201,6 +205,76 @@ function Test-RelayManifest([string]$Root) {
    $relative=[IO.Path]::GetRelativePath($Root,$file.FullName).Replace('\','/')
    if($relative -ne 'SHA256SUMS' -and !$seen.ContainsKey($relative)){throw "未登记文件 $relative"}
  }
+}
+function Test-RelayNoLinks([string]$Path,[switch]$Recurse) {
+ if(!(Test-Path -LiteralPath $Path)){return}
+ $item=Get-Item -LiteralPath $Path -Force
+ if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){
+   throw "目录或文件含链接，停止同步：$Path"
+ }
+ if($Recurse -and $item.PSIsContainer -and @(Get-ChildItem -LiteralPath $Path -Recurse -Force -Attributes ReparsePoint).Count){
+   throw "目录子树含链接，停止同步：$Path"
+ }
+}
+function Sync-RelayAntigravity {
+ $profileDir=[Environment]::GetFolderPath('UserProfile')
+ $agRoot=Join-Path $profileDir '.gemini\config\plugins\relay-workers'
+ if(!(Test-Path -LiteralPath $agRoot -PathType Container)){
+   Write-Host '未检测到 Antigravity 插件目录，已跳过技能同步。'
+   return
+ }
+ foreach($seg in @('.gemini','.gemini\config','.gemini\config\plugins','.gemini\config\plugins\relay-workers','.gemini\config\plugins\relay-workers\skills')){
+   Test-RelayNoLinks (Join-Path $profileDir $seg)
+ }
+ $srcSkill=Join-Path $plugin 'skills\relay-workers'
+ $skillsParent=Join-Path $agRoot 'skills'
+ $dstSkill=Join-Path $skillsParent 'relay-workers'
+ $bak=$null
+ if(Test-Path -LiteralPath $dstSkill){
+   Test-RelayNoLinks $dstSkill -Recurse
+   $bak=Join-Path $store ('antigravity-skill-backup-'+(Get-Date -Format 'yyyyMMdd-HHmmss-fff')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8))
+   $null=New-Item -ItemType Directory -Path $bak
+   Copy-Item -LiteralPath $dstSkill -Destination (Join-Path $bak 'relay-workers') -Recurse
+   Write-Host '已备份原 Antigravity 技能到' ([IO.Path]::GetFileName($bak))
+ }
+ if(!(Test-Path -LiteralPath $skillsParent -PathType Container)){
+   $null=New-Item -ItemType Directory -Path $skillsParent
+ }
+ $suffix=[guid]::NewGuid().ToString('N').Substring(0,8)
+ $stage=Join-Path $skillsParent ('.relay-workers-stage-'+$suffix)
+ $oldStage=Join-Path $skillsParent ('.relay-workers-old-'+$suffix)
+ $movedOld=$false
+ try{
+   Copy-Item -LiteralPath $srcSkill -Destination $stage -Recurse
+   foreach($file in Get-ChildItem -LiteralPath $srcSkill -File -Recurse -Force){
+     $rel=[IO.Path]::GetRelativePath($srcSkill,$file.FullName)
+     $copied=Join-Path $stage $rel
+     if((Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash -ne (Get-FileHash -Algorithm SHA256 -LiteralPath $copied).Hash){
+       throw "Antigravity 技能校验失败 $rel"
+     }
+   }
+   Test-RelayNoLinks $skillsParent
+   if(Test-Path -LiteralPath $dstSkill){
+     Test-RelayNoLinks $dstSkill -Recurse
+     if((Get-Item -LiteralPath $dstSkill -Force).PSIsContainer){
+       [IO.Directory]::Move($dstSkill,$oldStage)
+       $movedOld=$true
+     }else{
+       Remove-Item -LiteralPath $dstSkill -Force
+     }
+   }
+   [IO.Directory]::Move($stage,$dstSkill)
+   if($movedOld -and (Test-Path -LiteralPath $oldStage)){
+     Remove-Item -LiteralPath $oldStage -Recurse -Force -ErrorAction SilentlyContinue
+   }
+ }catch{
+   if(Test-Path -LiteralPath $stage){Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue}
+   if($movedOld -and !(Test-Path -LiteralPath $dstSkill) -and (Test-Path -LiteralPath $oldStage)){
+     [IO.Directory]::Move($oldStage,$dstSkill)
+   }
+   throw
+ }
+ Write-Host '已同步 Antigravity 技能目录（保留 mcp_config.json 未改）。若更换了 server.mjs 目录，请在插件管理页核对。'
 }
 function Test-RelayRuntime{
  Test-RelayManifest $plugin
@@ -271,6 +345,8 @@ Push-Location -LiteralPath $store
 try{
  if($Action -in @('Upgrade','Rollback')){
    & (Join-Path $PSScriptRoot 'Switch-RelayVersion.ps1')
+   if($SyncAntigravity -and $Action -eq 'Upgrade'){Sync-RelayAntigravity}
+   elseif($SyncAntigravity -and $Action -eq 'Rollback'){Write-Host '已跳过 Antigravity 技能同步（回退时不把 2.6.0 技能覆写到旧版安装）。'}
    return
  }
  $cur=Read-RelayStatus
@@ -280,8 +356,10 @@ try{
    Backup-RelayConfig;Invoke-RelayPlugin @('marketplace','remove','relay-local-v2')
    Write-Host '已注销插件和市场。任务、凭据与隔离镜像保留。';return
  }
- if($Action -eq 'RestoreRuntime' -and !$cur.installed){throw '未找到已安装的 2.0 插件。请先核对安装目录。'}
- if($Action -in @('Update','RestoreRuntime') -and $cur.installed){
+ $installed=[bool]($cur -and $cur.installed)
+ $enabled=[bool]($cur -and $cur.enabled)
+ if($Action -eq 'RestoreRuntime' -and !$installed){throw '未找到已安装的 2.0 插件。请先核对安装目录。'}
+ if($Action -in @('Update','RestoreRuntime') -and $installed){
   Update-RelayRuntime
  }elseif($Action -in @('Install','Update') -and !$cur){
   if(Get-RelayMcp){throw '已有同名 MCP 注册，保留原配置。请先核对 codex mcp get relay-workers-v2 --json。'}
@@ -306,8 +384,10 @@ try{
   Backup-RelayConfig
   Invoke-RelayPlugin @('add',$slot,'--json')
   $cur=Read-RelayStatus
+  $installed=[bool]($cur -and $cur.installed)
+  $enabled=[bool]($cur -and $cur.enabled)
  }
- $hashOK=[bool]$cur.installed
+ $hashOK=$installed
  if($hashOK){
   Test-RelayOwned
   $expected=(Get-FileHash -LiteralPath "$plugin\SHA256SUMS").Hash
@@ -317,6 +397,7 @@ try{
   }
  }
  $mcp=Test-RelayMcp
- [pscustomobject]@{Plugin=$slot;Installed=[bool]$cur.installed;Enabled=[bool]$cur.enabled;RuntimeMatch=$hashOK;McpEnabled=[bool]$mcp}
- if(-not($cur.installed -and $cur.enabled -and $hashOK -and $mcp)){throw '尚未通过正式插件检查。请核对安装版本、市场与缓存、插件启用状态和 MCP 实际启动目录及命令。'}
+ [pscustomobject]@{Plugin=$slot;Installed=$installed;Enabled=$enabled;RuntimeMatch=$hashOK;McpEnabled=[bool]$mcp}
+ if(-not($installed -and $enabled -and $hashOK -and $mcp)){throw '尚未通过正式插件检查。请核对安装版本、市场与缓存、插件启用状态和 MCP 实际启动目录及命令。'}
+ if($SyncAntigravity){Sync-RelayAntigravity}
 }finally{Pop-Location}

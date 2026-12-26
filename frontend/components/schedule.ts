@@ -8,7 +8,7 @@ const failed=(job?:Job)=>!!job&&['cancelled','closed','failed'].includes(job.sta
 const policy={answered:'收到完整答复',verified:'核验通过',accepted:'本人接受答复'}
 const legend='前置任务只影响何时进入待确认状态，不会自动共享答复、文件或权限。'
 const jobLabel=(job:Job)=>[job.assistant_id==='default'?'默认助手':job.assistant_id,
-  job.project,job.status==='failed'?'失败':label(job.status)].filter(Boolean).join(' · ')
+  job.project,job.paused&&!failed(job)&&job.status!=='completed'?(job.stuck?'已软暂停':'已暂停'):job.status==='failed'?'失败':label(job.status)].filter(Boolean).join(' · ')
 
 // FormData is flattened by the workbench. Distinct field names preserve
 // multiple choices and bind them to task IDs even if the list is reordered.
@@ -131,7 +131,18 @@ export function scheduleReport(rows:unknown[],jobs:Job[]):string{
    ${deadline?`<p>排队截止 · ${e(deadline)}</p>`:''}
    ${next?`<p>预计滚动窗口释放 · ${e(next)}</p>`:''}
    ${deps.length?`<details open><summary>${deps.length} 个前置任务均需${e(condition)}</summary>
-      ${deps.map(id=>link(id,'打开前置任务')).join('')}</details>`:''}
+      <div class="dagFlow">
+        <div class="dagCol">${deps.map(depId=>{
+          if(typeof depId!=='string'||!validId(depId))return '<small>任务编号无效</small>'
+          const job=known.get(depId)
+          const tone=failed(job)?'bad':job&&gate==='answered'&&['answered','completed','sleeping'].includes(job.status)?'live':'warn'
+          return `<button type="button" class="dagNode dag-${tone}" data-do="job" data-arg="${e(depId)}">
+            <strong data-user-content>${e(job?.title?.slice(0,32)||depId.slice(0,8))}</strong>
+            <small>${e(job?jobLabel(job):depId.slice(0,8))}</small></button>`
+        }).join('')}</div>
+        <div class="dagEdge" aria-hidden="true"><span class="dagArrow">→</span><small>${e(condition)}</small><span class="dagArrow">→</span></div>
+        <div class="dagTarget"><strong data-user-content>${e(known.get(String(row.job_id))?.title?.slice(0,32)||String(row.job_id).slice(0,8))}</strong><small>${e(label('queued'))}</small></div>
+      </div></details>`:''}
   </section>`
  }).join('')
 }

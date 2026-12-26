@@ -51,6 +51,8 @@ export function usageDetails(r:RecordJob,now=Date.now()){
  const input=count(m.input),output=count(m.output),cached=count(m.cached);
  // An explicit zero is meaningful even after its sample leaves the recent list.
  const total=m.used>0||input===0&&output===0||r.timing?.reported?count(m.used):null;
+ const non_cached=total!==null&&cached!==null?Math.max(0,total-cached):null;
+ const cache_hit_ratio=input&&cached!==null?Number((cached/input).toFixed(4)):null;
  return {...routeDetails(r),
   local:{user_messages:user??(complete?0:null),assistant_messages:assistant??(complete?0:null),
    tool_calls:m.tools,interaction_tools:tools??(complete?0:null),interactions:count(r.interactions),
@@ -63,7 +65,7 @@ export function usageDetails(r:RecordJob,now=Date.now()){
    retry_and_window_wait_ms:r.timing?.attempts?r.timing.wait_ms:null},
   recent_attempts:r.timing?.recent,
   token_policy:r.backend==='sdk'?'reported_usage_limit':'reminder',
-  tokens:{source:'accumulated_usage',input,output,cached,total,budget:r.job.token_budget||null,
+  tokens:{source:'accumulated_usage',input,output,cached,non_cached,cache_hit_ratio,total,budget:r.job.token_budget||null,
    reservation:r.job.token_reservation??r.job.token_budget,mode:r.backend==='sdk'?'limit':'reminder',
    remaining_budget:r.job.token_budget&&total!==null?Math.max(0,r.job.token_budget-total):null},
   channel:channelStats(r,now),rolling:displayedUsage(r.provider,now),

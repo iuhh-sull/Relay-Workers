@@ -1,4 +1,5 @@
 import type {ExecutionPhase,Phase,ResponsePhase} from '../../shared/execution-phase.js';
+import {store} from '../storage/database.js';
 import type {RecordJob} from '../state.js';
 
 const sessions=new Map<string,ExecutionSignals>();
@@ -39,9 +40,13 @@ export class ExecutionSignals {
 
 export function executionPhase(r:RecordJob):ExecutionPhase {
  const c=r.context,m=r.meter;
+ const totalTokens=m.used>0||r.timing?.reported||m.input===0&&m.output===0?count(m.used):undefined;
+ const cachedTokens=count(m.cached),inputTokens=count(m.input);
  const result:ExecutionPhase={
   context_tokens:count(c?.tokens),context_limit:count(c?.capacity)||undefined,
-  total_tokens:m.used>0||r.timing?.reported||m.input===0&&m.output===0?count(m.used):undefined,
+  total_tokens:totalTokens,
+  non_cached_tokens:totalTokens!==undefined&&cachedTokens!==undefined?Math.max(0,totalTokens-cachedTokens):undefined,
+  cache_hit_ratio:inputTokens&&cachedTokens!==undefined?Number((cachedTokens/inputTokens).toFixed(4)):undefined,
   charges:r.timing?.charges
  };
  const current=sessions.get(r.id);
@@ -50,6 +55,11 @@ export function executionPhase(r:RecordJob):ExecutionPhase {
  const live=signal?.snapshot();
  const phase=():Phase|undefined=>{
   if(r.status==='awaiting_confirmation'||r.status==='awaiting_approval')return 'approval';
+  // Enqueuing for a sleeping terminal sets answered before it is woken.
+  // Check only queue metadata. A claimed or uncertain delivery needs its receipt.
+  if(r.status==='answered'&&!r.pid&&c?.restorable&&r.result?.answer&&!r.result.partial&&!r.retry&&
+   store().db.prepare(`SELECT 1 FROM messages WHERE job=? AND NOT EXISTS
+    (SELECT 1 FROM deliveries WHERE job=? AND state IN ('claimed','uncertain')) LIMIT 1`).get(r.id,r.id))return 'waking';
   if(r.status==='queued'||signal?.queued&&['answered','interrupted'].includes(r.status))return 'queued';
   if(r.status==='interrupted'){
    if(c?.awaitingInput&&r.pid)return 'input';
@@ -60,15 +70,24 @@ export function executionPhase(r:RecordJob):ExecutionPhase {
   if(c?.terminal?.switching)return 'handoff';
   if(signal?.stage==='collecting')return 'collecting';
   if(c?.toolRuntime?.running||c?.terminal?.executing)return 'tools';
-  if(r.retry)return 'retry';
+  if(r.retry){
+   if(!r.retry.in_flight)return 'retry';
+   return live?.kind&&live.kind!=='retry'?live.kind:'network';
+  }
   if(live?.kind)return live.kind;
   if(c?.agents?.active)return 'network';
   if(c?.agents?.queued||signal?.queued)return 'queued';
   if(c?.terminal?.pending?.length)return 'receipts';
+  if(!signal&&r.summary&&!r.result)return 'collecting';
   if(r.preview_text)return 'responding';
   return signal?.stage??'waiting';
  };
  result.kind=phase();
+ if(result.kind==='retry'&&r.retry&&!r.retry.in_flight&&
+    !('cause' in r.retry&&r.retry.cause==='probe')){
+  const at=count(r.retry.nextAt);
+  if(at&&at<=8640000000000000)result.next_retry_at=at;
+ }
  if(r.status==='running'&&live){
   result.signal_at=live.signal_at;
   result.unresponsive=live.unresponsive;

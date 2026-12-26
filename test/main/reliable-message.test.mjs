@@ -5,8 +5,12 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {fixture} from '../qa/fixture.mjs';
 
-async function setup(t){
+async function setup(t,retry_mode){
  const f=await fixture(`
+  export {interactiveRelay} from './src/relay.ts';
+  export {MemoryCircuits} from './src/transport/circuit.ts';
+  export {retryPlan} from './src/transport/retry-policy.ts';
+  export {ExecutionGuard} from './src/runtime/execution.ts';
   export {localWorkspace} from './src/application/workspaces.ts';
   export {projectIntent} from './src/application/project-intent.ts';
   export {inputs} from './src/policy.ts';
@@ -15,6 +19,7 @@ async function setup(t){
   export {localRecoveryPolicy} from './src/application/recovery-policy.ts';
   export {bindingFingerprint} from './src/runtime/idle.ts';
   export {freezeWork} from './src/runtime/progress.ts';
+  export {saveTurn} from './src/runtime/copy-io.ts';
   export {requestRecovery,takeRecoveries} from './src/application/recovery-auto.ts';
   export {messageReceipt,reconcileMessage} from './src/sessions/queue.ts';
   export {recordInteractions} from './src/context/index.ts';
@@ -28,7 +33,7 @@ async function setup(t){
  const {destination}=api.localWorkspace({op:'list'}).sites.find(x=>x.provider===provider);
  api.localWorkspace({op:'save',provider,bundle,folder,access:'exec',mode:'auto',destination,
   expected_version:0,operation_id:randomUUID()});
- const {job}=api.projectIntent({bundle,task:'测试可靠消息'});
+ const {job}=api.projectIntent({bundle,task:'测试可靠消息',retry_mode});
  const files=api.inputs(job),id=randomUUID(),original=api.create(id,job,provider,files);
  const record=()=>api.read(id);
  const ready=()=>{
@@ -198,6 +203,194 @@ test('消息在断线时先持久化，触发安全同站恢复，收到新终�
   assert.equal(receipt(entry).delivered,true);
   assert.equal(run(),undefined);
  }finally{launch.release()}
+});
+
+test('两小时原任务遇上游故障十分钟，连续重试只提交一次答复并保留命令回执',async t=>{
+ const start=Date.now(),minute=60000;
+ let now=start;
+ t.mock.method(Date,'now',()=>now);
+ const {api,id,record,send,receipt,run}=await setup(t,'continuous');
+ const r=record(),guard=new api.ExecutionGuard();
+ Object.assign(r,{status:'running',pid:process.pid,generation:1});
+ r.context.toolRuntime={terminal:'desk'};
+ assert.equal(api.retryPlan(r.context.configSnapshot.continuity).mode,'continuous');
+ const user={role:'user',content:'保留原有测试用例'};
+ const call={type:'function_call',name:'run',call_id:'cmd1',arguments:'{}'};
+ const result={type:'function_call_output',call_id:call.call_id,output:'test passed'};
+ const step={execution_id:randomUUID().replaceAll('-',''),tool:'run'};
+ api.recordInteractions(r,[user],[call]);
+ guard.commit([call]);
+ for(const state of ['started','finished']){
+  const data={...step,state,...(state==='finished'?{code:0}:{})};
+  assert.ok(guard.event(data));
+  api.persist(r,undefined,[{kind:'execution',data}]);
+ }
+ assert.deepEqual(guard.reconcile([result]),[result]);
+ assert.equal(guard.uncertain,false);
+ // Only the clock and remote HTTP transport are simulated. Keep the same
+ // request bytes, task, execution journal and disk queue throughout backoff.
+ now+=60*minute;
+ const resumes=now+10*minute,attempts=[],commits=[],rounds=new Set();
+ let pending;
+ const clock={circuits:new api.MemoryCircuits(),now:()=>now,random:()=>0,sleep:async(ms,signal)=>{
+  signal.throwIfAborted();
+  assert.equal(ms,minute);
+  rounds.add(record().retry.retry_round);
+  pending??=send('恢复后请核对目录');
+  assert.equal(send('恢复后请核对目录',pending.operation_id).message_id,pending.message_id);
+  assert.equal(run(),undefined);
+  now+=ms;
+ }};
+ const client={apiKey:'synthetic-only',baseURL:'https://example.invalid/v1'};
+ const relay=api.interactiveRelay(r,client,new AbortController().signal,{
+  clock,logicalRequest:{},
+  request:async(url,init)=>{
+   attempts.push([url,init.body.toString()]);
+   if(now<resumes)return Response.json({error:{code:'no_available_accounts'}},{status:503,headers:{'retry-after':'60'}});
+   return new Response('data: '+JSON.stringify({type:'response.completed',response:{status:'completed',
+    output:[{type:'message',role:'assistant',content:[{type:'output_text',text:'保留测试并完成'}]}]}})+'\n\n');
+  },
+  committed(input,output){
+   guard.commit(output);
+   api.recordInteractions(r,input,output);
+   commits.push(output);
+  }
+ });
+ const body=Buffer.from(JSON.stringify({model:r.model,stream:true,store:false,input:[user,call,result]})).toString('base64');
+ assert.equal((await relay({body,headers:{}})).code,200);
+ assert.equal(now,resumes);
+ assert.deepEqual([...rounds],[1,2]);
+ assert.equal(attempts.length,11);
+ assert.ok(attempts.every(([url,wire])=>url===client.baseURL+'/responses'&&wire===attempts[0][1]));
+ assert.equal(commits.length,1);
+ assert.equal(guard.uncertain,false);
+ assert.throws(()=>guard.commit([call]),/重复/);
+ assert.deepEqual(guard.reconcile([result]),[]);
+ assert.equal(r.summary,'保留测试并完成');
+ assert.equal(r.retry,undefined);
+ assert.equal(r.timing.wait_ms,10*minute);
+ assert.equal(r.context.receipts.length,1);
+ assert.equal(r.context.latestUser,user.content);
+ now+=50*minute;
+ r.status='answered';r.reply=1;r.result={answer:r.summary};
+ api.persist(r);
+ api.closeStorage();
+ const restored=record();
+ assert.equal(restored.id,id);
+ assert.equal(restored.generation,1);
+ assert.equal(restored.meter.turns,1);
+ assert.equal(restored.meter.retries,10);
+ assert.equal(now-start,120*minute);
+ const notices=api.eventsSince(id,0).flatMap(e=>e.notifications.map(n=>n.kind));
+ for(const kind of ['tool.finished','recovery.restored','answer.ready'])assert.equal(notices.filter(n=>n===kind).length,1,kind);
+ const claim=run();
+ assert.equal(claim.id,pending.message_id);
+ api.settleMessage(id,claim.delivery_id,'accepted');
+ assert.equal(receipt(pending).delivered,true);
+ assert.equal(run(),undefined);
+});
+
+test('退避期间断线，重开后同站只恢复一次，保留工具回执并按序投递追问',async t=>{
+ const {api,id,send,run,receipt,record,files}=await setup(t);
+ const r=record();
+ let now=Date.now();
+ t.mock.method(Date,'now',()=>now);
+ const nextAt=now+10*60000;
+ assert.equal(api.localRecoveryPolicy({op:'get'}).mode,'autonomous');
+ assert.deepEqual(api.retryPlan(r.context.configSnapshot.continuity),{mode:'limited',limit:5});
+ Object.assign(r,{status:'running',pid:process.pid,reply:2,generation:3,interactions:7,
+  retry:{attempt:2,nextAt,reason:'429'}});
+ api.recordInteractions(r,[{role:'user',content:'保留原有目录结构'}],[]);
+ r.context.binding=api.bindingFingerprint(r);
+ r.context.toolRuntime={terminal:'desk'};
+ api.persist(r);
+ const first=send('冷却中追加');
+ assert.equal(run(),undefined);
+ // The command finished before the next model request entered backoff.
+ const evidence=[{tool:'run',state:'finished',code:0,execution_id:randomUUID()}];
+ const edited=new Map(files).set('count.txt',Buffer.from('1\n'));
+ const interrupted=record();
+ interrupted.result={...await api.saveTurn(interrupted,files,edited,evidence,3),partial:true,evidence};
+ interrupted.pid=undefined;
+ interrupted.status='interrupted';
+ interrupted.context.terminal={pending:[],uncertain:false,halted:true};
+ interrupted.context.recoveryCause='disconnected';
+ interrupted.context.savedInterruption=interrupted.result.manifest_sha256;
+ api.persist(interrupted);
+ assert.equal(run(),undefined);
+ const second=send('离线中追加');
+ api.closeStorage();
+ assert.equal(send('冷却中追加',first.operation_id).message_id,first.message_id);
+ const launches=[];
+ const tick=()=>api.takeRecoveries(()=>false,p=>launches.push(p.launch));
+ try{
+  now=nextAt-1;
+  assert.equal(api.requestRecovery(id).state,'pending');
+  assert.equal(run(),undefined);
+  await tick();
+  assert.equal(launches.length,0);
+  now++;
+  await Promise.all([tick(),tick()]);
+  assert.equal(launches.length,1);
+  const [launch]=launches;
+  assert.equal(launch.r.id,id);
+  assert.equal(launch.r.provider,r.provider);
+  assert.equal(launch.r.retry,undefined);
+  assert.equal(launch.r.context.lastRecovery.replayed,false);
+  assert.equal(launch.r.context.lastRecovery.mode,'autonomous');
+  assert.equal(launch.r.context.lastRecovery.at,nextAt);
+  assert.equal(launch.r.model,r.model);
+  assert.match(launch.prompt,/保留原有目录结构/);
+  assert.match(launch.prompt,/不要重做/);
+  assert.equal(launch.files.get('count.txt').toString(),'1\n');
+  assert.deepEqual(launch.evidence,evidence);
+  assert.doesNotMatch(launch.prompt,/冷却中追加|离线中追加/);
+  const next=record();
+  next.status='answered';next.generation++;
+  next.result={answer:'done'};
+  api.persist(next);
+  for(const entry of [first,second]){
+   const claim=run();
+   assert.equal(claim.id,entry.message_id);
+   assert.equal(run(),undefined);
+   api.settleMessage(id,claim.delivery_id,'accepted');
+   assert.equal(receipt(entry).delivered,true);
+  }
+  assert.equal(run(),undefined);
+  await tick();
+  assert.equal(launches.length,1);
+  assert.equal(api.eventsSince(id,0).filter(e=>e.kind==='task.rebuilding').length,1);
+ }finally{for(const launch of launches)launch.release()}
+});
+
+test('退避结束不能替代工具回执，断线时排队的追问保持未送达',async t=>{
+ const {api,id,send,run,receipt,record,files}=await setup(t);
+ const r=record();
+ let now=Date.now();
+ t.mock.method(Date,'now',()=>now);
+ r.status='running';
+ r.context.binding=api.bindingFingerprint(r);
+ await api.freezeWork(r,files,async()=>new Map(files),[]);
+ api.persist(r);
+ r.status='interrupted';
+ r.retry={attempt:2,nextAt:now+10*60000,reason:'503'};
+ const guard=new api.ExecutionGuard();
+ guard.commit([{type:'function_call',call_id:'exec_1',name:'run',arguments:'{}'}]);
+ assert.throws(()=>guard.reconcile([]),/结果不明/);
+ r.context.terminal={pending:guard.ids,uncertain:guard.uncertain,halted:true};
+ api.persist(r);
+ const entry=send('请继续原任务');
+ assert.equal(run(),undefined);
+ api.closeStorage();
+ now=r.retry.nextAt;
+ assert.equal(api.requestRecovery(id).state,'review');
+ let started=false;
+ await api.takeRecoveries(()=>false,p=>{started=true;p.launch.release()});
+ assert.equal(started,false);
+ assert.equal(record().status,'interrupted');
+ assert.equal(run(),undefined);
+ assert.equal(receipt(entry).state,'queued');
+ assert.deepEqual(record().context.terminal.pending,['exec_1']);
 });
 
 test('唤醒准备失败按指数退避，接管或主动编辑草稿后不重发原文',async t=>{

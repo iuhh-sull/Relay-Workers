@@ -7,7 +7,7 @@ import {store,transaction,type Store} from '../storage/database.js';
 import {contentHash} from '../permissions/file-content.js';
 import {fail} from '../core/errors.js';
 
-type Entry={file:string,before:string|null,after:string,bytes:number,prepared?:boolean,done?:boolean,reverted?:boolean};
+type Entry={file:string,before:string|null,after:string|null,copyHash?:string,bytes:number,mode?:number,prepared?:boolean,done?:boolean,reverted?:boolean};
 type Batch={id:string,version:number,identity:string,manifest:string,reply:number,at:number,entries:Entry[],
  previous?:string,batches?:number,earlier_unconfirmed?:number,prepared_through?:string};
 type Output=ReturnType<typeof projectOutput>;
@@ -16,7 +16,7 @@ const label=(id:string,batch:string)=>prefix(id)+batch;
 const head=(id:string)=>prefix(id)+'head';
 // Retain the decision independently of the answer and the recovery stack.
 // Only a keyed digest and the sealed batch ID survive disposal of the backup.
-function heldSuffix(s:Store,w:Workspace,file:string,after:string){
+function heldSuffix(s:Store,w:Workspace,file:string,after:string|null){
  // Additive edits do not invalidate the task's grant. Reauthorizing the
  // same workspace name starts a different lifetime.
  return 'held:'+s.vault.digest(JSON.stringify([w.identity,w.continuous_from??w.version,file,after]));
@@ -33,10 +33,10 @@ function heldDecision(s:Store,id:string,suffix:string,lineage:string[]){
    return {source,batch,release};
  }
 }
-export function heldMerge(s:Store,id:string,w:Workspace,file:string,after:string,lineage:string[]=[]){
+export function heldMerge(s:Store,id:string,w:Workspace,file:string,after:string|null,lineage:string[]=[]){
  return heldDecision(s,id,heldSuffix(s,w,file,after),lineage)?.batch;
 }
-export function releaseMerge(s:Store,id:string,w:Workspace,file:string,after:string,lineage:string[]=[]){
+export function releaseMerge(s:Store,id:string,w:Workspace,file:string,after:string|null,lineage:string[]=[]){
  const suffix=heldSuffix(s,w,file,after),held=heldDecision(s,id,suffix,lineage);
  if(!held)fail('撤销记录已变化，请重新核对');
  if(held.source===id)s.db.prepare('DELETE FROM meta WHERE key=?').run(prefix(id)+suffix);
@@ -103,21 +103,28 @@ function previous(s:Store,id:string){
 
 // Commit before the filesystem operation. A crash between rename and receipt
 // can be reconciled by comparing the live file with both known versions.
-export function mergeJournal(r:RecordJob,w:Workspace,output:Output){
+export function mergeJournal(r:RecordJob,w:Workspace,output:Output,manifest:string=r.result.manifest_sha256){
  const id=r.id,batch=randomUUID(),key=label(id,batch);
  let started=false;
- return (file:string,before:string|null,after:string,check:(s:Store)=>void,prepare:(s:Store)=>void)=>{
+ return (file:string,before:string|null,after:string|null,check:(s:Store)=>void,prepare:(s:Store)=>void,copyHash?:string)=>{
+  if(after===null&&before===null)fail('删除前需要核对原文件');
   const data=output.beforeWrite(file,before);
+  let mode:number|undefined;
+  if(after===null){
+   const current=output.inspect(file);
+   if(!data||current.hash!==before)fail('删除前本机文件有变化');
+   mode=current.mode;
+  }
   const index=transaction(s=>{
    check(s);
    const existing=load(s,id,batch);
    if(started&&(!existing||existing.entries.some(e=>e.reverted)))fail('合并批次已变化');
-   const log:Batch=existing??{...previous(s,id),id:batch,version:w.version,identity:w.identity,manifest:r.result.manifest_sha256,
+   const log:Batch=existing??{...previous(s,id),id:batch,version:w.version,identity:w.identity,manifest,
     reply:r.reply??0,at:Date.now(),entries:[]};
    if(log.entries.length&&getLocal(s,head(id))!==batch)fail('已有新的合并批次，请重新核对');
    const index=log.entries.length;
    if(data)setLocal(s,key+':'+index,data.toString('base64'));
-   log.entries.push({file,before,after,bytes:data?.length??0,prepared:true});
+   log.entries.push({file,before,after,...copyHash?{copyHash}:{},bytes:data?.length??0,mode,prepared:true});
    setLocal(s,key,log);
    setLocal(s,head(id),batch);
    prepare(s);
@@ -142,7 +149,7 @@ export function* interruptedWrites(s:Store,id:string){
   for(const entry of log.entries){
    if(seen.has(entry.file))continue;
    seen.add(entry.file);
-   if(entry.done||entry.reverted||entry.prepared)continue;
+   if(entry.done||entry.reverted||entry.prepared||entry.after===null)continue;
    yield {file:entry.file,after:entry.after,at:log.at,batch:log.id};
   }
  }
@@ -184,27 +191,56 @@ export function undoBatch(s:Store,r:RecordJob,w:Workspace,batch:string){
   fail('合并批次或工作区授权已变化，请刷新后重新核对');
  return log;
 }
-export function undoMerge(s:Store,r:RecordJob,w:Workspace,output:Output,batch:string,remove:boolean){
+type KeepLocal={file:string,proof:string};
+export function undoMerge(s:Store,r:RecordJob,w:Workspace,output:Output,batch:string,remove:boolean,keep?:KeepLocal[],resolved?:[string,string,string][]){
  const id=r.id,log=undoBatch(s,r,w,batch);
  // Validate the older recovery points before touching the host files.
  if(log.previous)for(const _ of history(s,id,log.id)){}
  const skipped:string[]=[],restored:string[]=[],already:string[]=[];
  const missing:string[]=[],conflicts:string[]=[],unavailable:string[]=[];
  const confirmed=new Map<string,string|null>();
+ const keepable:KeepLocal[]=[],kept=new Set<string>();
+ const proof=(file:string,hash:string|null)=>s.vault.digest(JSON.stringify(['keep_local',id,batch,file,hash]));
+ // Keeping a reviewed conflict only changes the journal. Never retry any
+ // other path or make the retained host version a new write baseline.
+ if(keep){
+  const pending=new Map(log.entries.filter(e=>e.done&&!e.reverted).map(e=>[e.file,e]));
+  // Older journals only recorded the merged output. Use an existing
+  // resolution only when its path and installed digest still match.
+  const pairs=new Map(resolved?.map(([file,installed,copy])=>[file,{installed,copy}]));
+  for(const choice of keep){
+   const entry=pending.get(choice.file);
+   if(!entry||kept.has(choice.file))fail('撤销记录已变化，请重新核对');
+   const {hash}=output.inspect(entry.file);
+   if(hash===entry.before||hash===entry.after||proof(entry.file,hash)!==choice.proof)
+    fail('本机文件已变化，请重新核对撤销结果');
+   // The next automatic collection compares against the sandbox version,
+   // which may differ from the three-way result installed on the host.
+   const pair=pairs.get(entry.file);
+   const copy=entry.copyHash??(pair&&pair.installed===entry.after?pair.copy:undefined);
+   if(copy)setLocal(s,prefix(id)+heldSuffix(s,w,entry.file,copy),batch);
+   kept.add(entry.file);
+   entry.reverted=true;
+  }
+ }
  for(const [i,e] of log.entries.entries()){
   if(e.reverted)continue;
+  if(keep){skipped.push(e.file);continue}
   try{
    const {hash}=output.inspect(e.file);
    if(hash===e.before)already.push(e.file);
    else{
-    if(hash!==e.after){
+    // A missing file alone cannot prove an interrupted deletion completed.
+    // Keep its backup until the user has reconciled the original locally.
+    if(hash!==e.after||e.after===null&&!e.done){
+     if(e.done)keepable.push({file:e.file,proof:proof(e.file,hash)});
      if(hash===null)missing.push(e.file);
      else conflicts.push(e.file);
      skipped.push(e.file);
      continue;
     }
     if(e.before===null){
-     if(!remove)fail('未确认删除新增文件');
+     if(!remove||e.after===null)fail('未确认删除新增文件');
      output.removeAddition(e.file,e.after);
     }else{
      let bytes:Buffer;
@@ -218,7 +254,9 @@ export function undoMerge(s:Store,r:RecordJob,w:Workspace,output:Output,batch:st
       skipped.push(e.file);
       continue;
      }
-     output.write(e.file,bytes,e.after);
+     // A null expected hash uses exclusive creation and never replaces a
+     // same-path file created between inspection and the final copy.
+     output.write(e.file,bytes,e.after,e.after===null?e.mode:undefined);
     }
     if(output.inspect(e.file).hash!==e.before)fail('恢复后文件已变化');
     restored.push(e.file);
@@ -229,7 +267,7 @@ export function undoMerge(s:Store,r:RecordJob,w:Workspace,output:Output,batch:st
  }
  const drop=s.db.prepare('DELETE FROM meta WHERE key=?'),key=label(id,log.id);
  for(const [i,e] of log.entries.entries())if(e.reverted){
-  if(confirmed.has(e.file))setLocal(s,prefix(id)+heldSuffix(s,w,e.file,e.after),batch);
+  if(confirmed.has(e.file)||kept.has(e.file))setLocal(s,prefix(id)+heldSuffix(s,w,e.file,e.after),batch);
   drop.run(key+':'+i);
  }
  if(log.entries.every(e=>e.reverted)){
@@ -238,5 +276,6 @@ export function undoMerge(s:Store,r:RecordJob,w:Workspace,output:Output,batch:st
   else drop.run(head(id));
  }else setLocal(s,key,log);
  return {confirmed,result:{job_id:id,batch,restored,already,skipped,missing,conflicts,
+  ...keepable.length?{keepable}:{},...kept.size?{kept:[...kept]}:{},
   ...unavailable.length?{unavailable}:{}}};
 }

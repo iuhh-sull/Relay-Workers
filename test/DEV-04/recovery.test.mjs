@@ -17,7 +17,7 @@ async function simulated(run){
     resolveJobConfig=job=>({job,assistant_id:'fixture',version:1}),jobInput={parse:x=>x},validate=()=>{},clean=x=>x,
     safeName=x=>x,checkText=x=>x,fail=s=>{throw Error(s)},reason=e=>e.message,save=()=>{};`,
   'artifacts/review':`export const followupCopy=()=>new Map(),sealedArtifacts=()=>[]`,
-  'application/collection':`export const finishCollection=()=>{}`,
+  'application/collection':`export const finishCollection=()=>{},collectAfterCommand=async()=>{throw Error('unexpected live collection')}`,
   gateway:`export const safeEnv=()=>({}),catalog=async()=>[{id:'model'}],connect=async()=>({})`,
   box:`export class Box {
    async info(){return {image:'default',image_revision:'image.fixture',available:['codex','codex-code-mode-host']}}

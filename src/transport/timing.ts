@@ -4,11 +4,12 @@ import type {Category} from './categories.js';
 import type {Charge} from '../../shared/execution-phase.js';
 
 export type RetryDecision='eligible'|'exhausted'|'forbidden'|'permanent'|'unsafe'|'aborted'|'rejected';
+export type RejectReason='policy_changed'|'deadline_exceeded'|'capability_denied'|'empty_or_duplicate_output'|'invalid_output_schema'|'response_too_large'|'effort_conflict'|'model_unavailable'|'rejected_unknown';
 export type Sample={
  kind:Attempt['kind'],at:number,attempt:number,wait_ms:number,status?:number,headers_ms?:number,
  first_event_ms?:number,duration_ms:number,outcome:'complete'|'failure'|'aborted'|'rejected',
- category?:Category,retry_after_ms?:number,forbidden?:boolean,resumed?:true,
- provider?:string,switched?:true,
+ category?:Category,reason_code?:RejectReason,retry_after_ms?:number,forbidden?:boolean,resumed?:true,
+ provider?:string,switched?:true,slot_id?:string,key_rotated?:true,
  retryable?:boolean,retry_decision?:RetryDecision,stream_warnings?:StreamWarning[],
  token_source?:'reported'|'estimated'|'unknown',tokens?:number|null,cached_tokens?:number|null,
  charge?:Omit<Charge,'receipts'>

@@ -189,6 +189,10 @@ test('Codex 派单、agy 获准接手及重连续读、API 追问和单独取消
   assert.ok(missing.error.current_event>=1);
   assert.equal(missing.error.issues[0].path,'expected_version');
   const current=await c.call('worker_status',target);
+  // Restricted clients do not inherit the trusted host's project board.
+  for(const op of ['post','board']){
+    await c.call('worker_message',{...target,...write(current.event),message:'sample',op},'ARGUMENTS');
+  }
   const update={...target,...write(current.event),message:'再算 19 和 3'};
   const accepted=await c.call('worker_message',update);
   assert.equal(accepted.queued,true);
@@ -236,7 +240,11 @@ test('任务范围、输入字段、模式绑定、撤回授权和清单变化�
   await a.call('worker_result',{job_id:fileJob.id},'DENIED');
   const job=await a.call('worker_spawn',init);
   const target={job_id:job.job_id};
-  await a.call('worker_events',{...target,after_event:job.event+1},'CURSOR');
+  const future=await a.call('worker_events',{...target,after_event:job.event+1},'CURSOR');
+  assert.equal(future.error.current_event,job.event);
+  assert.equal(future.error.status,job.status);
+  const blocked=await a.call('worker_events',{job_id:fileJob.id,after_event:999},'DENIED');
+  assert.equal(blocked.error.current_event,undefined);
   const during=a.call('worker_wait',{...target,after_event:job.event,seconds:2},'DENIED');
   await delay(200);
   entries.codex.blocked_jobs=[job.job_id];

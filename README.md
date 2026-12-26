@@ -4,7 +4,7 @@
 
 给 Windows + WSL2 用的 AI 助手隔离工作台、命令行工具和 MCP 调度层。
 
-平时混用开源模型、本地网关或第三方 API 写代码时，单靠提示词拦不住 Agent 满仓库 grep、误读 `.env` 或改到范围外的文件。Relay Workers 的做法很直白：**原仓库留在 Windows 本机，只把筛选脱敏后的独立副本放进 WSL2 容器里给助手干活**。改动默认停在任务库，你看过 `changes.patch` 和回执再决定要不要合；如果按项目开了自动合并，也只写回无冲突文件，并且随时可以按批撤销。
+平时混用开源模型、本地网关或第三方 API 写代码时，单靠提示词拦不住 Agent 满仓库 grep、误读 `.env` 或改到范围外的文件。Relay Workers 的做法很直白：**原仓库留在 Windows 本机，只把筛选脱敏后的独立副本放进 WSL2 容器里给助手干活**。改动默认留在任务库，你看过 `changes.patch` 和回执再决定要不要合。开启项目自动合并后，Relay 只写回无冲突的改动。授权和备份有效时，可以按批逆序撤销。
 
 ![工作台主界面](docs/images/workbench-main.png)
 
@@ -17,13 +17,13 @@
 
 ## 核心能力
 
-- **本地工作台（中英文切换）**：包含工作台、任务看板、调度队列、独立助手视图，内置离线 Markdown/代码渲染、会话归档回收站、导入目录树与实时变更预览。
-- **副本筛选、同步与继承**：自动读取各级 `.gitignore`、`.relayignore`、`.relayprivacy`，启动前给出精确文件数、体积和 SHA-256，支持标准和大工程（最多 10,000 文件 / 单文件 8 GiB / 合计 16 GiB）档位。原任务支持「同步工作区」补入新文件并刷新助手未改过的文件（冲突保留副本、不传播删除）；也可以用 `inherit_from` 从现有任务进度分出新任务，沿用原范围与只读限制。
+- **本地工作台（中英文切换）**：包含工作台、任务看板、调度队列（含依赖拓扑视图）、独立助手视图，内置离线 Markdown/代码渲染、会话归档回收站、导入目录树、实时变更预览、文本冲突三方/逐块合并，以及本机环境诊断（Doctor）与磁盘占用 Dry-Run 安全清理。
+- **副本筛选、同步与继承**：自动读取各级 `.gitignore`、`.relayignore`、`.relayprivacy`（含凭据正则与高危赋值香农熵检测），启动前给出精确文件数、体积和 SHA-256，支持标准和大工程（最多 10,000 文件 / 单文件 8 GiB / 合计 16 GiB）档位。原任务支持「同步工作区」补入新文件并刷新助手未改过的文件（冲突保留副本、不传播删除）；也可以用 `inherit_from` 从现有任务进度分出新任务，沿用原范围与只读限制。
 - **WSL2 内核级隔离与工具镜像**：在 WSL2 Ubuntu `amd64` 中通过 `systemd-run --user` + `bwrap` + Landlock + `seccomp` 运行所选镜像锁定的 Linux CLI，容器内看不到 `/mnt/c`、`/run/WSL`、`/run/docker.sock` 和宿主凭据。开启逐条命令审批时，`run` 不经 `/bin/bash`，按 `argv` 校验 `.rules` 后交由你放行。
 - **四档场景化预设**：提供「只读审查」「标准开发」「高自主开发」和「All Allow · 副本内全开」（主端可传 `preset:"all_allow"`），按需开启工作区 CLI、白名单依赖源、公开搜索、原生子代理协作、GPU/Cycles 渲染与持久开发。详见 [算力与权限](release/COMPUTE.md)、[工具镜像](release/IMAGES.md) 与 [GPU 与渲染](release/RENDER.md)。
 - **原生终端与边做边聊**：同源 WebSocket 实时终端，跟随工作台主题，支持 `/`、`/skills`、`$`、`/model`、终端下方实时补充要求，以及「接管到本地 CLI」切到系统终端窗口。允许直接执行的交互任务自动启用 Codex 原生 `exec_command` / `write_stdin` 与官方 `apply_patch`。已答复会话立即释放模型并发槽位，空闲终端默认 10 分钟休眠。
-- **MCP 与命令行双入口**：主端 `relay-workers-v2` 默认提供 12 个精简工具（含 `worker_run`、`worker_continue`、`worker_collect`，设 `RELAY_MCP_PROFILE=full` 展开 40 个），另有 `relay-restricted` 给第三方客户端受限接入。不想开浏览器时，也可直接在解压目录用 `node relay.mjs` 派单、等待、追问和回收（全部输出 JSON）。
-- **直连站点、本机网关与持续重试**：支持 OpenAI Responses 接口直连站点（密钥存 Windows DPAPI，支持多站备用切换）和本机回环网关（Ollama、LiteLLM、Bifrost、Magpie；已登记的本机 Magpie 可随 Relay 自动拉起）。中转站断流或 503 时可开启「持续重试 · 每轮 5 次」（`--retry continuous`），随时用 `stop-retry` 停下而不中断终端。
+- **MCP 与命令行双入口**：主端 `relay-workers-v2` 默认提供 12 个带标准 `ToolAnnotations` 的精简工具（含 `worker_run`、`worker_continue`、`worker_collect`、`relay://job/{job_id}/result` 与 `/patch` 只读资源模板，设 `RELAY_MCP_PROFILE=full` 展开 40 个），另有 `relay-restricted` 给第三方客户端受限接入。不想开浏览器时，也可直接在解压目录用 `relay.cmd` / `node relay.mjs` 派单、等待、追问、回收以及运行 `disk` / `prune` / `doctor`（全部输出 JSON）。
+- **直连站点、本机网关、持续重试与交互零硬截断**：支持 OpenAI Responses 接口直连站点（密钥存 Windows DPAPI，支持多站备用切换）和本机回环网关（Ollama、LiteLLM、Bifrost、Magpie；已登记的本机 Magpie 可随 Relay 自动拉起）。中转站断流或 503 时可开启「持续重试 · 每轮 5 次」（`--retry continuous`），随时用 `stop-retry` 停下而不中断终端。大工程交互任务 Token 提醒上限支持至 10 亿并展示非缓存 Token 与缓存命中率，**交互任务不做 Token 硬截断**（SDK 后台任务仍按预算止损）；遇到重复失败、乒乓或无进展空转时，可由语义卡死检测自动软暂停并保留现场供插话恢复。
 - **可迁移技能与加密记忆**：在「独立助手 → 技能与 AGENTS.md」单独编辑并导出明文 JSON 迁移包（不含密钥）；本地记忆用 AES-256-GCM 加密存入 SQLite。
 
 <details>
@@ -47,11 +47,11 @@
 
 ### 1. 下载与安装
 
-从 [Releases](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.5.0) 下载 `Relay-Workers-2.5.0.zip`，完整解压到空目录（保留 `.agents` 等隐藏目录）：
+下载 [Relay-Workers-2.6.0.zip](https://github.com/iuhh-sull/Relay-Workers/releases/download/v2.6.0/Relay-Workers-2.6.0.zip) 和 [SHA256SUMS](https://github.com/iuhh-sull/Relay-Workers/releases/download/v2.6.0/SHA256SUMS)。核对摘要后完整解压到空目录，保留 `.agents` 等隐藏目录。安装包和升级说明见 [v2.6.0 发布页](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.6.0)。
 
 - **只想先看界面**：双击 `启动本目录新版.cmd`
 - **首次完整安装**（已装好 Codex CLI 和 Ubuntu WSL2）：双击 `一键安装.cmd`，脚本会核对基础镜像、注册插件并打开工作台
-- **从 2.4.x / 2.3.1 升级**：先保存任务、退出旧工作台后台和相关 Codex 窗口，双击 `一键升级.cmd`；需要回退时用同目录的 `一键回退.cmd`（详见 [升级与回退](release/MIGRATION.md)）
+- **从 2.5.0 / 2.4.x / 2.3.1 升级**：先保存任务、退出旧工作台后台和相关 Codex 窗口，双击 `一键升级.cmd`；需要回退时用同目录的 `一键回退.cmd`（详见 [升级与回退](release/MIGRATION.md)）
 
 <details>
 <summary>可选：校验 SHA256SUMS / 手动初始化沙箱与 MCP</summary>
@@ -69,7 +69,8 @@ Get-ChildItem -Recurse -File | Unblock-File
 # $env:RELAY_WSL_DISTRO = 'Ubuntu-24.04'
 .\manage.ps1 -Action SetupSandbox -Groups base
 .\manage.ps1 -Action Configure
-.\manage.ps1 -Action Install
+# 同步 Antigravity 技能文件（只同步 skills/relay-workers，不触碰 mcp_config.json）
+.\manage.ps1 -Action Install -SyncAntigravity
 .\manage.ps1 -Action Check
 ```
 
@@ -89,10 +90,15 @@ Get-ChildItem -Recurse -File | Unblock-File
 - **从命令行跑**：
 
 ```powershell
-$job = node .\relay.mjs run "检查导出脚本并运行测试" --bundle demo | ConvertFrom-Json
-node .\relay.mjs wait $job.job_id
-node .\relay.mjs ask $job.job_id "修复第一个失败用例"
-node .\relay.mjs collect $job.job_id
+$job = .\relay.cmd run "检查导出脚本并运行测试" --bundle demo | ConvertFrom-Json
+.\relay.cmd wait $job.job_id
+.\relay.cmd ask $job.job_id "修复第一个失败用例"
+.\relay.cmd collect $job.job_id
+
+# 环境自检、磁盘统计与安全清理（默认 Dry-Run，不删活跃/归档/被依赖任务）
+.\relay.cmd doctor
+.\relay.cmd disk
+.\relay.cmd prune
 ```
 
 更多命令行用法与持续重试参数见 [主端命令行](release/README.md#主端命令行)。

@@ -95,6 +95,38 @@ export function messageWorkspace(bundle:string,version:number,s=store()){
  if(version<(w.continuous_from??w.version)&&version<importVersion(w,s))return;
  return w;
 }
+// A detached copy keeps the last applicable tool ceiling. Store only the
+// constraint and its import boundary, never filenames or a directory grant.
+type ToolScope=Pick<Workspace,'bundle'|'provider'|'assistant_id'|'destination'>;
+type CopyLimit=Pick<Workspace,'access'|'mode'>&{before:number};
+const scopeKey=(s:Store,w:ToolScope)=>'copy-limit:'+s.vault.digest(
+ JSON.stringify([w.bundle,w.provider,w.assistant_id,w.destination]))+':';
+const revisionKey=(version:number)=>String(version).padStart(16,'0');
+function keepCopyLimit(s:Store,w:Workspace){
+ const from=importVersion(w,s);
+ if(from>=w.version)return; // No earlier task could have been narrowed.
+ // Switching away and back within one import replaces that binding's limit.
+ const k=scopeKey(s,w)+revisionKey(from);
+ if(w.access==='exec'&&w.mode!=='commands'){
+  s.db.prepare('DELETE FROM meta WHERE key=?').run(k);
+  return;
+ }
+ const limit:CopyLimit={before:w.version,access:w.access,mode:w.mode};
+ s.db.prepare('INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+  .run(k,s.vault.seal(k,limit));
+}
+export function workspaceToolLimit(scope:ToolScope,version:number,s=store()){
+ const latest=messageWorkspace(scope.bundle,version,s);
+ if(latest&&latest.provider===scope.provider&&latest.assistant_id===scope.assistant_id&&latest.destination===scope.destination)
+  return latest.version===version?undefined:latest;
+ // Find the last import that started at or before this task.
+ const prefix=scopeKey(s,scope);
+ const row=s.db.prepare('SELECT key,value FROM meta WHERE key>=? AND key<=? ORDER BY key DESC LIMIT 1')
+  .get(prefix,prefix+revisionKey(version));
+ if(!row)return;
+ const limit=s.vault.open<CopyLimit>(String(row.key),row.value);
+ return version<limit.before?limit:undefined;
+}
 export function allWorkspaces(s=store()){
  return s.db.prepare("SELECT key,value FROM meta WHERE key GLOB 'project-source:*'").all()
   .map(row=>open(s,String(row.key),row.value)).filter((w):w is Workspace=>!('revoked' in w))
@@ -143,13 +175,17 @@ export function writeWorkspace(s:Store,item:Item,expected:number){
   // Turning it off invalidates the directory grant, including pending syncs.
   const trusted=item.trust_instructions;
   const grant=(w:Workspace)=>JSON.stringify([w.identity,w.destination,w.provider,w.assistant_id,
-   w.mode,w.access,w.ignore,w.include,w.rules_sha256,w.pins,!!w.compute?.workspace_cli,!!w.public_search,w.file_scope,
+   w.mode,w.access,w.ignore,w.include,w.rules_sha256,w.pins,!!w.compute?.workspace_cli,
+   w.compute?.readonly_http_hosts?.length?[...w.compute.readonly_http_hosts].sort():null,
+   !!w.public_search,w.file_scope,
    trusted?null:[w.notes,!!w.include_skills,!!w.trust_instructions]]);
   const noReduction=accessLevels.indexOf(prior.access)<=accessLevels.indexOf(item.access)&&
    (prior.mode===item.mode||item.mode==='auto')&&(!prior.public_search||item.public_search);
   if(noReduction&&grant({...prior,access:item.access,mode:item.mode,public_search:item.public_search})===grant(item))
    item={...item,continuous_from:prior.continuous_from??prior.version};
  }
+ if(prior&&!('revoked' in prior)&&('revoked' in item||prior.provider!==item.provider||
+    prior.assistant_id!==item.assistant_id||prior.destination!==item.destination))keepCopyLimit(s,prior);
  const k=key(s,bundle);
  const record:Item|Scoped=!('revoked' in item)&&(item.file_scope||item.include||item.compute||item.lock_manifest)?
   {bundle,version:item.version,revoked:true,scoped:item}:item;
@@ -179,13 +215,18 @@ export function projectSourceOptions(w:Workspace){
  return {excludePrivate:true,workspace_cli:w.access==='exec'&&w.mode!=='commands'&&!!w.compute?.workspace_cli,expectedIdentity:w.identity,include:w.include,rules_sha256:w.rules_sha256,notes:w.notes,ignore:w.ignore,capacity:w.capacity,
   include_skills:w.include_skills??false,trust_instructions:w.trust_instructions};
 }
+// A zero count is issued only when the user authorizes an empty folder.
+export function emptyProjectGrant(w:Workspace,j:Job){
+ const level=access(j);
+ return w.count===0&&!w.file_scope&&!w.lock_manifest&&!w.pins&&!j.selected_files&&(level==='write'||level==='exec');
+}
 export function projectFiles(w:Workspace,j:Job,provider?:Provider,forReview=false){
  const issue=workspaceIssue(w,j,provider);
  if(issue)fail(issue);
  if(j.compute)checkDelegation(j.compute,w.compute);
- const {files}=readProjectSource(w.folder,{...projectSourceOptions(w),selected:j.selected_files,excludePrivate:!forReview});
+ const {files,empty_folder}=readProjectSource(w.folder,{...projectSourceOptions(w),selected:j.selected_files,excludePrivate:!forReview});
  verifyPins(w.pins,files,!!j.selected_files);
- if(!files.size)fail('未找到可交付的项目文件，请检查忽略规则或在工作台重新导入');
+ if(!files.size&&!(empty_folder&&emptyProjectGrant(w,j)))fail('未找到可交付的项目文件，请检查忽略规则或在工作台重新导入');
  return files;
 }
 

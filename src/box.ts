@@ -5,20 +5,23 @@ import type {Compute} from '../shared/compute.js';
 import {stageCopy} from './runtime/copy-io.js';
 import type {RecordJob} from './state.js';
 import {collectCopy} from './artifacts/collect.js';
-import {spawn,ChildProcessWithoutNullStreams} from 'node:child_process';
+import type {ChildProcessWithoutNullStreams} from 'node:child_process';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {diagnoseWsl,wslArgs,wslPath} from './config/windows.js';
 import {sandboxSettings} from './application/sandbox.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {safeEnv} from './gateway.js';
 import {type Files,root,fail,WorkerError} from './policy.js';
+import type {SandboxDriver,SandboxHandle} from './sandbox/driver.js';
+import {activeSandboxDriver} from './sandbox/registry.js';
 
 export type Relay=(r:{body:string,headers:Record<string,string>},emit?:(data:string)=>void)=>Promise<{code:number,data:string}>
 import {bridgeErrors,BridgeError} from './runtime/bridge-error.js';
 export {BridgeError};
 export class Box {
  readonly id=randomUUID();
+ readonly driver:SandboxDriver;
+ private handle:SandboxHandle;
  private child:ChildProcessWithoutNullStreams;
  private downloads?:PackageDownloads;
  private dropping=false;
@@ -28,25 +31,28 @@ export class Box {
  private exhausted=false;
  private storageFull=false;
  private msg='';
- private args:string[];
- private exe:string;
  readonly effective?:Compute;
- constructor(seconds=60,signal?:AbortSignal,diskBytes=0,task?:RecordJob){
+ constructor(seconds=60,signal?:AbortSignal,diskBytes=0,task?:RecordJob,driver:SandboxDriver=activeSandboxDriver()){
+  this.driver=driver;
   if(signal?.aborted)fail('沙箱启动已取消');
-  if(!process.env.SystemRoot||process.platform!=='win32')fail('当前平台未提供 Windows WSL 环境');
-  this.exe=path.join(process.env.SystemRoot,'System32','wsl.exe');
-  const script=wslPath(path.join(root,'sandbox','launch.sh'),safeEnv());
-  this.args=[...wslArgs(),'--exec','/bin/bash',script,this.id,String(seconds?seconds+30:0)];
+  const env=safeEnv();
+  if(!driver.supported(env))fail(driver.unavailableMessage);
   const settings=sandboxSettings();
   const grant=task&&allowedTools(task).run==='allow';
   const request=task?.compute&&!grant?{id:task.id,compute:{...task.compute,gpu_access:false,packages:false,workspace_cli:false}}:task;
   const release=reserveBox(request??{id:this.id},this.id,diskBytes);
   const profile=this.effective=release.effective;
   try{
-   const args=[...this.args,'run',String(profile.memory_gib),settings.loopback?'1':'0',String(diskBytes),
-    String(profile.cpu_percent),profile.image,profile.revision??'current',String(profile.disk_mib),
-    profile.gpu_access?'1':'0',profile.workspace_cli?'1':'0',profile.packages?'1':'0',String(profile.vram_mib)];
-   this.child=spawn(this.exe,args,{windowsHide:true,env:safeEnv(),stdio:'pipe'});
+   this.handle=driver.launch({
+    id:this.id,
+    seconds:seconds?seconds+30:0,
+    diskBytes,
+    loopback:settings.loopback,
+    profile,
+    scriptPath:path.join(root,'sandbox','launch.sh'),
+    env
+   });
+   this.child=this.handle.child;
    if(profile.packages&&task&&grant){
     this.downloads=new PackageDownloads(profile.package_hosts,
      ()=>!this.closed&&!signal?.aborted&&allowedTools(task).run==='allow',
@@ -191,24 +197,21 @@ export class Box {
   this.closed=true;
   this.pending?.reject(new WorkerError('已停止沙箱'));this.pending=undefined;
   this.downloads?.close();
-  this.child.kill();
-  const stop=spawn(this.exe,[...this.args,'stop'],{windowsHide:true,stdio:'ignore',env:safeEnv(),timeout:8000});stop.on('error',()=>{});stop.unref()
+  this.handle.stop();
  }
 }
-export async function inspectBox(){
+export async function inspectBox(driver:SandboxDriver=activeSandboxDriver()){
  let box:Box|undefined;
  try{
-  box=new Box();
+  box=new Box(60,undefined,0,undefined,driver);
   const info=await box.info(false,true);
   const missing_tools=['codex','codex-code-mode-host','python3'].filter(t=>!info.available?.includes(t));
   const stage=missing_tools.length?'components':!info.control_check?'pty':!info.command_isolation?'isolation':'ready';
   return {...info,ok:stage==='ready',stage,missing_tools,landlock_abi:info.landlock_abi??null,
-   retry_hint:stage==='ready'?undefined:'检查 WSL 镜像组件、Landlock ABI 3 和 libseccomp2'};
+   driver:driver.id,capabilities:driver.capabilities,
+   retry_hint:stage==='ready'?undefined:'检查沙箱镜像组件、Landlock ABI 3 和 libseccomp2'};
  }catch(e){
-  const platform=process.platform!=='win32';
-  const diagnosis=platform?{stage:'platform',distro_error:'windows_required',missing_tools:[]}:
-   await diagnoseWsl(safeEnv());
-  return {ok:false,...diagnosis,bridge_error:e instanceof BridgeError?e.code:undefined,landlock_abi:null,
-   retry_hint:'检查 WSL 发行版、systemd、bwrap 和隔离镜像。可用 RELAY_WSL_DISTRO 指定 Ubuntu。'};
+  const diagnosis=await driver.probe(safeEnv());
+  return {...diagnosis,ok:false,bridge_error:e instanceof BridgeError?e.code:undefined,landlock_abi:null};
  }finally{await box?.close()}
 }

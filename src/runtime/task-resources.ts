@@ -59,6 +59,20 @@ export function recordLaunch(r:RecordJob,info:Record<string,any>,reserved?:Compu
  sampleResources(r,info.resources);
 }
 
+export type ComputeWarning={code:'gpu_fallback'|'packages_fallback',requested:true,applied:false,reason:string};
+export function computeWarnings(r:RecordJob):ComputeWarning[]|undefined{
+ const applied=r.context?.appliedCompute;
+ if(!applied||!r.compute)return;
+ const allowExec=!r.job||(r.job.tools.includes('shell')&&!r.job.command_review);
+ if(!allowExec)return;
+ const warnings:ComputeWarning[]=[];
+ if(r.compute.gpu_access===true&&applied.gpu_access===false&&applied.gpu_reason!=='disabled')
+  warnings.push({code:'gpu_fallback',requested:true,applied:false,reason:applied.gpu_reason||'unknown'});
+ if(r.compute.packages===true&&applied.packages===false)
+  warnings.push({code:'packages_fallback',requested:true,applied:false,reason:applied.packages_reason||'disabled'});
+ return warnings.length?warnings:undefined;
+}
+
 // Only a complete and acknowledged work point may restart without a review.
 // Bound recovery to one attempt after OOM until a local resource edit.
 export function markOom(r:RecordJob,clean:boolean){

@@ -12,12 +12,14 @@ type Item={file:string,status:'added'|'modified'|'deleted',sha256:string|null,ho
 type Page=CollectionSummary&{job_id:string,reply:number,manifest?:string,offset:number,has_more:boolean,items:Item[],
   undo?:{batch:string,files:string[],bytes:number,additions:number,unconfirmed:number,
     batches:number,stored_bytes:number,earlier_unconfirmed:number}}
-type Policy={mode:CollectionSummary['mode'],bundle:string,version:number,workspace_version:number,writable:boolean}
+type Policy={mode:CollectionSummary['mode'],delete_files?:boolean,delete_after_command?:boolean,locked?:boolean,after_command?:boolean,can_stream?:boolean,bundle:string,version:number,workspace_version:number,writable:boolean}
 type Host={
   dialog:(title:string,html:string,caption?:string,submit?:()=>Promise<void>)=>void,
   current:()=>Detail|undefined,guard:(d:Detail)=>void,refresh:()=>void,warn:(text:string)=>void
 }
 const tr=(zh:string,en:string)=>locale()==='zh'?zh:en
+export const writebackSharingHint=()=>tr('写回的文件可能自动同步到其他工作区。站点或保密级别不同，请使用独立目录。',
+  'These files may auto-sync to other workspaces. Use separate folders for different sites or confidentiality levels.')
 const button=(arg:string,title:string,primary=false)=>
   `<button type="button" data-do="collection" data-arg="${e(arg)}"${primary?' class="primary"':''}>${e(title)}</button>`
 const changed=()=>Error(tr('答复或工作区已变化，请重新核对。','The answer or workspace changed. Check it again.'))
@@ -83,13 +85,15 @@ function actions(s:CollectionSummary,d:Detail,offset?:number){
 export function collectionPanel(d:Detail){
   const s=d.collection
   if(!s||d.demo||d.legacy)return ''
-  if(s.recovery_only&&d.status==='interrupted')return button('inspect:0',tr('核对中断前的写回','Review merges before interruption'))
+  if(s.recovery_only)return button('inspect:0',tr('核对已写回的文件','Review files written before the task stopped'))
   if(!d.manifest||d.partial_manifest||!['answered','sleeping','completed'].includes(d.status))return ''
   const title=s.complete?tr('已同步到工作区','Workspace up to date'):
     s.omitted?tr('副本回收不完整','Incomplete collection'):tr('成果回收','File collection')
   return `<section class="collectionCard" aria-label="${e(title)}">
     <strong>${e(title)}</strong>${overview(s)}${actions(s,d)}</section>`
 }
+type MergeHunk={id:string,kind:'copy'|'conflict',host_line:number,base:string,host:string,copy:string}
+type MergePreview={job_id:string,file:string,can_merge:boolean,reason?:string,clean?:boolean,copy_hunks?:number,conflict_hunks?:number,hunks?:MergeHunk[],host_sha256:string|null,copy_sha256:string,clean_preview?:string}
 const pageSize=24
 function row(item:Item,index:number){
   const type=item.status==='deleted'?tr('删除','Deleted'):item.status==='added'?tr('新增','Added'):tr('修改','Modified')
@@ -98,12 +102,14 @@ function row(item:Item,index:number){
   const amount=item.bytes<1024?item.bytes+' B':item.bytes<1048576?Math.ceil(item.bytes/1024)+' KiB':
     (item.bytes/1048576).toFixed(1)+' MiB'
   const replaceable=(item.conflict||item.reapply)&&item.collected&&item.sha256&&item.host_sha256!==undefined
+  const mergeable=item.conflict&&item.collected&&item.sha256&&item.host_sha256!==undefined&&item.host_sha256!==null
   return `<li class="collectionItem${item.conflict?' collectionConflict':''}">
     <div><code data-user-content>${e(item.file)}</code>
     <small>${type} · ${e(amount)} · ${state}</small>
     ${item.reason?`<small>${e(message(item.reason))}</small>`:''}</div>
+    <div class="wrap">${mergeable?button('merge:'+index,tr('三方/逐块合并','3-way / hunk merge'),true):''}
     ${replaceable?button('resolve:'+index,item.reapply?tr('重新应用','Reapply'):
-      item.host_sha256===null?tr('恢复副本','Restore copy'):tr('用副本替换','Use copy')):''}
+      item.host_sha256===null?tr('恢复副本','Restore copy'):tr('用副本替换','Use copy')):''}</div>
     </li>`
 }
 function report(p:Page,d:Detail){
@@ -124,35 +130,61 @@ async function policyDialog(host:Host,bundle:string){
   const option=(value:Policy['mode'],title:string,help:string)=>
     `<label><input type="radio" name="collectionMode" value="${value}" ${value===p.mode?'checked':''}
       ${value==='merge'&&!p.writable?'disabled':''}>
-      <span><strong>${title}</strong><small>${help}</small></span></label>`
+      <span><strong>${title}</strong><small>${help}</small>
+        ${value==='merge'?`<small role="status" id="collectionSharingHint" hidden>${writebackSharingHint()}</small>`:''}</span></label>`
   const id=crypto.randomUUID()
   host.dialog(tr('工作区回收设置','Workspace collection'),
     `<fieldset class="collectionPolicy"><legend data-user-content>${e(bundle)}</legend>
     ${option('review',tr('只保存到任务库','Save to the task only'),
       tr('在变更页查看和下载成果，原项目保持不变。','Review and download changes. Keep your project untouched.'))}
     ${option('merge',tr('自动合并到本机项目','Merge into the local project'),
-      p.writable?tr('每次完整答复后，自动写回无冲突的新增和修改。删除项保留给你核对。',
-        'After each complete answer, write back additions and edits without conflicts. Review deletions manually.'):
+      p.writable?tr('每次完整答复后，自动写回无冲突的新增和修改。默认保留删除项供核对。',
+        'After each complete answer, write back additions and edits without conflicts. Review deletions manually by default.'):
       tr('这个工作区仅可读取文件。','This workspace is read-only.'))}
+    ${p.writable&&p.can_stream?`<label><input type="checkbox" id="collectionLive" ${p.after_command?'checked':''}>
+      <span>${tr('命令成功后提前写回','Write back after successful commands')}<small>${tr('IDE 可看到中间改动，可能触发热重载。','Intermediate changes can trigger IDE watchers and hot reload.')}</small></span></label>`:''}
+    ${p.writable&&!p.locked?`<label><input type="checkbox" id="collectionDelete" ${p.delete_files?'checked':''}>
+      <span>${tr('自动合并时同步删除','Include deletions in automatic merges')}<small>${tr('只删除基线未变的文件，先备份，可按批撤销。','Back up unchanged originals before removing them. Undo by batch.')}</small></span></label>`:''}
+    ${p.can_stream&&p.writable&&!p.locked?`<label hidden><input type="checkbox" id="collectionDeleteLive" ${p.delete_after_command?'checked':''}>
+      <span>${tr('命令成功后也同步删除','Also delete after successful commands')}<small>${tr('重命名和临时删除也会立即反映到本机。未勾选时等完整答复。','Renames and temporary deletions can reach your project immediately. Leave off to wait for the full answer.')}</small></span></label>`:''}
     </fieldset><p>${tr('此设置适用于该工作区的所有已授权任务。已有成果可在变更页合并。',
       'Applies to authorized tasks in this workspace. Merge existing results from the Changes tab.')}</p>`,
     tr('保存设置','Save settings'),async()=>{
-      const selected=document.querySelector<HTMLInputElement>('.collectionPolicy input:checked')
+      const selected=document.querySelector<HTMLInputElement>('.collectionPolicy input[type=radio]:checked')
       if(!selected||!['review','merge'].includes(selected.value))throw changed()
-      if(selected.value!==p.mode){
-        const saved=await rpc<Policy>({op:'set',bundle,mode:selected.value,operation_id:id,
+      const delete_files=selected.value==='merge'&&!!document.querySelector<HTMLInputElement>('#collectionDelete')?.checked
+      const after_command=selected.value==='merge'&&!!document.querySelector<HTMLInputElement>('#collectionLive')?.checked
+      const delete_after_command=after_command&&delete_files&&!!document.querySelector<HTMLInputElement>('#collectionDeleteLive')?.checked
+      if(selected.value!==p.mode||delete_files!==!!p.delete_files||after_command!==!!p.after_command||delete_after_command!==!!p.delete_after_command){
+        const saved=await rpc<Policy>({op:'set',bundle,mode:selected.value,delete_files,after_command,delete_after_command,operation_id:id,
           expected_version:p.version,workspace_version:p.workspace_version})
-        if(saved.bundle!==bundle||saved.mode!==selected.value||saved.version!==p.version+1)throw changed()
+        if(saved.bundle!==bundle||saved.mode!==selected.value||!!saved.delete_files!==delete_files||!!saved.after_command!==after_command||!!saved.delete_after_command!==delete_after_command||saved.version!==p.version+1)throw changed()
         host.refresh()
       }
     })
+  const panel=document.querySelector<HTMLFieldSetElement>('.collectionPolicy')
+  if(panel){
+    const update=()=>{
+      const enabled=panel.querySelector<HTMLInputElement>('input[value="merge"]')?.checked===true
+      panel.querySelector<HTMLElement>('#collectionSharingHint')!.hidden=!enabled||!p.writable
+      for(const box of panel.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'))box.disabled=!enabled
+      const early=panel.querySelector<HTMLInputElement>('#collectionDeleteLive')
+      if(early){
+        early.disabled=!enabled||!panel.querySelector<HTMLInputElement>('#collectionLive')?.checked||!panel.querySelector<HTMLInputElement>('#collectionDelete')?.checked
+        early.closest('label')!.hidden=early.disabled
+        if(early.disabled)early.checked=false
+      }
+    }
+    panel.addEventListener('change',update)
+    update()
+  }
 }
 export function collectionFlow(host:Host){
   let last:Page|undefined
   function validate(d:Detail,p?:Page){
     host.guard(d)
     const live=host.current()
-    if(d.status==='interrupted'&&d.collection?.recovery_only){
+    if(d.collection?.recovery_only){
       if(!live||live.job_id!==d.job_id||live.status!==d.status||live.event!==d.event||
         !live.collection?.recovery_only||p&&(!p.recovery_only||p.job_id!==d.job_id))throw changed()
       return
@@ -164,8 +196,9 @@ export function collectionFlow(host:Host){
   async function show(d:Detail,offset:number,op:'inspect'|'collect'='inspect'){
     validate(d)
     if(d.collection?.recovery_only&&op!=='inspect')throw changed()
+    const live=host.current()??d
     const p=await rpc<Page>({op,job_id:d.job_id,offset,limit:pageSize,
-      expected_version:d.event,...(op==='collect'?{operation_id:crypto.randomUUID()}:{})})
+      expected_version:live.event,...(op==='collect'?{operation_id:crypto.randomUUID()}:{})})
     validate(d,p)
     if(!Array.isArray(p.items)||p.offset!==offset||p.items.length>pageSize)throw changed()
     if(!p.items.length&&offset>0)return show(d,0)
@@ -191,21 +224,99 @@ export function collectionFlow(host:Host){
         ${additions?`<label><input id="undoAdded" type="checkbox"> ${tr('同时删除本批新增且未改动的文件','Also remove unchanged files created by this merge')} (${additions})</label>`:''}`,
         tr('核对并撤销','Check and undo'),async()=>{
           validate(d,p)
-          const result=await rpc<{restored:string[],skipped:string[],already:string[],missing?:string[],conflicts?:string[],unavailable?:string[]}>({op:'undo',job_id:d.job_id,
+          const result=await rpc<{restored:string[],skipped:string[],already:string[],missing?:string[],conflicts?:string[],unavailable?:string[],keepable?:{file:string,proof:string}[]}>({op:'undo',job_id:d.job_id,
             confirmed:true,batch,operation_id,remove_additions:document.querySelector<HTMLInputElement>('#undoAdded')?.checked===true})
-          const unavailable=new Set(result.unavailable)
-          const other=result.skipped.filter(file=>!unavailable.has(file))
+          const {conflicts=[],missing=[],unavailable=[],keepable=[]}=result
+          const keepId=crypto.randomUUID()
+          const inspect=p.recovery_only&&batches===1?'':button('inspect:0',tr('查看变更','Show changes'))
+          const classified=new Set([...conflicts,...missing,...unavailable])
+          const other=result.skipped.filter(file=>!classified.has(file))
+          const group=(label:string,paths:string[])=>paths.length?
+            `<p>${label}</p><pre data-user-content>${e(paths.join('\n'))}</pre>`:''
           host.refresh()
           host.dialog(tr('撤销结果','Undo result'),`<p>${tr('已还原 ','Restored ')}${result.restored.length}
-            · ${tr('已是原版本 ','Already restored ')}${result.already.length} · ${tr('保留 ','Kept ')}${result.skipped.length}
-            ${result.conflicts?.length?tr(' · 其中冲突 ',' · Including conflicts ')+result.conflicts.length:''}
-            ${result.missing?.length?tr(' · 缺失 ',' · Missing ')+result.missing.length:''}</p>
-            ${other.length?`<pre data-user-content>${e(other.join('\n'))}</pre>`:''}
-            ${unavailable.size?`<p>${tr('写回前的备份不可用，以下文件未还原。请核对本地备份，确认备份可用后再撤销。',
-              'The pre-merge backup is unavailable. These files were kept. Check your local backup before trying to undo again.')}</p>
-              <pre data-user-content>${e([...unavailable].join('\n'))}</pre>`:''}${p.recovery_only&&batches===1&&!result.skipped.length?
-              '':button('inspect:0',tr('查看变更','Show changes'))}`)
+            · ${tr('已是原版本 ','Already restored ')}${result.already.length} · ${tr('跳过 ','Skipped ')}${result.skipped.length}
+            ${conflicts.length?tr(' · 其中冲突 ',' · Including conflicts ')+conflicts.length:''}
+            ${missing.length?tr(' · 缺失 ',' · Missing ')+missing.length:''}</p>
+            ${result.skipped.length?`<p class="alert">${tr('请先核对本批未还原的文件。处理完本批后才能撤销更早的批次。',
+              'Review the files left in this batch. Finish this batch before undoing earlier ones.')}</p>`:''}
+            ${group(tr('本机版本冲突','Local conflicts'),conflicts)}
+            ${group(tr('本机文件缺失','Missing local files'),missing)}
+            ${group(tr('写回前的备份不可用，以下文件未还原。请核对本地备份，确认备份可用后再撤销。',
+              'The pre-merge backup is unavailable. These files were not restored. Check your local backup before trying to undo again.'),unavailable)}
+            ${group(tr('其他跳过项','Other skipped files'),other)}
+            ${keepable.length?`<p class="alert">${tr('勾选后可放弃这些文件在本批的撤销，并删除对应的撤销备份。本机内容或缺失状态保持不变。撤销更早批次时仍会核对同名文件。','Select files to discard their undo backups for this batch. Local files stay unchanged and missing files stay missing. Earlier batches will check these paths again.')}</p>
+              ${keepable.map(({file},i)=>`<label><input type="checkbox" id="keepLocal${i}"> <code data-user-content>${e(file)}</code></label>`).join('')}` : ''}
+            ${result.skipped.length?button('inspect:0',tr('查看变更','Show changes')):inspect}`,
+            keepable.length?tr('保留所选，放弃本批撤销','Keep selected files and discard their undo'):undefined,
+            keepable.length?async()=>{
+              validate(d,p)
+              const keep_local=keepable.filter((_,i)=>document.querySelector<HTMLInputElement>('#keepLocal'+i)?.checked)
+              if(!keep_local.length)throw Error(tr('请先勾选要保留的文件。','Select the files to keep first.'))
+              const kept=await rpc<{kept:string[],skipped:string[]}>({op:'undo',job_id:d.job_id,batch,operation_id:keepId,confirmed:true,keep_local})
+              host.refresh()
+              host.dialog(tr('已保留本机版本','Local versions kept'),
+                group(tr('已放弃以下文件在本批的撤销','Undo discarded for these files in this batch'),kept.kept)+
+                group(tr('本批仍待核对','Still pending in this batch'),kept.skipped)+
+                (kept.skipped.length?button('inspect:0',tr('查看变更','Show changes')):inspect))
+            }:undefined)
         })
+      return
+    }
+    if(op==='merge'&&p&&item&&item.conflict&&item.sha256&&item.host_sha256){
+      validate(d,p)
+      const preview=await rpc<MergePreview>({op:'preview_merge',job_id:d.job_id,
+        reply:p.reply,manifest:p.manifest,file:item.file,host_sha256:item.host_sha256,reapply:item.reapply,review:item.review})
+      validate(d,p)
+      if(!preview.can_merge){
+        const why=preview.reason==='host_deleted'
+          ?tr('本机文件已被删除，请改用「恢复副本」或手工处理。','The local file was deleted. Use Restore copy or compare manually.')
+          :preview.reason==='base_unavailable'
+          ?tr('缺少与当前冲突匹配的共同祖先基线（例如多轮已合并或继承分支），请改用整文件替换或手工对比。','A matching common ancestor baseline is unavailable (e.g. after earlier merges or inherited branches). Replace the whole file or compare manually.')
+          :tr('该文件为二进制、非 UTF-8 或超过 2 MiB，不支持文本逐块合并。可退回清单选择整文件替换或手工对比。','This file is binary, non-UTF-8, or larger than 2 MiB and cannot be hunk-merged. Return to replace the whole file or compare manually.')
+        host.dialog(tr('三方合并不可用','3-way merge unavailable'),
+          `<p data-user-content><code>${e(item.file)}</code></p>
+          <p class="alert">${why}</p>
+          <div class="wrap">${button('resolve:'+n,tr('改用整文件替换','Replace whole file'))}${button('inspect:'+p.offset,tr('返回清单','Back to list'))}</div>`)
+        return
+      }
+      const hunks=preview.hunks??[]
+      const operation_id=crypto.randomUUID()
+      const heading=preview.clean
+        ?tr(`无重叠冲突：共 ${preview.copy_hunks} 处副本独立改动，可一键应用三方合并，也可逐块改选「保留本机」。`,`No overlapping conflicts: ${preview.copy_hunks} clean copy hunk(s). Apply 3-way merge directly or choose Keep local on individual hunks.`)
+        :tr(`发现 ${preview.conflict_hunks} 处重叠冲突、${preview.copy_hunks} 处独立副本改动。请为每块选择保留方案，写回后同样支持按批撤销。`,`Found ${preview.conflict_hunks} overlapping conflict(s) and ${preview.copy_hunks} clean copy hunk(s). Pick a resolution per hunk; writes remain undoable.`)
+      const blocks=hunks.map((h,i)=>{
+        const tag=h.kind==='conflict'?tr('重叠冲突','Conflict'):tr('副本改动','Copy edit')
+        const def=h.kind==='copy'?'copy':'host'
+        return `<fieldset class="mergeHunk${h.kind==='conflict'?' mergeConflict':''}">
+          <legend>#${i+1} · ${tag} · ${tr('本机第 ','Local line ')}${h.host_line}</legend>
+          <div class="diff" data-user-content><div class="minus"><small>${tr('本机版本','Local')}</small>\n${e(h.host||tr('（空）','(empty)'))}</div>
+          <div class="add"><small>${tr('副本版本','Copy')}</small>\n${e(h.copy||tr('（空）','(empty)'))}</div></div>
+          <div class="wrap mergeChoices">
+            <label><input type="radio" name="hunk_${e(h.id)}" value="copy" ${def==='copy'?'checked':''}>${tr('采用副本','Use copy')}</label>
+            <label><input type="radio" name="hunk_${e(h.id)}" value="host" ${def==='host'?'checked':''}>${tr('保留本机','Keep local')}</label>
+            ${h.kind==='conflict'?`<label><input type="radio" name="hunk_${e(h.id)}" value="both">${tr('两者都保留（本机在前）','Keep both (local first)')}</label>`:''}
+          </div></fieldset>`
+      }).join('')
+      host.dialog(tr('三方 / 逐块合并','3-way / hunk merge'),
+        `<p data-user-content><code>${e(item.file)}</code></p><p class="${preview.clean?'':'alert'}">${heading}</p>
+        ${blocks||`<p>${tr('本机与副本内容一致，无需合并。','Local and copy contents already match.')}</p>`}
+        <div class="wrap">${button('inspect:'+p.offset,tr('保留本机，返回清单','Keep local and go back'))}</div>`,
+        hunks.length?tr(preview.clean?'应用三方合并':'按所选块写回合并',preview.clean?'Apply 3-way merge':'Write merged file'):undefined,
+        hunks.length?async()=>{
+          validate(d,p)
+          const choices:Record<string,'copy'|'host'|'both'>={}
+          for(const h of hunks){
+            const sel=`#fields input[name="${typeof CSS!=='undefined'&&CSS.escape?CSS.escape('hunk_'+h.id):'hunk_'+h.id}"]:checked`
+            const picked=document.querySelector<HTMLInputElement>(sel)?.value
+            if(picked==='copy'||picked==='host'||picked==='both')choices[h.id]=picked
+          }
+          const result=await rpc<{job_id:string,merged:boolean,unchanged?:boolean,file:string}>({op:'resolve_merge',job_id:d.job_id,
+            reply:p.reply,manifest:p.manifest,file:item.file,host_sha256:item.host_sha256,reapply:item.reapply,review:item.review,confirmed:true,operation_id,choices})
+          if(result.job_id!==d.job_id||result.file!==item.file)throw changed()
+          await show(d,p.offset)
+          if(result.unchanged)host.warn(tr('所选块均保留了本机内容，未修改文件。','All selected hunks kept local content; file unchanged.'))
+        }:undefined)
       return
     }
     if(op!=='resolve'||!p||!item||!(item.conflict||item.reapply)||!item.sha256||item.host_sha256===undefined)throw changed()

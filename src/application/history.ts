@@ -107,7 +107,8 @@ function erase(s:Store,id:string){
   }
   for(const source of orphaned)db.prepare('DELETE FROM meta WHERE key GLOB ? OR key=?').run(held(source),comparisonKey(source));
  }
- return fileRecord(s,id,'purged',!!folder);
+ const hasRefs=!!db.prepare('SELECT 1 FROM meta WHERE key GLOB ? LIMIT 1').get('asset:ref:'+id+':*');
+ return fileRecord(s,id,'purged',!!folder||hasRefs);
 }
 
 // Erase files only after the transaction commits. A locked directory or an
@@ -125,6 +126,16 @@ function finishErase(receipt:ReturnType<typeof fileRecord>){
   });
   return {...receipt,cleanup:false};
  }catch{return receipt}
+}
+
+export function purgeRecord(id:string,expected:number){
+ const result=transaction(s=>{
+  const {bucket}=recordState(s,id);
+  if(bucket==='archive')fail('已归档会话受保护，不会自动清理');
+  ensureStopped(s,id,expected);
+  return erase(s,id);
+ });
+ return finishErase(result);
 }
 
 export function localHistory(input:unknown){

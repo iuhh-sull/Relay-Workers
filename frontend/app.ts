@@ -151,6 +151,8 @@ function navigation() {
       selected.status=current.status
       selected.event=current.event
       selected.awaiting_input=current.awaiting_input
+      selected.paused=current.paused
+      selected.stuck=current.stuck?.level==='pause'||undefined
       selected.updated=current.updated
     }
   }
@@ -163,18 +165,21 @@ function navigation() {
   const match=(j:Job)=>(!assigned||(j.assistant_id??'default')===assigned)&&(!project.value||j.project===project.value) &&
     [j.title,j.id,j.model,j.provider,j.role,label(j.role),label(j.provider),j.assistant_id].join(' ').toLowerCase().includes(q)
   const matches=jobs.filter(match)
-  const test:Record<string,(s:string)=>boolean>={
-    active,pending,done:s=>['answered','completed'].includes(s),sleep:s=>['sleeping','hibernating'].includes(s)
+  const test:Record<string,(j:Job)=>boolean>={
+    active:j=>active(j.status)&&!j.paused,
+    pending:j=>pending(j.status)||!!j.paused&&!ended(j.status),
+    done:j=>['answered','completed'].includes(j.status),
+    sleep:j=>['sleeping','hibernating'].includes(j.status)
   }
-  filtered=bucket==='main'?matches.filter(j=>test[filter.value]?.(j.status)??true):rows.filter(match)
-  $('count').textContent=String(matches.filter(j=>pending(j.status)).length)
+  filtered=bucket==='main'?matches.filter(j=>test[filter.value]?.(j)??true):rows.filter(match)
+  $('count').textContent=String(matches.filter(j=>pending(j.status)||j.paused&&!ended(j.status)).length)
   $('loaded').textContent=t(`${filtered.length} / 已加载 ${rows.length}`)
   const cleanup=bucket==='trash'?metadata?.cleanup:undefined
   $('cleanup').hidden=!cleanup?.length
   render($('cleanup'),cleanup?.length?'部分本地副本待清理'+cleanup.map(c=>btn('cleanupRecord','重试清理 · '+c.id.slice(0,8),c.id)).join(''):'')
   $('more').hidden=!more
-  const running=matches.filter(j=>active(j.status))
-  render($('activity'),running.map(j=>`<button data-do="job" data-arg="${e(j.id)}" title="${e(j.title)}">${e(label(j.role))} ${status(j.status,j.awaiting_input)}</button>`).join('')||'<small>暂无活动</small>')
+  const running=matches.filter(j=>active(j.status)&&!j.paused)
+  render($('activity'),running.map(j=>`<button data-do="job" data-arg="${e(j.id)}" title="${e(j.title)}">${e(label(j.role))} ${status(j.status,j.awaiting_input,j.paused,j.stuck)}</button>`).join('')||'<small>暂无活动</small>')
   jobsView()
   if (!id && mode!=='assistants' && !Object.hasOwn(centers,mode)) {
     const home=mode==='home'&&bucket==='main'&&metadata&&!metadata.demo
@@ -611,10 +616,11 @@ function renderManagement(data:Data) {
 async function overview(next:string) {
   reset()
   history.replaceState(null,'',location.pathname)
+  const priorMode=mode
   mode=next
   if(mode==='assistants') assigned=''
   if(mode==='pending') filter.value='pending'
-  else if(filter.value==='pending') filter.value='all'
+  else if(priorMode==='pending'&&filter.value==='pending') filter.value='all'
   navigation()
   if(Object.hasOwn(centers,mode)) {
     const seq=++readSeq
@@ -648,6 +654,7 @@ let submit:Submit|undefined
 function dialog(title:string,fields:string,caption='',handler?:Submit) {
   $('notice').hidden=true
   $('fields').oninput=$('fields').onchange=null
+  $('workTarget').textContent=''
   $('dialogTitle').textContent=t(title)
   $('fields').innerHTML=localize(fields)
   $('fields').scrollTop=0
@@ -665,6 +672,7 @@ function dismiss() {
   submit=undefined
   $('fields').replaceChildren()
   $('formError').textContent=''
+  $('workTarget').textContent=''
   $('dialogTitle').textContent=''
   body.classList.remove('drawer','inspecting')
 }
@@ -679,7 +687,7 @@ async function run(fn:()=>Promise<void>) {
     if(modal.open) $('formError').textContent=t(text)
     else warn(text)
     void refreshDetail()
-  } finally {working=false;button('submit').disabled=false;controls()}
+  } finally {working=false;button('submit').disabled=!!form.querySelector('#workSite:invalid');controls()}
 }
 form.onsubmit=ev=>{
   ev.preventDefault()
@@ -718,8 +726,8 @@ async function newTask(chosen='default',sample=false,preset='',clone?:Detail) {
     <details ${demo?'hidden':''}><summary>提醒与接力</summary>
       <div class="grid"><label>时间提醒（秒）<input type="number" min="1" max="604800" name="timeout" placeholder="不提醒"></label>
       <label>轮数提醒<input type="number" min="1" max="100000" name="max_turns" placeholder="不提醒"></label>
-      <label>Token 提醒<input type="number" min="1" max="50000000" name="token_budget" placeholder="不提醒"></label>
-      <label ${metadata?.finite_token_pool?'':'hidden'}>Token 调度预留<input type="number" min="1" max="50000000" name="token_reservation" placeholder="仅有限调度池使用，留空沿用初始提醒值"></label>
+      <label>Token 提醒<input type="number" min="1" max="1000000000" name="token_budget" placeholder="不提醒"></label>
+      <label ${metadata?.finite_token_pool?'':'hidden'}>Token 调度预留<input type="number" min="1" max="1000000000" name="token_reservation" placeholder="仅有限调度池使用，留空沿用初始提醒值"></label>
       <label>手动接力候选<select name="backup"></select></label></div>
       <p>手动接力时另选材料并确认站点。达到提醒值后任务继续运行，不限制费用。</p>
       <div id="directChoices" hidden>
@@ -957,7 +965,22 @@ async function handle(op:string,arg:string) {
     case 'workspace':return projectsFlow.handle(arg)
     case 'collection':return collection(arg)
     case 'recoveryFlow':return recovery(arg)
-    case 'addRequest':if(current){if(tab!=='chat')selectTab('chat');message.focus()}return
+    case 'addRequest':if(current){if(tab!=='chat')selectTab('chat');if(current.status==='awaiting_confirmation')content.querySelector('[data-do=confirm]')?.scrollIntoView({behavior:'smooth',block:'center'});else message.focus()}return
+    case 'resumeStuck':{
+      const d=current
+      if(!d||d.demo||d.backend==='sdk')return
+      return dialog('插话并解除软暂停',`${d.stuck?.hint?'<p class="alert" data-user-content>'+e(d.stuck.hint)+'</p>':''}
+        ${input('text','告诉助手换一种排查思路或新要求',drafts.get(d.job_id)?.text??'')}`,'发送并恢复',async v=>{
+        assertCurrent(d)
+        const msg=v.text.trim()
+        if(!msg)throw Error('请输入补充说明')
+        await action('local_resume_stuck',{job_id:d.job_id,message:msg,operation_id:crypto.randomUUID(),expected_version:d.event})
+        drafts.delete(d.job_id)
+        if(id===d.job_id)message.value=''
+        warn('已解除软暂停并发送补充要求')
+        refresh()
+      })
+    }
     case 'job':if(modal.open)dismiss();return openJob(arg)
     case 'theme':{
       const dark=document.documentElement.dataset.theme==='dark'||document.documentElement.dataset.theme==='system'&&matchMedia('(prefers-color-scheme: dark)').matches
@@ -1452,6 +1475,7 @@ $<HTMLSelectElement>('language').onchange=()=>{
   $<HTMLSelectElement>('language').value=locale()
   localizePage(body)
   document.title=t(metadata?.demo?'Relay Workers · 本地演练':'Relay Workers · 助手工作台')
+  $('connection').textContent=t(connected?'● 实时':'重连中 · 定时刷新')
   if(lastNotice)$('notice').querySelector('span')!.textContent=t(lastNotice)
   markup=new WeakMap<Element,string>()
   navigation()

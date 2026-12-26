@@ -3,7 +3,7 @@ import {fail} from '../task-policy.js';
 import {getLocal} from '../permissions/live-tools.js';
 import type {Store} from '../storage/database.js';
 
-type SyncState={operation:string,state:string,layer?:WorkspaceLayer,unverified?:string[],inflight?:string};
+type SyncState={operation:string,state:string,layer?:WorkspaceLayer,verify_only?:string[],unverified?:string[],inflight?:string};
 
 // Layers already exclude failed and omitted writes. Only these paths can
 // supersede an older sealed delta when restoring the current copy.
@@ -29,9 +29,12 @@ export function unpublishedSyncFiles(s:Store,id:string,item?:SyncState){
   const unsent=cursor?.operation===item.operation?cursor.unsent:undefined;
   let attempts=files.size;
   if(unsent!==undefined&&Number.isSafeInteger(unsent)&&unsent>=0&&unsent<=files.size)attempts-=unsent;
+  // Digest checks advance the cursor without writing. Preserve any
+  // older uncertainty for those names until a baseline is published.
+  const probes=new Set(item.verify_only);
   for(const file of files.keys()){
    if(attempts--<=0)break;
-   names.add(file);
+   if(!probes.has(file))names.add(file);
   }
  }
  return [...names];

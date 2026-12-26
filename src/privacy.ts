@@ -351,7 +351,9 @@ const identity=/(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b1[3-9]\d{9}\b|\b\d{17}
 const privateHome=/(?:[a-z]:[\\/]+(?:users|documents and settings)[\\/]+|\/(?:home|Users?)[\\/]+)[^\\/\r\n<>"'\s]+/gi;
 const completeKey=/-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----[\s\S]*?-----END \1-----/g;
 const privateBlock=/-----BEGIN ([A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE))-----[\s\S]*?(?:-----END \1-----|$)/g;
-const credential=/(?<![a-z0-9_])(?:sk|pk|ghp|gho|ghs|github_pat|hf)[_-][\w-]{10,}|\bAKIA[A-Z0-9]{16}\b|\bBearer\s+[^\s"',;]+|https?:\/\/[^\s/@]+:[^\s/@]+@[^\s/]+|(?:authorization|cookie|password|passwd|api[_-]?key|secret|(?:access|refresh|id)[_-]?token)(?!\s*:\s*(?:string|number|boolean|unknown|never|null|undefined)\s*[,;})])\s*["']?\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n]+)/gi;
+// Keep detection, placeholder validation and local masking on the same field names.
+export const protectedFieldPattern=/(?:password|passwd|(?:api|signing)[_-]?key|(?:(?:client|webhook|jwt)[_-]?)?secret|(?:access|refresh|id|oauth)[_-]?token)/.source;
+const credential=new RegExp(String.raw`(?<![a-z0-9_])(?:sk|pk|ghp|gho|ghs|github_pat|hf)[_-][\w-]{10,}|\bAKIA[A-Z0-9]{16}\b|\bBearer\s+[^\s"',;]+|https?:\/\/[^\s/@:]+:[^\s/@]+@[^\s/]+|(?:authorization|cookie|${protectedFieldPattern})(?!\s*:\s*(?:string|number|boolean|unknown|never|null|undefined)\s*[,;})])\s*["']?\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n]+)`,'gi');
 export function createRedactor(key=randomBytes(32)){
  const tag=(type:string,x:string)=>'['+type+'-'+createHmac('sha256',key).update(x).digest('hex').slice(0,10)+']';
  return (text:string)=>text.replace(control,'')
@@ -364,7 +366,9 @@ export function createRedactor(key=randomBytes(32)){
 export const redact=createRedactor();
 // Keep the log redactor conservative. For code input, exclude only complete
 // empty placeholders or environment references with no inline fallback.
-const placeholder=/\b(?:api[_-]?key|password|passwd|secret|(?:access|refresh|id)[_-]?token)["']?[ \t]*[:=][ \t]*(?:""|''|\[redacted\]|"\[redacted\]"|'\[redacted\]'|process\.env\.[a-z_][a-z0-9_]*|(?:os\.environ|process\.env)\[[ \t]*["'][a-z_][a-z0-9_]*["'][ \t]*\]|(?:os\.getenv|os\.environ\.get)\([ \t]*(?:"[a-z_][a-z0-9_]*"|'[a-z_][a-z0-9_]*')[ \t]*\))(?=[ \t]*(?:[,;})\]\r\n]|\/\/|#|$))/gi;
+const placeholder=new RegExp(String.raw`\b${protectedFieldPattern}["']?[ \t]*[:=][ \t]*(?:""|''|\[redacted\]|"\[redacted\]"|'\[redacted\]'|"\[relay-protected-[a-f0-9]{64}\]"|'\[relay-protected-[a-f0-9]{64}\]'|process\.env\.[a-z_][a-z0-9_]*|(?:os\.environ|process\.env)\[[ \t]*["'][a-z_][a-z0-9_]*["'][ \t]*\]|(?:os\.getenv|os\.environ\.get)\([ \t]*(?:"[a-z_][a-z0-9_]*"|'[a-z_][a-z0-9_]*')[ \t]*\))(?=[ \t]*(?:[,;})\]\r\n]|\/\/|#|$))`,'gi');
+// Keep the existing signing-key UUID exception limited to a complete literal.
+const signingId=/\bsigning[_-]?key["']?[ \t]*[:=][ \t]*(["'])([a-f0-9-]{36})\1(?=[ \t]*(?:[,;})\]\r\n]|\/\/|#|$))/gi;
 const shortColumn=/\b(?:sk|pk)_(?!(?:live|test|prod|secret)_)[a-z]{2,8}_[a-z]{2,8}\b(?!-)/g;
 // Check just the RHS of a source assignment. This is a deliberately small
 // expression grammar, not a general "looks like code" exception. In
@@ -376,7 +380,7 @@ const reference=String.raw`(?:(?:process\.)?env\.${jsIdentifier}|this\.(?:(?:con
 const buffer=String.raw`Buffer\.from\([ \t]*${variable}(?:[ \t]*,[ \t]*(?:"(?:utf-?8|base64|hex)"|'(?:utf-?8|base64|hex)'))?[ \t]*\)`;
 const bearerTemplate='`Bearer[ \\t]+\\$\\{[ \\t]*'+variable+'[ \\t]*\\}`';
 const codeValue=new RegExp('^(?:'+[reference,buffer,bearerTemplate,'"synthetic-key"',"'synthetic-key'"].join('|')+')');
-const codeField=/\b(?:authorization|cookie|password|passwd|api[_-]?key|secret|(?:access|refresh|id)[_-]?token)["']?[ \t]*[:=][ \t]*/gi;
+const codeField=new RegExp(String.raw`\b(?:authorization|cookie|${protectedFieldPattern})["']?[ \t]*[:=][ \t]*`,'gi');
 function sourceReferences(text:string,name:string){
  // Match the package label alone. Contents, including other properties on
  // the same line, must still undergo the complete credential scan.
@@ -419,11 +423,48 @@ function sourceReferences(text:string,name:string){
 function credentialView(text:string,sourceName?:string){
  if(sourceName!==undefined)text=sourceReferences(text,sourceName);
  const blank=(v:string)=>' '.repeat(v.length);
- return text.replace(placeholder,blank).replace(shortColumn,blank);
+ // Keys are case-insensitive. A protected marker must match its exact wire spelling.
+ return text.replace(signingId,(v,_q,id)=>uuidLiteral.test(id)?blank(v):v)
+   .replace(placeholder,v=>/\[relay-protected-/i.test(v)&&!/\[relay-protected-[a-f0-9]{64}\]/.test(v)?v:blank(v)).replace(shortColumn,blank);
+}
+// Controlled Shannon entropy check scoped strictly to security-adjacent
+// assignment contexts, exempting UUIDs, pure hex digests, code refs and placeholders.
+const entropyAssignment=/(?:^|[\s,{(\[;"'])\b((?:[a-z0-9]+[_-])?(?:signing|webhook|private|client|app|bot|relay|master|session|encrypt(?:ion)?|decrypt(?:ion)?|auth|oauth|jwt|hmac|bearer|pat|cred(?:ential)?)[_-]?(?:key|token|secret|pass|sig))\b[ \t]*["']?[ \t]*[:=][ \t]*(?:"([A-Za-z0-9_+/\-=.]{24,1024})"|'([A-Za-z0-9_+/\-=.]{24,1024})'|([A-Za-z0-9_+/\-=.]{24,1024}))(?=[ \t]*(?:[,;})\]\r\n]|\/\/|#|$))/gi;
+const uuidLiteral=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const hexDigest=/^[0-9a-f]{32,128}$/i;
+const codeRefLiteral=/^(?:process\.env|os\.environ|this|config|options|env|import\.meta\.env)\.[A-Za-z_$][\w$.]*$/;
+const entropyPlaceholder=/\b(?:example|sample|dummy|test|fixture|placeholder|changeme|synthetic|redacted|your[_-][a-z0-9_-]*|x{4,})\b/i;
+function shannonEntropy(value:string){
+ const counts=new Map<string,number>();
+ for(const ch of value)counts.set(ch,(counts.get(ch)??0)+1);
+ let h=0;
+ for(const n of counts.values()){
+  const p=n/value.length;
+  h-=p*Math.log2(p);
+ }
+ return h;
+}
+function isHighEntropySecret(value:string,quoted:boolean){
+ if(value.length<24||value.length>1024||uuidLiteral.test(value)||hexDigest.test(value)||entropyPlaceholder.test(value))return false;
+ if(!quoted&&codeRefLiteral.test(value))return false;
+ const classes=(/[a-z]/.test(value)?1:0)+(/[A-Z]/.test(value)?1:0)+(/[0-9]/.test(value)?1:0)+(/[_+/=\-.]/.test(value)?1:0);
+ return classes>=3&&shannonEntropy(value)>=3.8;
+}
+function* entropyMatches(view:string){
+ for(const m of view.matchAll(entropyAssignment)){
+  const quoted=m[2]!==undefined||m[3]!==undefined;
+  const val=m[2]??m[3]??m[4];
+  if(!val||!isHighEntropySecret(val,quoted))continue;
+  const start=m.index+m[0].indexOf(m[1]);
+  yield {start,length:m[0].length-(start-m.index)};
+ }
 }
 function credentialOffset(text:string,sourceName?:string){
- if(text.search(credential)===-1)return -1;
- return credentialView(text,sourceName).search(credential);
+ const view=credentialView(text,sourceName);
+ const direct=text.search(credential)===-1?-1:view.search(credential);
+ if(direct>=0)return direct;
+ const hit=entropyMatches(view).next().value;
+ return hit?hit.start:-1;
 }
 export function hasCredential(text:string){
  return text.search(privateBlock)!==-1||credentialOffset(text)!==-1;
@@ -513,18 +554,29 @@ export function locationAt(text:string,index:number){
 // UTF-16 units so the local browser can highlight without parsing markup.
 export function reviewRanges(text:string,file:string,limit=2048){
  const spans:{start:number,end:number}[]=[];
+ let full=false;
  function add(start:number,length:number){
-  if(spans.length>=limit)return false;
+  if(spans.length>=limit){full=true;return false}
   spans.push({start,end:start+length});
   return true;
  }
  const homes=text.replace(addresses,x=>loopbackExample(x)?' '.repeat(x.length):x);
- for(const [view,pattern] of [[homes,privateHome],[text,privateBlock],[credentialView(text,file),credential]] as const){
-  for(const m of view.matchAll(pattern))if(!add(m.index,m[0].length))return;
+ const credView=credentialView(text,file);
+ for(const [view,pattern] of [[homes,privateHome],[text,privateBlock],[credView,credential]] as const){
+  for(const m of view.matchAll(pattern))if(!add(m.index,m[0].length))break;
+  if(full)break;
  }
- for(const m of text.matchAll(addresses))if(!loopbackExample(m[0])&&privateTarget(m[0])&&!add(m.index,m[0].length))return;
- for(const {pos,part} of identities(text,file))if(!add(pos,part.length))return;
- return spans.sort((a,b)=>a.start-b.start||b.end-a.end);
+ if(!full)for(const {start,length} of entropyMatches(credView))if(!add(start,length))break;
+ if(!full)for(const m of text.matchAll(addresses))if(!loopbackExample(m[0])&&privateTarget(m[0])&&!add(m.index,m[0].length))break;
+ if(!full)for(const {pos,part} of identities(text,file))if(!add(pos,part.length))break;
+ spans.sort((a,b)=>a.start-b.start||b.end-a.end);
+ const merged:{start:number,end:number}[]=[];
+ for(const span of spans){
+  const prev=merged.at(-1);
+  if(prev&&span.start<=prev.end)prev.end=Math.max(prev.end,span.end);
+  else merged.push({...span});
+ }
+ return merged;
 }
 export function copyFinding(s:string,mask=false,name=''){
  const finding=<K extends string>(kind:K,offset:number)=>({kind,...locationAt(s,offset)});

@@ -13,12 +13,14 @@ import {saveCheckpoint} from '../sessions/checkpoints.js';
 import {once,operationResult,store,transaction,type Store} from '../storage/database.js';
 import {getLocal,setLocal} from '../permissions/live-tools.js';
 import {projectIssue,requireActive} from '../permissions/active.js';
+import {dynamicWorkspace} from '../permissions/writeback.js';
 import {lookupWorkspace,projectSourceOptions,workspace} from '../permissions/workspaces.js';
 import {writeSnapshot} from '../permissions/input-snapshot.js';
 import {readProjectSource} from '../permissions/project-source.js';
 import {projectOutput} from '../permissions/project-output.js';
 import {blocks,contentHash,equalContent,smallContent,blockBytes} from '../permissions/file-content.js';
-import {reviewCopy,splitReview,skipKey,skipDigest} from '../application/copy-review.js';
+import {retainMaskedBase,verifyMaskedCapacity,reviewCopy,splitReview,skipKey,skipDigest} from '../application/copy-review.js';
+import {applyRemembered,rememberMasked} from '../application/review-delegation.js';
 import {reviewItems} from '../permissions/copy-report.js';
 import {standardCapacity,MiB} from '../../shared/project-capacity.js';
 import {rebindProgress,savedFiles} from './progress.js';
@@ -32,7 +34,7 @@ import type {Box} from '../box.js';
 
 const request=z.strictObject({job_id:z.uuid(),revision:z.int().positive(),operation_id:z.uuid(),review_skipped:z.boolean().optional()});
 type Sync={mid?:string,operation:string,state:'queued'|'applying'|'done'|'failed',added:number,skipped:number,conflicts:string[],
- message?:string,layer?:WorkspaceLayer,revision:number,owner?:number,version:number,warnings?:number,refreshed?:number,
+ message?:string,layer?:WorkspaceLayer,verify_only?:string[],revision:number,owner?:number,version:number,warnings?:number,refreshed?:number,
  review_required?:number,missing?:string[],missing_count?:number,unverified?:string[],unsent?:number,inflight?:string};
 const key=(id:string)=>'workspace:sync:'+id;
 const cursorKey=(id:string)=>key(id)+':cursor';
@@ -47,7 +49,7 @@ const active=(sync?:Sync)=>sync?.state==='queued'||sync?.state==='applying';
 const eligible=(r:RecordJob)=>!rehearsal&&r.backend==='codex'&&r.job.bundle&&r.context?.workspaceVersion&&
  !r.job.selected_files&&!r.context?.included&&!r.context?.inheritance?.scope&&!r.handoff&&!r.from&&!r.limit&&!cancelled(r.id)&&
  (!r.pid?['interrupted','sleeping','answered','awaiting_confirmation'].includes(r.status)||canReopen(r):
- ['running','answered','interrupted'].includes(r.status)&&!r.context?.terminal?.halted&&[1,2].includes(r.context?.toolRuntime?.workspaceSync));
+ ['running','answered','interrupted'].includes(r.status)&&!r.context?.terminal?.halted&&[1,2,3].includes(r.context?.toolRuntime?.workspaceSync));
 const sameOwner=(r:RecordJob,item:Sync)=>r.pid===item.owner&&item.revision===r.revision;
 const pendingNames=(item?:Sync,r?:RecordJob)=>[...new Set<string>([
  ...(item?.unverified??[]),...(item?.inflight?[item.inflight]:[]),...(r?.context?.inheritance?.unverified??[])
@@ -87,7 +89,7 @@ export function workspaceSyncInfo(r:RecordJob){
  const offline=active(item)&&!sameOwner(r,item);
  return {available,revisit:revisit||undefined,operation,state:offline?'failed':state,added,refreshed:item.refreshed,skipped,conflicts,
   unknown:pendingNames(offline?detached(store(),r.id,item):item,r).length,unsent:item.unsent,message:offline?'原终端已离线，请重新同步':message,warnings,
-  review_required:item.review_required,missing:item.missing,missing_count:item.missing_count};
+  review_required:item.review_required,missing:item.missing?.slice(0,100),missing_count:item.missing_count};
 }
 
 function authorize(r:RecordJob,revision:number){
@@ -95,15 +97,28 @@ function authorize(r:RecordJob,revision:number){
  requireActive(r,'workspace');
  const w=workspace(r.job.bundle);
  if(!w||!config.providers[r.provider])fail('项目授权已变化');
- if(w.file_scope||w.lock_manifest||w.pins)fail('已锁定文件清单的工作区不导入新增文件');
+ if(!dynamicWorkspace(w))fail('已锁定文件清单的工作区不导入新增文件');
  return w;
 }
 const alias=(name:string)=>name.normalize('NFC').toLowerCase();
 // Reconcile the current grant with the immutable baseline. Deletions are
 // never propagated. The live bridge compares against the baseline again.
-export function workspaceDelta(r:RecordJob,base:Files,files:Files,capacity=standardCapacity){
+export function workspaceDelta(r:RecordJob,base:Files,files:Files,capacity=standardCapacity,confirmed?:Bases){
  const existing=new Map([...base.keys()].map(name=>[alias(name),name]));
  const missing=new Set(base.keys()),conflicts:string[]=[];
+ // Confirmed removals survive the transition from a command to a final
+ // receipt. Only exclude them from missing counts, never restore input bytes.
+ const removed=new Set<string>();
+ if(confirmed)for(const [file,hash] of confirmed)if(hash===null){
+  missing.delete(file);
+  removed.add(file);
+ }else if(!base.has(file)){
+  // A worker-created file has no input baseline. Its confirmed write
+  // distinguishes an echo from a removal by the IDE.
+  const current=files.get(file);
+  if(!current)missing.add(file);
+  else if(contentHash(current)===hash)files.delete(file);
+ }
  const refresh:[string,string][]=[];
  const reviewed=new Set(reviewItems(files).map(hit=>hit.file));
  let bytes=0,count=base.size,limited=0;
@@ -111,7 +126,12 @@ export function workspaceDelta(r:RecordJob,base:Files,files:Files,capacity=stand
  for(const [name,data] of files){
   const before=base.get(name);
   missing.delete(name);
-  if(equalContent(data,before))files.delete(name);
+  if(removed.has(name)){
+   // The IDE recreated a deleted path, even if its bytes match the initial
+   // input. Do not assume the worker's copy is still present or unchanged.
+   conflicts.push(name);
+   files.delete(name);
+  }else if(equalContent(data,before))files.delete(name);
  }
  if(files.size){
   const local=!r.pid&&(r.context?.workPoint||r.context?.localPoint)?savedFiles(r,base):undefined;
@@ -120,7 +140,7 @@ export function workspaceDelta(r:RecordJob,base:Files,files:Files,capacity=stand
   for(const [name,data] of files){
    const prior=base.get(name),key=alias(name);
    const conflict=existing.has(key)&&existing.get(key)!==name||taken.has(key)&&!prior||
-    prior&&(r.pid?r.context?.toolRuntime?.workspaceSync!==2:
+    prior&&(r.pid?![2,3].includes(r.context?.toolRuntime?.workspaceSync):
      local?!equalContent(local.get(name),prior)&&!equalContent(local.get(name),data):taken.has(key));
    const change=data.length-(prior?.length??0);
    if(conflict){conflicts.push(name);files.delete(name);continue}
@@ -134,7 +154,8 @@ export function workspaceDelta(r:RecordJob,base:Files,files:Files,capacity=stand
    bytes+=r.pid||reviewed.has(name)?Math.max(0,change):change;
   }
  }
- return {conflicts,refresh,limited,missing:missing.size,missingNames:Array.from(missing).slice(0,100)};
+ // The local writer needs every missing path. Cap only the panel preview.
+ return {conflicts,refresh,limited,missing:missing.size,missingNames:[...missing]};
 }
 
 // Publish accepted host versions with the layer. An older write receipt or
@@ -230,8 +251,36 @@ export function syncWorkspace(input:unknown,agent?:{operation:string,expected:nu
  const before=saved(id);
  if(before&&active(before)&&sameOwner(r,before))fail('本任务已有同步请求');
  const base=snapshot(r,{lazy:true});
- const {files,skipped,rules_sha256}=readProjectSource(w.folder,{...projectSourceOptions(w),excludePrivate:false});
- const delta=workspaceDelta(r,base,files,w.capacity),{conflicts}=delta;
+ const {files,skipped,rules_sha256}=readProjectSource(w.folder,{...projectSourceOptions(w),excludePrivate:false,baseHashes:base});
+ // The host sees the same write whether the next sync is requested from
+ // the panel, MCP, a live tool boundary or an already sleeping task.
+ const receipt=getLocal<{
+  manifest:string,reply:number,confirmed:Bases,base_layers?:number,writtenAt?:[string,number][],resolved?:[string,string,string][]
+ }>(store(),'collection:'+id);
+ // Relay moves the completed result to previous as the next turn starts.
+ // Match both the reply and manifest so a stale receipt cannot hide edits.
+ const lastManifest=r.result?.manifest_sha256??(r.previous?.reply===r.reply?r.previous?.result?.manifest_sha256:undefined);
+ let confirmed:Bases|undefined;
+ if(receipt?.reply===(r.reply??0)&&(receipt.base_layers??0)===(r.context?.workspaceLayers?.length??0)&&
+    (receipt.manifest.startsWith('command:')||receipt.manifest===lastManifest)){
+  // Undo removes the write timestamp. A three-way resolution keeps the
+  // pre-conflict baseline, which cannot certify the file now on disk.
+  const written=new Set(receipt.writtenAt?.map(([name])=>name));
+  for(const [name] of receipt.resolved??[])written.delete(name);
+  confirmed=receipt.confirmed.filter(([name])=>written.has(name));
+ }
+ const own=confirmed?.length?new Map(confirmed):undefined;
+ retainMaskedBase(w,base,files,own);
+ // A v2 PTY would treat a verify-only entry as a normal replacement.
+ // Keep its ordinary refreshes, but never enqueue our own bytes for it.
+ const canVerify=!agent?.automatic&&!!r.pid&&r.context?.toolRuntime?.workspaceSync===3;
+ if(own&&!canVerify){
+  for(const [name,hash] of own){
+   const original=base.get(name),now=files.get(name);
+   if(original&&now&&contentHash(now)===hash)files.set(name,original);
+  }
+ }
+ const delta=workspaceDelta(r,base,files,w.capacity,confirmed),{conflicts}=delta;
  // A local refusal can suppress another prompt for exactly this version.
  // No positive disclosure decision is stored or reused.
  const skippedBefore=new Set(getLocal<string[]>(store(),skipKey(id))??[]);
@@ -245,20 +294,29 @@ export function syncWorkspace(input:unknown,agent?:{operation:string,expected:nu
    files.delete(file);refused.push(digest);skipped.unsafe++;
   }else candidates.set(file,digest);
  }
+ const rememberMasks:string[]=[];
  let pending=0;
  if(agent){
-  // Only changed content needs a fresh decision. Never forward the preview.
+  // A task-local refusal takes precedence over remembered masks. Reuse
+  // only a locally approved projection, never delegate a new decision here.
+  const reused=candidates.size&&w.rules_sha256===rules_sha256&&applyRemembered(w,files).size;
   for(const {file} of reviewItems(files))if(files.delete(file))pending++;
   skipped.unsafe+=pending;
+  if(reused)verifyMaskedCapacity(files,w.capacity,base);
  }else{
   const count=files.size;
-  const dialog=reviewCopy(files,['sync',q,w.version,w.identity,r.provider,r.staged,r.context?.workspaceLayers,rules_sha256],review.choice,true);
+  const dialog=reviewCopy(files,['sync',q,w.version,w.identity,r.provider,r.staged,r.context?.workspaceLayers,rules_sha256],review.choice,true,false,!w.lock_manifest&&w,
+   w.rules_sha256&&w.rules_sha256===rules_sha256&&!w.file_scope&&!w.lock_manifest&&!w.pins?rememberMasks:undefined);
   if(dialog)return dialog;
+  if(review.choice?.protect?.length)verifyMaskedCapacity(files,w.capacity,base);
   for(const [name,digest] of candidates)if(!files.has(name))refused.push(digest);
   skipped.unsafe+=count-files.size;
  }
  const refresh=delta.refresh.filter(([name])=>files.has(name));
- if(agent?.automatic&&!files.size&&!conflicts.length&&!skipped.limit&&!skipped.oversize&&!skipped.unsafe&&!delta.limited&&!delta.missing)return;
+ // An explicit sync may advance the baseline for our own installed bytes,
+ // but must never send them back over a later edit (even a revert to base).
+ const verifyOnly=canVerify&&own?refresh.filter(([name])=>own.has(name)&&own.get(name)===contentHash(files.get(name)!)).map(([name])=>name):[];
+ if(agent?.automatic&&!before?.missing_count&&!files.size&&!conflicts.length&&!skipped.limit&&!skipped.oversize&&!skipped.unsafe&&!delta.limited&&!delta.missing)return;
  const temp=path.join(dir(id),'.sync-'+randomUUID());
  try{
   const hash=files.size?writeSnapshot(temp,id,files,store().vault,true):undefined;
@@ -269,7 +327,8 @@ export function syncWorkspace(input:unknown,agent?:{operation:string,expected:nu
      saved(id,s)?.operation!==before?.operation||!job.pid&&job.event!==r.event||
      !job.pid&&s.db.prepare('SELECT 1 FROM leases WHERE job=?').get(id))fail('任务或工作区已变化，请重新同步');
    if(!agent){
-    if(refused.length)setLocal(s,skipKey(id),refused);
+    rememberMasked(s,grant,files,rememberMasks);
+     if(refused.length)setLocal(s,skipKey(id),refused);
     else if(skippedBefore.size)s.db.prepare('DELETE FROM meta WHERE key=?').run(skipKey(id));
    }
    if(hash){
@@ -289,7 +348,7 @@ export function syncWorkspace(input:unknown,agent?:{operation:string,expected:nu
     skipped:skipped.limit+skipped.oversize+skipped.unsafe+delta.limited+delta.missing,
     warnings:files.copy_report?.warnings.filter(hit=>files.has(hit.file)).length??0};
    if(queued){
-    setLocal(s,key(id),{...item,layer,unsent:files.size});
+    setLocal(s,key(id),{...item,layer,unsent:files.size,...(verifyOnly.length?{verify_only:verifyOnly}:{})});
     append(s,id,'workspace.queued',{count:files.size});
    }else if(job.pid){
     setLocal(s,key(id),item);
@@ -384,8 +443,12 @@ export async function sendWorkspaceLayer(id:string,layer:WorkspaceLayer,checkpoi
  const files=workspaceLayer(id,layer,{lazy:true}),conflicts:string[]=[];
  const guard=projectOutput(w,job.job);
  for(const file of files.keys())guard.allowInheritance(file);
- const expected=new Map(layer.refresh);
+ const expected=new Map(layer.refresh),verifyOnly=new Set(item.verify_only);
  for(const [name,b] of files){
+  if(verifyOnly.has(name)){
+   await send({op:'digest',name,size:b.length,sha256:contentHash(b)});
+   continue;
+  }
   const final={sha256:contentHash(b),checkpoint_id:checkpoint,...(expected.has(name)?{previous_sha256:expected.get(name)}:{})};
   let reply;
   if(b.length<=blockBytes){
@@ -453,6 +516,19 @@ export async function applyWorkspaceSync(r:RecordJob,base:Files,box:Box){
    check();
    if(!q.sha256)return box.ask(q);
    const name=String(q.name),size=Number(q.size??Buffer.byteLength(String(q.data),'base64'));
+   if(q.op==='digest'){
+    // No write is in flight. A different or missing copy simply stays
+    // on its previous base. Never retry the check as a put.
+    const proof=await box.ask({op:'digest',name,size});
+    if(proof?.sha256===q.sha256){
+     confirmed.add(name);
+     uncertain.delete(name);
+     progress.refreshed=(progress.refreshed??0)+1;
+    }
+    progress.unsent=Math.max(0,(progress.unsent??1)-1);
+    record();
+    return;
+   }
    progress.inflight=name;
    progress.unsent=Math.max(0,(progress.unsent??1)-1);
    record();
@@ -490,6 +566,7 @@ export async function applyWorkspaceSync(r:RecordJob,base:Files,box:Box){
   progress.message='同步中断，已确认的文件会保留，请核对副本后重新同步';
  }
  delete progress.inflight;
+ delete progress.verify_only;
  progress.unverified=[...uncertain];
  progress.state=failure?'failed':'done';
  let published=false;
@@ -514,8 +591,10 @@ export async function applyWorkspaceSync(r:RecordJob,base:Files,box:Box){
   // never replace it with the original empty queued receipt.
   mutate(id,s=>{
    if(saved(id,s)?.operation!==item.operation)return;
+   const writes=new Set(confirmed);
+   for(const name of item.verify_only??[])writes.delete(name);
    const result:Sync={...progress,state:'failed',
-    unverified:published?progress.unverified:[...new Set([...uncertain,...confirmed])],
+    unverified:published?progress.unverified:[...new Set([...uncertain,...writes,...(item.unverified??[])])],
     message:published?'快照已更新，终端基线更新失败，请重新核对副本':'同步状态未发布，请重新同步核对副本'};
    setLocal(s,key(id),result);
    remember(s,id,result);

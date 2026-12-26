@@ -20,6 +20,7 @@ export const projectRequest={
  approved_providers:shape.approved_providers.optional(),fallback:z.literal(false).optional(),
  persistent:shape.persistent,retry_mode:retryMode.optional(),
  mode:z.enum(reviewModes).optional(),public_search:z.boolean().optional(),network:z.enum(['disabled','public-search']).optional(),capacity:projectCapacity.optional(),role:shape.role,selected_files:shape.selected_files,
+ trust_instructions:z.boolean().optional(),
  model:shape.model,effort:shape.effort,timeout:shape.timeout,max_turns:shape.max_turns,token_reservation:shape.token_reservation,token_budget:shape.token_budget,
  expected_destination:z.string().regex(/^[a-f0-9]{64}$/).optional()
 };
@@ -30,7 +31,7 @@ type Intent=z.infer<typeof request>;
 export function jobRetry({retry_mode}:Pick<Intent,'retry_mode'>,prior?:Job['continuity']){
  return retry_mode===undefined?{}:{continuity:{...prior,retry_mode}};
 }
-export type Proposal=Pick<Workspace,'folder'|'bundle'|'access'|'mode'|'capacity'|'public_search'|'compute'|'include'|'lock_manifest'>&Partial<Pick<Workspace,'ignore'>>&Pick<Intent,'selected_files'>;
+export type Proposal=Pick<Workspace,'folder'|'bundle'|'access'|'mode'|'capacity'|'public_search'|'compute'|'include'|'lock_manifest'>&Partial<Pick<Workspace,'ignore'|'trust_instructions'>>&Pick<Intent,'selected_files'>;
 
 // Parsing a proposal does not access a folder. worker_run records the new
 // workspace immediately, while worker_project leaves a draft for the desk.
@@ -98,6 +99,7 @@ export function projectIntent(input:unknown):{job:Job,proposal?:Proposal}{
  if(w){
   if(q.include!==undefined||q.ignore!==undefined||q.lock_manifest!==undefined)fail('已有工作区请在项目设置中调整筛选规则');
   if(q.capacity)fail('已有工作区请在项目设置中调整副本容量');
+  if(q.trust_instructions!==undefined&&q.trust_instructions!==Boolean(w.trust_instructions))fail('已有工作区请在项目设置中调整是否信任项目说明');
   if(folder&&path.relative(w.folder,path.resolve(folder)))fail('项目名已用于其他目录，请另选名称');
   return {job:projectJob(w,q)};
  }
@@ -118,7 +120,7 @@ export function projectIntent(input:unknown):{job:Job,proposal?:Proposal}{
   model:q.model,effort:q.effort,timeout:q.timeout,max_turns:q.max_turns,token_reservation:q.token_reservation,token_budget:q.token_budget});
  validate(job);
  // No read, stat or realpath of a proposed host folder before local consent.
- return {job,proposal:{bundle,folder,access,mode,include:q.include,ignore:q.ignore,lock_manifest:q.lock_manifest,capacity:q.capacity,compute:q.compute,public_search,selected_files:q.selected_files}};
+ return {job,proposal:{bundle,folder,access,mode,include:q.include,ignore:q.ignore,lock_manifest:q.lock_manifest,capacity:q.capacity,compute:q.compute,public_search,trust_instructions:q.trust_instructions,selected_files:q.selected_files}};
 }
 export function stageProposal(job:Job,proposal:Proposal){
  const files=new Map();

@@ -18,7 +18,11 @@ test('只用工作区和要求派单，经 MCP 一次追问并获取真实终端
  fs.writeFileSync(path.join(folder,'base.txt'),'one')
  const provider='fixture',bundle='message-intent'
  const root=path.dirname(f.api.state),server=path.join(root,'server.mjs')
- await build({entryPoints:['src/main.ts'],outfile:server,format:'esm',target:'node24',platform:'node',packages:'external',bundle:true})
+ // Bundle dependencies as in build.mjs. Reopening node_modules across the WSL
+ // mount for each child process can consume the entire 30s delivery check.
+ await build({entryPoints:['src/main.ts'],outfile:server,format:'esm',target:'node24',platform:'node',bundle:true,
+   define:{RELAY_REHEARSAL:'false'},minify:true,
+   banner:{js:"import {createRequire} from 'node:module';import {fileURLToPath as toPath} from 'node:url';import {dirname as dirOf} from 'node:path';const require=createRequire(import.meta.url),__filename=toPath(import.meta.url),__dirname=dirOf(__filename);"}})
  const client=new Client({name:'followup-fixture',version:'1'})
  const env={HOME:root,USERPROFILE:root,APPDATA:root,LOCALAPPDATA:root,PATH:process.env.PATH,
   TMPDIR:path.join(root,'tmp'),HTTP_PROXY:'http://127.0.0.1:1',HTTPS_PROXY:'http://127.0.0.1:1'}

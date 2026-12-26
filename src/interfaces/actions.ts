@@ -9,7 +9,7 @@ import {readReview,recordReview} from '../artifacts/receipt.js';
 import {review} from '../artifacts/review.js';
 import {usageDetails,channelStats,routeDetails} from './usage.js';
 import {executionPhase} from '../runtime/execution-phase.js';
-import {resources} from '../runtime/task-resources.js';
+import {computeWarnings,resources} from '../runtime/task-resources.js';
 import {scheduleJob,pendingJobs,paused,scheduling} from '../orchestration/scheduler.js';
 import {planFields,planInput} from '../orchestration/plan.js';
 import {capabilities,request,requestRetryStop} from '../orchestration/control.js';
@@ -22,6 +22,7 @@ import {toolSummary} from '../permissions/live-tools.js';
 import {rehearsal} from '../core/variant.js';
 import {syncAuthorizedProject,workspaceSyncSummary} from '../runtime/workspace-sync.js';
 import {localProcessSettings} from '../application/process-settings.js';
+import {projectBoard,postNote,readBoard} from '../application/project-board.js';
 import {retryFields} from '../config/runtime.js';
 
 const uuid=z.string().regex(UUID);
@@ -41,14 +42,17 @@ export const actions={
   ...write,assistant_id:z.string().min(1).max(128),values:values.default({})})),
  assistant_config:entry('读取、预览、更新及回滚指定助手配置。写入需操作编号和配置版本。',
   assistantConfig),
- assistant_capabilities:entry('查看配置目录及能力说明，实际能力以运行时为准。',z.strictObject({assistant_id:z.string().optional()})),
+ assistant_capabilities:entry('查看配置目录及能力说明，默认摘要，可筛选或查全量。',z.strictObject({
+  assistant_id:z.string().min(1).max(128).optional(),detail:z.enum(['summary','full']).optional(),
+  only_active:z.boolean().optional(),query:z.string().min(1).max(128).optional(),
+  offset:z.int().nonnegative().optional(),limit:z.int().min(1).max(200).optional()})),
  worker_enqueue:entry('向指定任务追加 FIFO 消息，或传 job 新建待调度交互任务，初始版本为 0。depends_on 默认等待完整答复，可指定 requirement 等核验通过 verified 或本人接受 accepted。不会转发前置材料。',z.strictObject({
   ...write,job_id:uuid.optional(),message:message.optional(),job:jobInput.optional(),
   ...planFields})),
- worker_queue:entry('list 按 offset 和 limit 分页查看消息短摘，默认 10 条。可编辑、撤回、清空或按完整 ids 排序。op=jobs 查看调度队列。',z.strictObject({
+ worker_queue:entry('list 按 offset 和 limit 分页查看消息短摘，默认 10 条。可编辑、撤回、清空或按完整 ids 排序。op=jobs 查看调度队列。同域项目用 post 发布短摘要，board 增量读取。',z.union([z.strictObject({
   job_id:uuid.optional(),...optionalWrite,op:z.enum(['list','receipt','edit','remove','reorder','clear','jobs']).default('list'),
   offset:z.int().nonnegative().optional(),limit:z.int().min(1).max(50).optional(),
-  message_id:uuid.optional(),message:message.optional(),ids:z.array(uuid).max(1000).optional()})),
+  message_id:uuid.optional(),message:message.optional(),ids:z.array(uuid).max(1000).optional()}),postNote,readBoard])),
  worker_pause:entry('请求暂停排队或交互任务，保留 FIFO。',mutation),
  worker_resume:entry('解除暂停，已中断的请求需另行核对。',mutation),
  worker_retry:entry('人工请求运行时继续仍保留的中断请求，禁止重放工具。',mutation),
@@ -119,6 +123,7 @@ export async function action(name:string,input:any,signal?:AbortSignal):Promise<
   const {priority,depends_on,group,deadline,requirement}=v;
   return scheduleJob(v.job,planInput.parse({priority,depends_on,group,deadline,requirement}),operation,expected);
  }
+ if(name==='worker_queue'&&(v.op==='post'||v.op==='board'))return projectBoard(v);
  if(name==='worker_queue'&&v.op!=='list'&&(v.offset!==undefined||v.limit!==undefined))fail('仅消息列表支持按页查看');
  if(name==='worker_queue'&&v.op==='jobs')return {jobs:pendingJobs()};
  const id=uuid.parse(v.job_id);
@@ -195,7 +200,7 @@ export async function action(name:string,input:any,signal?:AbortSignal):Promise<
     backend:r.backend,task_scope:taskScope(r.job),tool_status:toolSummary(r),destination:r.context?.destination,
     awaiting_input:r.status==='interrupted'&&!!r.pid&&r.context?.awaitingInput===true,
     ...(name==='worker_diagnostics'?{...routeDetails(r),...scheduling(r),channel:channelStats(r),limit:r.limit,recent_attempts:r.timing?.recent,
-      compute:r.compute,applied_compute:r.context?.appliedCompute,resources:resources(r),oom:r.context?.oom}:{}),
+      compute:r.compute,applied_compute:r.context?.appliedCompute,...(computeWarnings(r)?{compute_warnings:computeWarnings(r)}:{}),resources:resources(r),oom:r.context?.oom}:{}),
     generation:r.generation,interactions:r.interactions,queue_length:messages(id).length,capabilities:capabilities(r)};
   default:fail('未知操作');
  }

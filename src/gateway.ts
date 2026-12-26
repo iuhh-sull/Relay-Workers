@@ -17,9 +17,11 @@ import {sdkFetch,observeSdk,type SdkHooks} from './transport/sdk.js';
 import {runtime,type Runtime,type RetryNotice} from './transport/retry.js';
 import {config,root,fail,WorkerError,type Job} from './policy.js';
 const runFile=promisify(execFile);
-export function safeEnv(){
- const keep=['SystemRoot','WINDIR','Path','PATH','ComSpec','TEMP','TMP','LOCALAPPDATA','USERPROFILE','APPDATA','ProgramFiles','ProgramW6432','SystemDrive','USERDOMAIN','USERNAME','PATHEXT','RELAY_WSL_DISTRO'];
- return Object.fromEntries(keep.flatMap(k=>process.env[k]===undefined?[]:[[k,process.env[k] as string]]))
+export function safeEnv(env:NodeJS.ProcessEnv=process.env,platform:NodeJS.Platform=process.platform){
+ const keep=platform==='win32'
+  ?['SystemRoot','WINDIR','Path','PATH','ComSpec','TEMP','TMP','LOCALAPPDATA','USERPROFILE','APPDATA','ProgramFiles','ProgramW6432','SystemDrive','USERDOMAIN','USERNAME','PATHEXT','RELAY_WSL_DISTRO']
+  :['PATH','HOME','USER','LOGNAME','XDG_RUNTIME_DIR','DBUS_SESSION_BUS_ADDRESS','TMPDIR','LANG','LC_ALL','RELAY_WSL_DISTRO'];
+ return Object.fromEntries(keep.flatMap(k=>env[k]===undefined?[]:[[k,env[k] as string]]))
 }
 const cache=new Map<string,{stamp:string,value:Promise<string>,expires:number}>();
 async function credential(name:string){

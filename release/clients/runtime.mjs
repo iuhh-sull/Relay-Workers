@@ -5,7 +5,7 @@ import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {AccessError, Grants, checkedInput, checkMode, checkScope, dataRoot, readEntry, requireMode, toolList, targetSchema} from './access.mjs';
 
-export const version = '2.5.0';
+export const version = '2.6.0';
 
 export function publicError(error) {
   if (error instanceof AccessError) return error;
@@ -16,6 +16,9 @@ const retry_hint='核对原回执后用最新 event 提交新的操作。不要�
 function progress(event,status){
   return {retry_hint,...(Number.isSafeInteger(event)&&event>=0?{current_event:event}:{}),
     ...(/^(awaiting_confirmation|queued|running|paused|answered|interrupted|sleeping|completed|cancelled|closed|failed)$/.test(status)?{status}:{})};
+}
+function checkCursor(after,state) {
+  if(after>state.event)throw new AccessError('CURSOR','事件游标超过当前任务进度。',progress(state.event,state.status));
 }
 function serviceError(text) {
   let data;
@@ -188,7 +191,15 @@ export function openRelayClient({policy,entry:name,mode}) {
     const raw = reply.content?.[0];
     if (raw?.type !== 'text') throw Error();
     if (reply.isError) {
-      access().current(permission,args.job_id);
+      const entry=access().current(permission,args.job_id);
+      // A rejected page has no scope or cursor. Recheck both before exposing
+      // progress, without adding a status call to successful reads.
+      if(tool==='worker_events' && args.after_event>0){
+        const status=await send('worker_status',{job_id:args.job_id},signal,permission);
+        checkScope(status,entry,args.job_id);
+        access().current(permission,args.job_id);
+        checkCursor(args.after_event,status);
+      }
       throw serviceError(raw.text);
     }
     return JSON.parse(raw.text);
@@ -226,7 +237,7 @@ export function openRelayClient({policy,entry:name,mode}) {
             (!fresh.tools.includes('worker_spawn') || !fresh.tools.includes('worker_result'))) {
           throw new AccessError('DENIED','已结束任务的续作需要新建和读取答复权限。');
         }
-        if (input.after_event > current.event) throw new AccessError('CURSOR','事件游标超过当前任务进度。',progress(current.event,current.status));
+        checkCursor(input.after_event,current);
       }
       const operation = input.operation_id ? state.reserve(tool,input) : undefined;
       const result = await send(tool,argumentsFor(entry,tool,input,operation),signal);
@@ -236,7 +247,7 @@ export function openRelayClient({policy,entry:name,mode}) {
         status={...result,event:result.version};
       }
       checkScope(status,entry,tool === 'worker_message' ? undefined : target);
-      if(input.after_event>status.event)throw new AccessError('CURSOR','事件游标超过当前任务进度。',progress(status.event,status.status));
+      checkCursor(input.after_event,status);
       if (tool === 'worker_spawn' || (tool === 'worker_message' && status.job_id !== target)) {
         if (tool === 'worker_message' && current.status !== 'completed') throw Error();
         state.remember(operation,status.job_id);

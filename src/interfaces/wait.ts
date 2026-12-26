@@ -1,5 +1,7 @@
+import {setTimeout as delay} from 'node:timers/promises';
+import {fail} from '../core/errors.js';
 import {eventsSince,read,status,terminal} from '../state.js';
-import {head} from '../sessions/events.js';
+import {firstUnreadPosition,head} from '../sessions/events.js';
 import {publicNotices} from '../sessions/notifications.js';
 import {store} from '../storage/database.js';
 
@@ -15,6 +17,7 @@ export function notifications(id:string,after:number){
 
 export function events(id:string,after:number){
  const items=eventsSince(id,after),r=read(id);
+ if(after>(r.event??0))fail('事件游标超出任务当前进度');
  return {job_id:id,last_event:items.at(-1)?.event??after,events:items,current:status(r)};
 }
 export function agentStatus(r:ReturnType<typeof read>){
@@ -56,9 +59,42 @@ export async function waitFor(id:string,seconds:number,after?:number,signal?:Abo
   check();
  });
 }
-export async function waitAny(ids:string[],seconds:number,signal?:AbortSignal){
+export async function waitAny(ids:string[],seconds:number,signal?:AbortSignal,afterEvents?:Record<string,number>){
+ const jobs=[...new Set(ids)];
+ if(afterEvents!==undefined){
+  signal?.throwIfAborted();
+  if(!jobs.length||!afterEvents||typeof afterEvents!=='object'||Array.isArray(afterEvents)||
+    Object.keys(afterEvents).length!==jobs.length)fail('after_events 必须为每个任务提供事件游标');
+  const tracked=jobs.map(id=>{
+   const after=afterEvents[id];
+   if(!Object.hasOwn(afterEvents,id)||!Number.isSafeInteger(after)||after<0)fail('任务事件游标无效');
+   return {id,after};
+  });
+  // An already seen terminal task must not wake every poll. Check all cursors
+  // before returning a match, without opening any task or event bodies.
+  const deadline=performance.now()+seconds*1000;
+  for(;;){
+   const db=store();
+   const rows=tracked.map(({id,after})=>{
+    const {phase,seq}=head(db,id);
+    if(after>seq)fail('事件游标超出任务当前进度');
+    return {job_id:id,status:phase,event:seq,timed_out:seq===after};
+   });
+   const changed=rows.filter(row=>!row.timed_out);
+   if(changed.length===1)return changed[0];
+   if(changed.length){
+    // Use the first unread position rather than the latest update. A busy
+    // job cannot starve another task whose result still needs attention.
+    const ready=changed.map(row=>({row,at:firstUnreadPosition(db,row.job_id,afterEvents[row.job_id])}));
+    return ready.reduce((a,b)=>a.at<=b.at?a:b).row;
+   }
+   const left=deadline-performance.now();
+   if(left<=0)return rows[0];
+   await delay(Math.min(150,left),undefined,{signal});
+  }
+ }
  const ctrl=new AbortController();
  const combined=signal?AbortSignal.any([ctrl.signal,signal]):ctrl.signal;
- try{return await Promise.race([...new Set(ids)].map(id=>waitFor(id,seconds,undefined,combined,true)))}
+ try{return await Promise.race(jobs.map(id=>waitFor(id,seconds,undefined,combined,true)))}
  finally{ctrl.abort()}
 }

@@ -8,7 +8,8 @@ export type DiskDelta={items:[string,Uint8Array|null][],excluded?:Files['exclude
 export type VerifiedDelta=DiskDelta&{report?:Files['copy_report']};
 export type InputRef={id:string,revision:number,staged:string};
 export type DeskWork=
- |{op:'run'|'collect',q:unknown}
+ |{op:'run',q:unknown}
+ |{op:'collect',q:unknown,timed?:boolean,dispatched?:number}
  |{op:'action',q:Record<string,any>}
  |{op:'new'|'bind',q:unknown,content?:readonly Uint8Array[]}
  |{op:'download',route:string,q:any}
@@ -124,6 +125,7 @@ function pump(){
   if(!slot&&slots.size>=2)return;
   const task=pending.shift()!;
   try{
+   if(task.work.op==='collect'&&task.work.timed)task.work.dispatched=Math.floor(performance.now());
    slot??=createSlot();
    clearTimeout(slot.idle);
    slot.task=task;

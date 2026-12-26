@@ -47,6 +47,18 @@ class Sandbox(unittest.TestCase):
             self.assertNotIn('mcp_servers.box.tools.run.approval_mode', config)
             self.assertEqual(json.loads(config['mcp_servers.box.args'])[-1], '1'*32)
 
+    def test_continuous_stream_idle(self):
+        for value in (True, False, None, 'true'):
+            q = dict(model='mock')
+            if value is not None:
+                q['continuous_retry'] = value
+            args = client.arguments(q, 3000, 'offline')
+            flags = dict(args[i+1].split('=', 1) for i, key in enumerate(args) if key == '-c')
+            self.assertEqual(flags.get('model_providers.relay.stream_idle_timeout_ms'),
+                             '900000' if value is True else None)
+            for kind in ('stream', 'request'):
+                self.assertEqual(flags['model_providers.relay.'+kind+'_max_retries'], '0')
+
     def test_frozen_cli_settings(self):
         opts = dict(model_context_window=100000, model_verbosity='high',
                     model_reasoning_summary='concise', hide_agent_reasoning=True,

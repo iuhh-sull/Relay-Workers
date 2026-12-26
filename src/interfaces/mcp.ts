@@ -65,7 +65,7 @@ function constrain(schema:Input,name:string){
   case 'worker_queue':
    schema.allOf=[
     {if:{not:{required:['op'],properties:{op:{const:'jobs'}}}},then:requireFields('job_id')},
-    {if:{anyOf:[requireFields('offset'),requireFields('limit')]},then:{properties:{op:{const:'list'}}}},
+    {if:{anyOf:[requireFields('offset'),requireFields('limit')]},then:{properties:{op:{enum:['list','board']}}}},
     when('op','receipt','operation_id'),
     ...['edit','remove','clear','reorder'].map(op=>when('op',op,'operation_id','expected_version',
      ...op==='edit'?['message','message_id']:op==='remove'?['message_id']:op==='reorder'?['ids']:[]))
@@ -97,16 +97,19 @@ function describe(schema:z.ZodType,name:string):Tool['inputSchema']{
 function combine(input:Input,defaultOp?:string):Tool['inputSchema']{
  const options:Input[]|undefined=input.oneOf??input.anyOf;
  if(!options)return input as Tool['inputSchema'];
- const properties:Input={},different=new Set<string>();
- for(const row of options)for(const [name,value] of Object.entries(row.properties)){
-  if(!Object.hasOwn(properties,name))properties[name]=value;
-  else if(JSON.stringify(properties[name])!==JSON.stringify(value))different.add(name);
+ const properties:Input={},different=new Set<string>(),mergedDefs:Input={...(input.definitions??{})};
+ for(const row of options){
+  if(row.definitions)Object.assign(mergedDefs,row.definitions);
+  for(const [name,value] of Object.entries(row.properties)){
+   if(!Object.hasOwn(properties,name))properties[name]=structuredClone(value);
+   else if(JSON.stringify(properties[name])!==JSON.stringify(value))different.add(name);
+  }
  }
  for(const key of different){
   const variants=options.map(s=>s.properties[key]).filter(Boolean);
   const type=typeHint({anyOf:variants});
   const common=Object.fromEntries(Object.entries(variants[0]).filter(([key,value])=>
-   variants.every(v=>JSON.stringify(v[key])===JSON.stringify(value))));
+   variants.every(v=>JSON.stringify(v[key])===JSON.stringify(value))).map(([k,v])=>[k,structuredClone(v)]));
   properties[key]=variants.every(s=>s.const!==undefined)
    ?{type,enum:[...new Set(variants.map(s=>s.const))]}:{type,...common};
  }
@@ -136,23 +139,62 @@ function combine(input:Input,defaultOp?:string):Tool['inputSchema']{
   }
   oneOf.push(branch);
  }
- return {type:'object',properties,additionalProperties:false,oneOf,...(required.length?{required}:{})};
+ return {type:'object',properties,additionalProperties:false,oneOf,...(required.length?{required}:{}),...(Object.keys(mergedDefs).length?{definitions:mergedDefs}:{})};
+}
+
+type ToolHints={readOnlyHint:boolean,destructiveHint:boolean,idempotentHint:boolean,openWorldHint:boolean};
+function toolAnnotations(name:string):ToolHints{
+ const readOnlyLocal=new Set(['worker_wait','worker_wait_any','worker_panel','worker_list','assistant_list',
+  'assistant_capabilities','worker_status','worker_events','worker_result','worker_usage','worker_diagnostics',
+  'worker_handoff','worker_recover']);
+ if(readOnlyLocal.has(name))return {readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false};
+ if(name==='worker_discover'||name==='worker_health')
+  return {readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true};
+ if(name==='worker_inspect'||name==='worker_review'||name==='worker_verify')
+  return {readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false};
+ const destructive=new Set(['worker_collect','worker_control','worker_cancel','worker_close',
+  'worker_message','worker_queue','worker_memory',
+  'worker_admin','assistant_config','worker_permissions','worker_components','worker_images']);
+ if(destructive.has(name))
+  return {readOnlyHint:false,destructiveHint:true,idempotentHint:false,
+   openWorldHint:['worker_admin','worker_components','worker_images','worker_message'].includes(name)};
+ const external=new Set(['worker_run','worker_continue','worker_spawn','worker_batch','worker_enqueue']);
+ return {readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:external.has(name)};
 }
 
 // Reuse identical nested schemas within this tool. Keep top-level fields
 // concrete for clients that read types without resolving references.
 function compactBranches(root:Input){
+ const topRefs=new Map<string,string>();
+ for(const [key,child] of Object.entries<Input>(root.properties??{})){
+  if(!child||typeof child!=='object'||child.$ref||/[~/]/.test(key))continue;
+  const sig=JSON.stringify(child),ref='#/properties/'+encodeURIComponent(key);
+  if(sig.length>ref.length+12&&!topRefs.has(sig))topRefs.set(sig,ref);
+ }
  const seen=new Map<string,{first:Input,key?:string}>();
- const definitions:Input={};
+ const visited=new WeakSet<object>();
+ const definitions:Input={...(root.definitions??{})};
+ const nextKey=()=>{
+  let n=Object.keys(definitions).length;
+  while(Object.hasOwn(definitions,String(n)))n++;
+  return String(n);
+ };
  function visit(node:Input,replace:boolean){
-  if(!node||typeof node!=='object'||node.$ref)return;
+  if(!node||typeof node!=='object'||node.$ref||visited.has(node))return;
+  visited.add(node);
   const signature=JSON.stringify(node);
-  if(signature.length<56)return;
+  if(signature.length<28)return;
   if(replace){
+   const top=topRefs.get(signature);
+   if(top&&signature.length>top.length+12){
+    for(const key of Object.keys(node))delete node[key];
+    node.$ref=top;
+    return;
+   }
    const prior=seen.get(signature);
    if(prior){
     if(!prior.key){
-     prior.key=String(Object.keys(definitions).length);
+     prior.key=nextKey();
      definitions[prior.key]={...prior.first};
      for(const key of Object.keys(prior.first))delete prior.first[key];
      prior.first.$ref='#/definitions/'+prior.key;
@@ -168,7 +210,7 @@ function compactBranches(root:Input){
   for(const key of ['oneOf','anyOf','allOf'])
    node[key]?.forEach((child:Input)=>visit(child,true));
  }
- for(const child of Object.values<Input>(root.properties))visit(child,false);
+ for(const child of Object.values<Input>(root.properties??{}))visit(child,false);
  root.oneOf?.forEach((row:Input)=>visit(row,false));
  if(Object.keys(definitions).length)root.definitions=definitions;
 }
@@ -201,15 +243,18 @@ function intents(defs:Map<string,Definition>){
  }
  spawn('enqueue','worker_enqueue');
 
- const wait=group('worker_wait','传 job_id 等指定任务或 job_ids 等任一任务，答复只回短摘。传 after_event 只等新事件。超时不取消任务。');
+ const wait=group('worker_wait','传 job_id 等指定任务或 job_ids 等任一任务，答复只回短摘。单任务传 after_event，多任务传 after_events（每个 job_id 对应已读事件号）等新事件，不回正文。超时不取消任务。');
  wait('one','worker_wait');wait('any','worker_wait_any');
 
  const inspect=group('worker_inspect','按 view 查 status 状态、events 增量事件、result 成果、usage 用量、diagnostics 诊断、review 或 verify 核验。result 默认 240 字，按需传 offset 和 limit（最多 2000 字），续读用 answer_page.next_offset 和原 reply。source 可选 answer、partial、previous。op=record 保存报告需版本和操作编号。','view','status');
  for(const view of ['status','events','result','usage','diagnostics','review','verify'])inspect(view,'worker_'+view);
 
- const msg=group('worker_message','自动追问传 job_id、message 和 delivery=auto 即可。自动排队、唤醒、核对回执。accepted 表示送达，queued 表示后台继续。delivery=draft 只排草稿。op=receipt 用返回的 operation_id 查投递，list 按 offset 和 limit 查消息短摘，jobs 查调度，edit、remove、clear 或 reorder 调整队列。','op','send');
+ const msg=group('worker_message','自动追问传 job_id、message 和 delivery=auto 即可。自动排队、唤醒、核对回执。accepted 表示送达，queued 表示后台继续。delivery=draft 只排草稿。op=receipt 用返回的 operation_id 查投递，list 按 offset 和 limit 查消息短摘，jobs 查调度，edit、remove、clear 或 reorder 调整队列。同域项目可用 post 代 job_id 发短摘要，可选 to_job_id。board 按 job_id 和 after_cursor 查阅，不自动投递。','op','send');
  msg('send','worker_message',shape('worker_message'));
- const q=shape('worker_queue'),job={job_id:shape('worker_status').job_id};
+ const [q,post,board]=(schema('worker_queue') as z.ZodUnion<z.ZodObject[]>).options.map(s=>s.shape);
+ const job={job_id:shape('worker_status').job_id};
+ msg('post','worker_queue',post,v=>v);
+ msg('board','worker_queue',board,v=>v);
  for(const [op,fields] of Object.entries({list:{...job,offset:q.offset,limit:q.limit},receipt:{...job,operation_id:write.operation_id},jobs:{},edit:{...job,...write,message_id:q.message_id.unwrap(),message:q.message.unwrap()},
   remove:{...job,...write,message_id:q.message_id.unwrap()},clear:{...job,...write},reorder:{...job,...write,ids:q.ids.unwrap()}}))
   msg(op,'worker_queue',fields,v=>v);
@@ -272,7 +317,7 @@ export function registry(definitions:Map<string,Definition>,full:boolean){
  let tools:Tool[]|undefined;
  const build=():Tool[]=>{
   if(!groups)return [...definitions].filter(([name])=>name!=='worker_project').map(([name,d])=>{
-   const tool={name,description:d.description,inputSchema:describe(d.schema,name)};
+   const tool:Tool={name,description:d.description,inputSchema:describe(d.schema,name),annotations:toolAnnotations(name)};
    // Keep the original full-profile names. The workspace shortcut is a
    // branch of worker_spawn in both profiles, with the same strict validator.
    if(name==='worker_spawn'){
@@ -311,9 +356,9 @@ export function registry(definitions:Map<string,Definition>,full:boolean){
     props.params={type:'object',properties:fields,additionalProperties:false};
    }
    if(name==='worker_inspect')inputSchema.allOf=inspection;
-   if(name==='worker_spawn'||name==='worker_admin')compactBranches(inputSchema);
+   compactBranches(inputSchema);
    if(d.key&&d.initial)(inputSchema.properties as Input)[d.key].default=d.initial;
-   return {name,description:d.description,inputSchema};
+   return {name,description:d.description,inputSchema,annotations:toolAnnotations(name)};
   });
  };
  function resolve(name:string,raw:Input){

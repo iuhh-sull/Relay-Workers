@@ -5,10 +5,11 @@ import {readRetryFields,retryFields,updateRetryFields,type RetrySettings} from '
 
 const switches={
  enabled:'Relay 自动压缩',interactions:'按交互项触发',tokens:'按上下文占用触发',provider:'按站点剩余轮次触发',
- idle:'空闲自动休眠',periodic:'定期保存检查点',fallback:'压缩失败后同站接续',prepare:'准备交接材料',remind:'提醒接续',verify:'核对交接材料'
+ idle:'空闲自动休眠',periodic:'定期保存检查点',stuck_detection:'卡死自动检测（零进展软暂停）',fallback:'压缩失败后同站接续',prepare:'准备交接材料',remind:'提醒接续',verify:'核对交接材料'
 }
 const limits={
  idle_minutes:['空闲分钟数',1,10000],checkpoint_every:['每隔多少交互项保存',1,10000],
+ stuck_threshold:['卡死判定阈值（连续重复次数）',3,20],
  threshold:['交互项阈值',1,10000],token_ratio:['占用比例',0.01,1],provider_reserve:['预留站点轮次',0,10000],
  prepare_at:['准备时的交互项数',1,10000],remind_at:['提醒时的交互项数',1,10000],verify_at:['核对时的交互项数',1,10000],
  native_tokens:['自定义 Token 阈值',1,100000000],native_post_turn_percent:['答复后压缩比例（%）',0,100]
@@ -34,7 +35,7 @@ function follows(layer:Layer,key:string,base:Data){
 }
 function placeholder(key:Limit,base:Data){
  if(typeof base[key]==='number')return String(base[key])
- return ({idle_minutes:'10',checkpoint_every:'15',prepare_at:'交互项阈值 − 15',remind_at:'交互项阈值 − 10',verify_at:'交互项阈值 − 5',
+ return ({idle_minutes:'10',checkpoint_every:'15',stuck_threshold:'4',prepare_at:'交互项阈值 − 15',remind_at:'交互项阈值 − 10',verify_at:'交互项阈值 − 5',
   native_tokens:'1 至 100000000',native_post_turn_percent:'0 至 100',token_ratio:'0.01 至 1',
   provider_reserve:'0 至 10000',threshold:'1 至 10000'})[key]
 }
@@ -73,9 +74,9 @@ export function continuityFields(layer:Layer,inherited?:unknown,overrides?:unkno
   '<details><summary>交接准备与提醒</summary>'+
   '<small>可分别指定交互项数。未设定时，依次在交互项阈值前 15、10、5 项处理。</small>'+
   pair('prepare','prepare_at')+pair('remind','remind_at')+pair('verify','verify_at')+'</details>'+
-  '<details><summary>休眠与检查点</summary>'+
-  '<small>独立于压缩。关闭定期保存后，答复、工具结果和关键状态仍会保存。</small>'+
-  pair('idle','idle_minutes')+pair('periodic','checkpoint_every')+'</details>'+
+  '<details><summary>休眠、检查点与卡死检测</summary>'+
+  '<small>独立于压缩，绝不做 Token 硬截断。卡死检测仅在连续零进展重复失败或空转时提示并软暂停，保留完整终端与副本。</small>'+
+  pair('idle','idle_minutes')+pair('periodic','checkpoint_every')+pair('stuck_detection','stuck_threshold')+'</details>'+
   '<h3>Codex 原生自动压缩</h3><div class="grid">'+choose('native')+number('native_tokens')+'</div>'+
   '<small>原生阈值还受模型上下文 90% 的上限约束。设为 0 不能关闭原生自动压缩。</small>'+
   '<details><summary>原生计数范围与答复后压缩</summary><div class="grid">'+choose('native_scope')+number('native_post_turn_percent')+'</div>'+

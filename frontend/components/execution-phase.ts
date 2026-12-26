@@ -8,7 +8,8 @@ const tr=(zh:string,en:string)=>locale()==='zh'?zh:en
 const names:Record<Phase,[string,string]>={
  starting:['正在启动终端','Starting the terminal'],
  preparing:['正在准备工作区','Preparing workspace'],
- queued:['等待可用席位','Waiting for capacity'],
+ waking:['消息已排队，等待唤醒终端','Message queued, waiting for the terminal to wake'],
+ queued:['排队中，等待可用席位','Queued, waiting for capacity'],
  approval:['等待授权','Waiting for approval'],
  input:['等待你的输入','Waiting for your input'],
  network:['等待站点响应','Waiting for a response'],
@@ -20,8 +21,8 @@ const names:Record<Phase,[string,string]>={
  tools:['正在执行工具','Running tools'],
  receipts:['等待工具或子代理回执','Waiting for tools or subagents'],
  handoff:['正在切换会话','Switching sessions'],
- collecting:['正在回收成果','Collecting results'],
- waiting:['等待下一步','Waiting for the next step'],
+ collecting:['正在回收成果并核对写回','Collecting results and checking writeback'],
+ waiting:['执行中，等待下一步','Running, waiting for the next step'],
  offline:['终端已离线','Terminal disconnected']
 }
 export function costLabel(charges:unknown){
@@ -45,15 +46,21 @@ export function executionPhase(d:Detail):string{
  const kind=active&&d.command_review?.pending?'approval':active&&v.kind
  const label=kind&&Object.hasOwn(names,kind)?tr(...names[kind]):''
  const stamp=v.signal_at&&label?new Date(v.signal_at).toLocaleTimeString(locale()==='zh'?'zh-CN':'en-US',{hour12:false}):''
+ const next=kind==='retry'&&v.next_retry_at?new Date(v.next_retry_at).toLocaleTimeString(locale()==='zh'?'zh-CN':'en-US',{hour12:false}):''
  const state=label?'<div class="rwPhaseState"><strong role="status">'+e(label)+'</strong>'+
+   (next?'<small>'+tr('下次重试 ','Next retry ')+e(next)+'</small>':'')+
    (stamp?'<small>'+tr('上次信号 ','Last signal ')+e(stamp)+'</small>':'')+'</div>':''
  const stale=active&&v.unresponsive?'<p class="alert">'+tr('终端轮询超时，可能停滞。请核对终端和日志。',
    'Terminal poll timed out. Check the terminal and logs for a possible stall.')+'</p>':''
  if(d.status==='awaiting_confirmation'||d.status==='queued'&&!v.total_tokens)return state
  const effort=d.usage.effort??d.usage.sent_effort
+ const cacheRate=typeof v.cache_hit_ratio==='number'&&Number.isFinite(v.cache_hit_ratio)
+   ?(v.cache_hit_ratio*100).toFixed(1)+'%':undefined
  return '<div class="rwPhase">'+state+stale+
    '<small data-user-content>'+e([d.model,effort].filter(Boolean).join(' · '))+'</small>'+
    tokens(tr('最近一次主请求的上下文','Last main request context'),v.context_tokens,v.context_limit)+
    tokens(tr('累计 Token','Total tokens'),v.total_tokens,d.task_scope?.token_budget)+
+   (v.non_cached_tokens!==undefined?resourceBar(tr('非缓存 Token','Non-cached tokens'),
+     fmt(v.non_cached_tokens)+(cacheRate?' · '+tr('缓存命中 ','Cache ')+cacheRate:'')):'')+
    '<small>'+tr('费用 · 已上报小计','Reported charges')+'</small><strong>'+e(costLabel(v.charges))+'</strong></div>'
 }

@@ -8,6 +8,8 @@ import {enforceCeiling} from '../permissions/assistant.js';
 import {pendingAutoStart,queueAutoStart} from '../permissions/auto-start.js';
 import {projectAlias,workspace,projectFiles,type Workspace} from '../permissions/workspaces.js';
 import {reviewItems} from '../permissions/copy-report.js';
+import {applyRemembered} from './review-delegation.js';
+import {verifyMaskedCapacity} from './copy-review.js';
 import {reviewInherited} from '../permissions/bundle.js';
 import {manifestOf,previewHash} from '../permissions/copy-filter.js';
 import {access} from '../permissions/task.js';
@@ -22,6 +24,7 @@ import {localWorkspace as saveWorkspace} from './workspaces.js';
 const selected=jobInput.shape.selected_files.unwrap().element;
 export const runSchema=z.strictObject({
  ...projectRequest,
+ mask_sensitive:z.literal(true).optional().describe('按本机授权对动态目录的可识别凭据脱敏，无法处理时仍需本人核对'),
  selected_files:z.array(z.union([selected,z.string().min(1).max(200)])).min(1).max(20000).optional(),
  inherit_from:z.uuid().optional(),classification:z.enum(['sanitized','public','approved-copy']).optional(),
  operation_id:z.string().trim().min(1).max(128).optional(),expected_version:z.literal(0).optional(),
@@ -42,7 +45,8 @@ export function prepareRun(input:unknown){
    auto_start_requested:current.status==='awaiting_confirmation'&&pendingAutoStart(current.id)};
  }
  if(prior)return replay(prior);
- const {inherit_from,classification,...rawValues}=payload;
+ const {inherit_from,classification,mask_sensitive,...rawValues}=payload;
+ if(mask_sensitive&&(!rawValues.bundle||inherit_from||rawValues.selected_files||rawValues.folder))fail('主端代脱敏仅支持已有动态目录的 bundle');
  const bundleHint=rawValues.bundle??(rawValues.folder?projectAlias(path.resolve(rawValues.folder)):undefined);
  const known=bundleHint?workspace(bundleHint):undefined;
  const sites=Object.keys(config.providers).filter(name=>config.providers[name].backend==='codex');
@@ -70,7 +74,7 @@ export function prepareRun(input:unknown){
   }
   if(!values.provider||!classification||classification==='approved-copy')
    fail('请传 bundle、inherit_from 或 folder 与 provider。纯文本需 provider 和 classification=public 或 sanitized');
-  if(values.preset||values.access||values.selected_files||values.mode||values.public_search||values.network==='public-search'||values.capacity||values.persistent||values.include||values.ignore||values.lock_manifest)
+  if(values.preset||values.access||values.selected_files||values.mode||values.public_search||values.network==='public-search'||values.capacity||values.persistent||values.include||values.ignore||values.lock_manifest||values.trust_instructions!==undefined)
    fail('文件权限、持久任务及搜索请使用已授权项目');
   const {provider,approved_providers=[provider],expected_destination,...fields}=values;
   const cfg=config.providers[provider];
@@ -103,12 +107,12 @@ export function prepareRun(input:unknown){
    op:'save',folder:values.folder,bundle:proposal.bundle,provider,assistant_id:job.assistant_id??'default',
    access:proposal.access,mode:values.mode??proposal.mode,
    compute:proposal.compute,persistent_default:values.preset==='all_allow'&&job.persistent!==false||undefined,public_search:proposal.public_search,capacity:proposal.capacity??largeCapacity,file_scope:proposal.selected_files?.map(item=>item.file),
-   include_skills:true,trust_instructions:true,notes:[],include:proposal.include,lock_manifest:proposal.lock_manifest,ignore:proposal.ignore??'',destination:destination(cfg),
+   include_skills:true,trust_instructions:proposal.trust_instructions??true,notes:[],include:proposal.include,lock_manifest:proposal.lock_manifest,ignore:proposal.ignore??'',destination:destination(cfg),
    task:values.task,persistent:job.persistent,retry_mode:values.retry_mode,model:values.model,effort:values.effort,
    role:values.role,timeout:values.timeout,max_turns:values.max_turns,token_reservation:values.token_reservation,token_budget:values.token_budget,
    expected_version:0,operation_id:randomUUID()
   },{domain,operation_id,payload,selected:proposal.selected_files});
-  if(saved.review_required)return waitForReview(proposal,saved.review_required);
+  if(saved.review_required)return waitForReview({...proposal,trust_instructions:proposal.trust_instructions??true},saved.review_required);
   if(typeof saved.job_id!=='string')fail('项目已配置，但任务尚未创建，请继续使用同一项目名称');
   copyProgress('snapshot',saved.count,saved.bytes);
   return {...saved,operation_id,project_configured:true,project_proposed:false,
@@ -121,12 +125,13 @@ export function prepareRun(input:unknown){
  copyProgress('scan');
  const files=inherit_from?inheritedFiles(inherit_from,job):before?projectFiles(before,job,config.providers[job.provider],true):inputs(job);
  if(inherit_from)reviewInherited(files);
+ else if(before&&!job.selected_files&&applyRemembered(before,files,mask_sensitive).size)verifyMaskedCapacity(files,before.capacity);
  if(before&&reviewItems(files).length){
   const proof=inherit_from?inheritanceProof(files):undefined;
   const inherit=proof?{id:proof.source_id,reply:proof.source_reply,manifest:proof.source_manifest,
    digest:previewHash(manifestOf(files))}:undefined;
-  const {folder,bundle,access,mode,capacity,include,ignore,lock_manifest,compute,public_search}=before;
-  return waitForReview({folder,bundle,access,mode,capacity,include,ignore,lock_manifest,compute,public_search,
+  const {folder,bundle,access,mode,capacity,include,ignore,lock_manifest,compute,public_search,trust_instructions}=before;
+  return waitForReview({folder,bundle,access,mode,capacity,include,ignore,lock_manifest,compute,public_search,trust_instructions,
    selected_files:job.selected_files??(proof?.scope?[...files.keys()].map(file=>({file})):undefined)},reviewItems(files).length,before,inherit);
  }
  const entry=prepareJob(job_id,job,job.provider,files);

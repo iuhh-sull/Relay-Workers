@@ -140,13 +140,36 @@ test('迁移等待已开始的调度，拒绝并发切换与文件任务，失�
   import {isMainThread} from 'node:worker_threads'
   import {serveDeskIO} from './src/application/desk-worker.js'
   if(!isMainThread)serveDeskIO()
+  export {collectTask} from './src/interfaces/workflow.js'
+  export {agentFeedback} from './src/interfaces/feedback.js'
   export {enableDeskIO,closeIdleWorkers,deskIO,diskBusy,withStorageChange} from './src/runtime/desk-io.js'
   export {migrationActive} from './src/application/storage.js'
  `)
  const {api}=f
  t.after(async()=>{await api.closeIdleWorkers();f.close()})
- api.enableDeskIO(new URL(f.url))
  const job_id=f.make().id
+ const replay={job_id,op:'inspect',operation_id:'timing-replay-1'}
+ const receipt=async()=>{
+  const {timing_ms,...value}=await api.collectTask(replay)
+  assert.equal(value.original_receipt,undefined)
+  return JSON.parse(JSON.stringify(value))
+ }
+ const inspectTimes=async()=>{
+  const args={job_id,op:'inspect'}
+  const out=api.agentFeedback('worker_collect',await api.collectTask(args),args)
+  assert.equal(out.job_id,job_id)
+  const t=out.timing_ms
+  assert.deepEqual(Object.keys(t).sort(),['collect','queue','sync','total','worker'])
+  assert.ok(Object.values(t).every(n=>Number.isSafeInteger(n)&&n>=0))
+  assert.ok(t.total>=t.queue+t.worker+t.sync+t.collect)
+  return t
+ }
+ const firstReceipt=await receipt()
+ const direct=await inspectTimes()
+ assert.equal(direct.queue+direct.worker+direct.sync,0)
+ api.enableDeskIO(new URL(f.url))
+ assert.deepEqual(await receipt(),firstReceipt)
+ await Promise.all([inspectTimes(),inspectTimes(),inspectTimes()])
  const inspect=()=>api.deskIO({op:'collect',q:{job_id,op:'inspect'}})
  // Start both in one event-loop turn, before the worker can reply.
  const tick=api.deskIO({op:'schedule'})

@@ -14,7 +14,9 @@ const input=z.strictObject({...base,
  version:z.int().nonnegative().optional(),fromVersion:z.int().nonnegative().optional(),
  project_id:projectId.optional(),project_version:z.int().nonnegative().optional(),
  expectedProjectVersion:z.int().nonnegative().optional(),
- from:assistantId.optional(),cliVersion:z.string().optional()
+ from:assistantId.optional(),cliVersion:z.string().optional(),
+ detail:z.enum(['summary','full']).optional(),only_active:z.boolean().optional(),
+ query:z.string().min(1).max(128).optional(),offset:z.int().nonnegative().optional(),limit:z.int().min(1).max(200).optional()
 });
 function diff(left:Values,right:Values){
  return [...new Set([...Object.keys(left),...Object.keys(right)])].filter(k=>!isDeepStrictEqual(left[k],right[k]))
@@ -92,7 +94,9 @@ function service(request:unknown,local:boolean){
   const r=current<Layers>('config',assistant_id,{});
   return {assistant_id,version:r.version,projects,legacy_values:defaults(r.data).legacy?r.data.project:undefined};
  }
- if(op==='catalog')return catalog();
+ if(op==='catalog')return catalog(local?undefined:{
+  detail:v.detail,only_active:v.only_active,query:v.query,offset:v.offset,limit:v.limit
+ });
  if(op==='list'){
   const assistants=records<Layers>('config').map(({assistant_id,version,at,data})=>{
    const {model,model_reasoning_effort:effort}=merge(defaults(data).safe).values;

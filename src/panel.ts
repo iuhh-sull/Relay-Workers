@@ -16,6 +16,7 @@ import {syncRegisteredSites} from './config/registered.js';
 import {requestStop} from './orchestration/control.js';
 import {terminalSocket,terminalSize,terminalInput} from './terminal/socket.js';
 import {createServer} from 'node:http';
+import {connect} from 'node:net';
 import {randomBytes,randomUUID} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -32,7 +33,7 @@ import {liveDetail,previewDelta} from './application/live-detail.js';
 import {executionPhase} from './runtime/execution-phase.js';
 import {listJobs,describe,deskAction,changedJobs} from './application/workbench.js';
 import {historyVersion} from './storage/history.js';
-import {store} from './storage/database.js';
+import {store,transaction} from './storage/database.js';
 import {startMonitoring} from './diagnostics/monitor.js';
 import {DeskSession} from './application/delivery.js';
 import {previousAgentMessage,requestAgentMessage,takeAgentMessages} from './application/agent-message.js';
@@ -49,7 +50,7 @@ const archive=(pid:number)=>path.join(state,'desk-'+pid+'.json');
 function discover(file=address){
  try{
   const v=JSON.parse(fs.readFileSync(file,'utf8'));
-  if(!Number.isInteger(v.port)||!Number.isInteger(v.pid)||v.port<1024||v.port>65535||!UUID.test(v.instance))return;
+  if(!Number.isInteger(v.port)||!Number.isSafeInteger(v.pid)||v.pid<1||v.port<1024||v.port>65535||!UUID.test(v.instance))return;
   process.kill(v.pid,0);return v
  }catch{return}
 }
@@ -62,6 +63,26 @@ function owner(r:ReturnType<typeof read>){
 }
 const urlFor=(d:{port:number,instance:string},id?:string)=>'http://127.0.0.1:'+d.port+'/w/'+d.instance+'/'+(id?'#'+id:'');
 const current=()=>{const d=discover();return d?.protocol===protocol?d:undefined};
+// Probe only when discovering/starting a desk. A recycled PID can pass
+// kill(0). Send no instance ID or cookie to a possibly unrelated listener.
+// A busy desk or a local socket error is not proof that the owner died.
+function refused(port:number){
+ return new Promise<boolean>(resolve=>{
+  const socket=connect({host:'127.0.0.1',port});
+  function finish(dead:boolean){socket.destroy();resolve(dead)}
+  socket.setTimeout(350,()=>finish(false));
+  socket.once('connect',()=>finish(false));
+  socket.once('error',e=>finish((e as NodeJS.ErrnoException).code==='ECONNREFUSED'));
+ });
+}
+async function reachable(){
+ const d=current();
+ if(!d)return;
+ const dead=await refused(d.port);
+ const now=current();
+ if(now?.instance!==d.instance)return now;
+ if(!dead)return now;
+}
 function earlierDesk(r:ReturnType<typeof read>){
  const d=owner(r);
  return d&&Number.isInteger(d.protocol)&&d.protocol>=30&&d.protocol<protocol&&canUpgrade(r);
@@ -70,8 +91,11 @@ let launching:Promise<void>|undefined;
 let starting:ReturnType<typeof spawn>|undefined;
 export async function panel(id?:string){
  fs.mkdirSync(state,{recursive:true,mode:0o700});
- if(id){const r=read(id),d=owner(r);if(d&&!earlierDesk(r))return urlFor(d,id)}
- if(!current()){
+ if(id){
+  const r=read(id),d=owner(r);
+  if(d&&!earlierDesk(r)&&!await refused(d.port)&&owner(read(id))?.instance===d.instance)return urlFor(d,id);
+ }
+ if(!await reachable()){
   if(!launching)launching=(async()=>{
    // A slow start can outlive the request. Reuse that child on the next
    // readiness check rather than starting another desk for the same data.
@@ -83,16 +107,17 @@ export async function panel(id?:string){
     c.once('error',release);c.once('exit',release);c.unref();
    }
    const deadline=performance.now()+20000;
-   while(!current()&&performance.now()<deadline){
+   let available;
+   while(!(available=await reachable())&&performance.now()<deadline){
     if(starting!==c&&c.exitCode!==0)break;
     await delay(100);
    }
-   if(current()){if(starting===c)starting=undefined}
+   if(available){if(starting===c)starting=undefined}
    else if(starting===c)fail('工作台仍在启动，请稍后重新打开工作台，无需重复派单');
   })().finally(()=>{launching=undefined});
   await launching;
  }
- const d=current();if(!d)fail('工作台启动失败，可用 manage.ps1 Resume 打开本机终端');
+ const d=await reachable();if(!d)fail('工作台启动失败，可用 manage.ps1 Resume 打开本机终端');
  return urlFor(d,id)
 }
 export function stopPanel(){/* Independent panel lifetime. */}
@@ -124,14 +149,38 @@ export async function followProject(id:string,message:string,operation?:string,e
   ...('message_id' in receipt&&receipt.message_id?{project_sync:messageSyncResult(id,receipt.message_id)}:{}),
   event:receipt.version,panel:urlFor(desk,id)};
 }
+function acquireStart(lock:string){
+ const claim=()=>{
+  try{fs.writeFileSync(lock,String(process.pid),{flag:'wx'});return true}
+  catch(e){if((e as NodeJS.ErrnoException).code!=='EEXIST')throw e;return false}
+ };
+ if(claim())return true;
+ // Serialize stale lock recovery across processes. Re-read *inside* the
+ // transaction so that two contenders cannot unlink each other's new lock.
+ return transaction(()=>{
+  let pid:number,age:number;
+  try{
+   pid=Number(fs.readFileSync(lock,'utf8'));
+   age=Date.now()-fs.statSync(lock).mtimeMs;
+  }catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return claim();throw e}
+  // Retain the existing expiry for malformed locks and recycled PIDs.
+  if(age<20000){
+   if(!Number.isSafeInteger(pid)||pid<1||pid===process.pid)return false;
+   try{process.kill(pid,0);return false}
+   catch(e){if((e as NodeJS.ErrnoException).code!=='ESRCH')return false}
+  }
+  fs.unlinkSync(lock);
+  return claim();
+ });
+}
 export async function serveDesk(){
- if(current())return;
+ if(await reachable())return;
  fs.mkdirSync(state,{recursive:true});
  const lock=path.join(state,'desk-start.lock');
- try{fs.writeFileSync(lock,String(process.pid),{flag:'wx'})}catch{
-  if(Date.now()-fs.statSync(lock).mtimeMs<20000)return;
-  fs.unlinkSync(lock);fs.writeFileSync(lock,String(process.pid),{flag:'wx'})
- }
+ if(!acquireStart(lock))return;
+ // Another launcher may have published a new marker during our probe.
+ const stale=current();
+ if(stale&&!await refused(stale.port)){fs.unlinkSync(lock);return}
  const instance=randomUUID(),base='/w/'+instance+'/',cookie=randomBytes(24).toString('hex');
  let origin='',last=Date.now();
  const staticFiles:Record<string,string>={'index.html':'text/html','style.css':'text/css','terminal.css':'text/css','terminal.js':'text/javascript','fit.js':'text/javascript','app.js':'text/javascript'};
@@ -364,9 +413,12 @@ export async function serveDesk(){
   const a=server.address();if(!a||typeof a==='string')fail('本机工作台启动失败');
   origin='http://127.0.0.1:'+a.port;
   // Upgrade without terminating interactive sessions still owned by the old process.
+  // A slow launcher may no longer own the lock after the expiry window.
+  try{if(fs.readFileSync(lock,'utf8')!==String(process.pid)){server.close();return}}
+  catch{server.close();return}
   const older=discover();
-  if(older?.protocol===protocol){fs.unlinkSync(lock);server.close();return}
-  if(older)fs.writeFileSync(archive(older.pid),JSON.stringify(older));
+  if(older?.protocol===protocol&&older.instance!==stale?.instance){fs.unlinkSync(lock);server.close();return}
+  if(older&&older.protocol!==protocol)fs.writeFileSync(archive(older.pid),JSON.stringify(older));
   server.once('close',startMonitoring());
   const tmp=address+'.'+instance+'.tmp';
   fs.writeFileSync(tmp,JSON.stringify({instance,pid:process.pid,port:a.port,protocol,entry:path.join(root,serverFile)}));
