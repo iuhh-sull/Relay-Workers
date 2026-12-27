@@ -243,17 +243,18 @@ function intents(defs:Map<string,Definition>){
  }
  spawn('enqueue','worker_enqueue');
 
- const wait=group('worker_wait','传 job_id 等指定任务或 job_ids 等任一任务，答复只回短摘。单任务传 after_event，多任务传 after_events（每个 job_id 对应已读事件号）等新事件，不回正文。超时不取消任务。');
+ const wait=group('worker_wait','传 job_id 等指定任务或 job_ids 等任一任务，答复只回短摘。单任务传 after_event，多任务传 after_events（每项已读事件号）等新事件，不回正文。also_ready 提示其他已就绪或有新事件的任务，逐项核对并按各自 last_event 续读。超时不取消任务。');
  wait('one','worker_wait');wait('any','worker_wait_any');
 
  const inspect=group('worker_inspect','按 view 查 status 状态、events 增量事件、result 成果、usage 用量、diagnostics 诊断、review 或 verify 核验。result 默认 240 字，按需传 offset 和 limit（最多 2000 字），续读用 answer_page.next_offset 和原 reply。source 可选 answer、partial、previous。op=record 保存报告需版本和操作编号。','view','status');
  for(const view of ['status','events','result','usage','diagnostics','review','verify'])inspect(view,'worker_'+view);
 
- const msg=group('worker_message','自动追问传 job_id、message 和 delivery=auto 即可。自动排队、唤醒、核对回执。accepted 表示送达，queued 表示后台继续。delivery=draft 只排草稿。op=receipt 用返回的 operation_id 查投递，list 按 offset 和 limit 查消息短摘，jobs 查调度，edit、remove、clear 或 reorder 调整队列。同域项目可用 post 代 job_id 发短摘要，可选 to_job_id。board 按 job_id 和 after_cursor 查阅，不自动投递。','op','send');
+ const msg=group('worker_message','自动追问传 job_id、message 和 delivery=auto 即可。自动排队、唤醒、核对回执。accepted 表示送达，queued 表示后台继续。delivery=draft 只排草稿。op=receipt 用返回的 operation_id 查投递，list 按 offset 和 limit 查消息短摘，jobs 查调度，edit、remove、clear 或 reorder 调整队列。同域项目可用 post 代 job_id 发短摘要，可选 to_job_id。post_many 用 to_job_ids 定向给 2–8 个任务。board 按 job_id 和 after_cursor 查阅，不自动投递。','op','send');
  msg('send','worker_message',shape('worker_message'));
- const [q,post,board]=(schema('worker_queue') as z.ZodUnion<z.ZodObject[]>).options.map(s=>s.shape);
+ const [q,post,many,board]=(schema('worker_queue') as z.ZodUnion<z.ZodObject[]>).options.map(s=>s.shape);
  const job={job_id:shape('worker_status').job_id};
  msg('post','worker_queue',post,v=>v);
+ msg('post_many','worker_queue',many,v=>v);
  msg('board','worker_queue',board,v=>v);
  for(const [op,fields] of Object.entries({list:{...job,offset:q.offset,limit:q.limit},receipt:{...job,operation_id:write.operation_id},jobs:{},edit:{...job,...write,message_id:q.message_id.unwrap(),message:q.message.unwrap()},
   remove:{...job,...write,message_id:q.message_id.unwrap()},clear:{...job,...write},reorder:{...job,...write,ids:q.ids.unwrap()}}))

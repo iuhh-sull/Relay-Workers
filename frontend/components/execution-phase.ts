@@ -1,4 +1,4 @@
-import type {Phase} from '../../shared/execution-phase.js'
+import type {ExecutionPhase,Phase} from '../../shared/execution-phase.js'
 import {locale} from './i18n.js'
 import {escapeHTML as e} from './readable.js'
 import type {Detail} from './protocol.js'
@@ -25,6 +25,16 @@ const names:Record<Phase,[string,string]>={
  waiting:['执行中，等待下一步','Running, waiting for the next step'],
  offline:['终端已离线','Terminal disconnected']
 }
+function retryLabel(v:ExecutionPhase){
+ const scope=v.retry_scope==='site'?tr('站点','Site'):v.retry_scope==='model'?tr('模型','Model'):
+  v.retry_scope==='request'?tr('本次请求','Request'):''
+ const cause=v.retry_cause==='backoff'?tr('退避后自动重试','Automatic retry after backoff'):
+  v.retry_cause==='retry_after'?tr('等待服务端指定的重试时间','Waiting for the server’s retry time'):
+  v.retry_cause==='cooldown'?tr('冷却后自动重试','Automatic retry after cooldown'):
+  v.retry_cause==='probe'?tr('等待恢复探测结果','Waiting for the recovery probe'):
+  v.retry_cause==='window'?tr('等待限流窗口释放','Waiting for the rate limit window to reset'):''
+ return [scope,cause||tr(...names.retry)].filter(Boolean).join(' · ')
+}
 export function costLabel(charges:unknown){
  const values=Array.isArray(charges)?charges.flatMap(v=>{
   if(typeof v?.currency!=='string'||!/^([A-Z]{3})$/.test(v.currency)||
@@ -44,9 +54,9 @@ export function executionPhase(d:Detail):string{
  if(!v||d.demo||d.legacy)return ''
  const active=d.status!=='cancelled'&&!d.paused&&d.status!=='paused'
  const kind=active&&d.command_review?.pending?'approval':active&&v.kind
- const label=kind&&Object.hasOwn(names,kind)?tr(...names[kind]):''
+ const label=kind==='retry'?retryLabel(v):kind&&Object.hasOwn(names,kind)?tr(...names[kind]):''
  const stamp=v.signal_at&&label?new Date(v.signal_at).toLocaleTimeString(locale()==='zh'?'zh-CN':'en-US',{hour12:false}):''
- const next=kind==='retry'&&v.next_retry_at?new Date(v.next_retry_at).toLocaleTimeString(locale()==='zh'?'zh-CN':'en-US',{hour12:false}):''
+ const next=kind==='retry'&&v.retry_cause!=='probe'&&v.next_retry_at?new Date(v.next_retry_at).toLocaleTimeString(locale()==='zh'?'zh-CN':'en-US',{hour12:false}):''
  const state=label?'<div class="rwPhaseState"><strong role="status">'+e(label)+'</strong>'+
    (next?'<small>'+tr('下次重试 ','Next retry ')+e(next)+'</small>':'')+
    (stamp?'<small>'+tr('上次信号 ','Last signal ')+e(stamp)+'</small>':'')+'</div>':''

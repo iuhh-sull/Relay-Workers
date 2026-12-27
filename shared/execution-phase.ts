@@ -6,6 +6,8 @@ export type Phase=ResponsePhase|'starting'|'queued'|'approval'|'tools'|'receipts
 export type Charge={currency:string,amount:number,receipts:number}
 export type ExecutionPhase={
  kind?:Phase,next_retry_at?:number,signal_at?:number,unresponsive?:boolean,
+ retry_scope?:'request'|'site'|'model',
+ retry_cause?:'backoff'|'retry_after'|'cooldown'|'probe'|'window',
  context_tokens?:number,context_limit?:number,total_tokens?:number,
  non_cached_tokens?:number,cache_hit_ratio?:number,
  charges?:Charge[]

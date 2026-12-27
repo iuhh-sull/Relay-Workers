@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
-import {fail} from '../core/errors.js';
+import {fail,WorkerError} from '../core/errors.js';
 import {activeIssue} from '../permissions/active.js';
 import {allowedTools} from '../permissions/live-tools.js';
 import {checkText} from '../permissions/material.js';
@@ -19,11 +19,33 @@ export const postNote=z.strictObject({
  kind:z.enum(['progress','question','handoff','done']),
  summary:z.string().min(1).max(240),operation_id:z.string().trim().min(1).max(128)
 });
+export const postMany=postNote.omit({to_job_id:true}).extend({
+ op:z.literal('post_many'),
+ to_job_ids:z.array(job).min(2).max(8).refine(ids=>new Set(ids).size===ids.length,'接收任务不能重复')
+  .meta({uniqueItems:true})
+});
 export const readBoard=z.strictObject({
  op:z.literal('board'),job_id:job,after_cursor:z.int().nonnegative().optional(),limit:z.int().min(1).max(50).optional()
 });
+const boardRequest=z.discriminatedUnion('op',[postNote,postMany,readBoard]);
 const trust={content_trust:'untrusted_worker_output' as const};
 const unavailable='仅同一有效自动工作区、相同权限的整目录任务可使用协作板';
+
+class BoardUnavailable extends WorkerError {}
+const localRead=readBoard.omit({op:true});
+export function localProjectBoard(raw:unknown){
+ const input=localRead.parse(raw);
+ try{
+  const page=projectBoard({...input,op:'board'});
+  if(!('items' in page))fail('协作板读取失败');
+  const items=page.items.map(({from_job_id,to_job_id,kind,summary,at})=>
+   ({from_job_id,...to_job_id?{to_job_id}:{},kind,summary,at}));
+  return {available:true,items,next_cursor:page.next_cursor,has_more:page.has_more,...trust};
+ }catch(error){
+  if(error instanceof BoardUnavailable)return {available:false};
+  throw error;
+ }
+}
 
 // Only the trusted host publishes notes. Neither a user-supplied bundle nor a
 // project label grants access. Derive the audience from the live task again
@@ -48,23 +70,34 @@ function audience(s:Store,id:string){
 const label=(channel:string,id:string,from:string,to:string|null)=>JSON.stringify(['note',channel,id,from,to]);
 
 export function projectBoard(raw:Record<string,unknown>){
- const q=raw.op==='post'?postNote.parse(raw):readBoard.parse(raw);
- if(q.op==='post'){
+ const q=boardRequest.parse(raw);
+ if(q.op!=='board'){
   if(!q.summary.trim()||/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(q.summary))fail('摘要须为单行纯文本');
   checkText(q.summary);
   checkText(q.summary.normalize('NFKC'));
  }
  return transaction(s=>{
   const {db,vault}=s,actor=q.job_id;
-  const {channel,bundle}=audience(s,actor)??fail(unavailable);
-  if(q.op==='post'){
-   const to=q.to_job_id??null;
-   if(to&&(to===actor||audience(s,to)?.channel!==channel))fail(unavailable);
-   return once(s,actor,q.operation_id,['post',channel,q],()=>{
-    const id=randomUUID(),body=vault.seal(label(channel,id,actor,to),{kind:q.kind,summary:q.summary,at:Date.now()});
-    const row=db.prepare('INSERT INTO project_notes(id,channel,sender,recipient,body) VALUES(?,?,?,?,?)')
-     .run(id,channel,actor,to,body);
-    return {id,cursor:Number(row.lastInsertRowid),...trust};
+  const memberInfo=audience(s,actor);
+  if(!memberInfo)throw new BoardUnavailable(unavailable);
+  const {channel,bundle}=memberInfo;
+  if(q.op!=='board'){
+   // Recheck the whole audience before returning even a cached receipt.
+   const targets=q.op==='post_many'?q.to_job_ids:[q.to_job_id??null];
+   for(const to of targets){
+    if(to&&(to===actor||audience(s,to)?.channel!==channel))fail(unavailable);
+   }
+   return once(s,actor,q.operation_id,[q.op,channel,q],()=>{
+    const insert=db.prepare('INSERT INTO project_notes(id,channel,sender,recipient,body) VALUES(?,?,?,?,?)');
+    const at=Date.now();
+    const publish=(to:string|null)=>{
+     const id=randomUUID(),body=vault.seal(label(channel,id,actor,to),{kind:q.kind,summary:q.summary,at});
+     const row=insert.run(id,channel,actor,to,body);
+     return {id,cursor:Number(row.lastInsertRowid)};
+    };
+    if(q.op==='post')return {...publish(q.to_job_id??null),...trust};
+    const receipts=q.to_job_ids.map(to_job_id=>({to_job_id,...publish(to_job_id)}));
+    return {receipts,...trust};
    });
   }
 

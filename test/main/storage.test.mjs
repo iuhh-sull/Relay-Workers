@@ -168,7 +168,28 @@ test('迁移等待已开始的调度，拒绝并发切换与文件任务，失�
  const direct=await inspectTimes()
  assert.equal(direct.queue+direct.worker+direct.sync,0)
  api.enableDeskIO(new URL(f.url))
- assert.deepEqual(await receipt(),firstReceipt)
+ const summary=inspectTimes()
+ assert.equal(api.diskBusy(),false,'读取无项目的摘要无需后台线程')
+ assert.equal((await summary).worker,0)
+ const page=await api.collectTask({job_id,op:'inspect',offset:2,limit:1})
+ assert.equal(page.offset,2)
+ assert.deepEqual(page.items,[])
+ await assert.rejects(api.collectTask({job_id,op:'inspect',expected_version:999999}),/版本已变化/)
+ const repeated=receipt()
+ assert.equal(api.diskBusy(),true,'操作回执需要后台线程')
+ assert.deepEqual(await repeated,firstReceipt)
+ for(const extra of [{job:{...api.read(job_id).job,bundle:'demo'}},{result:{manifest_sha256:'a'.repeat(64)}},
+   {context:{workspaceVersion:1}}]){
+  const project=f.make()
+  Object.assign(project,extra)
+  api.persist(project)
+  const pending=api.collectTask({job_id:project.id,op:'inspect'})
+  assert.equal(api.diskBusy(),true,'涉及工作区或清单时需要后台线程')
+  await pending
+ }
+ const collect=api.collectTask({job_id,op:'collect'})
+ assert.equal(api.diskBusy(),true,'执行收取需要后台线程')
+ await collect
  await Promise.all([inspectTimes(),inspectTimes(),inspectTimes()])
  const inspect=()=>api.deskIO({op:'collect',q:{job_id,op:'inspect'}})
  // Start both in one event-loop turn, before the worker can reply.
@@ -180,6 +201,7 @@ test('迁移等待已开始的调度，拒绝并发切换与文件任务，失�
  })
  assert.equal(api.migrationActive(),true)
  assert.throws(inspect,/正在迁移/)
+ await assert.rejects(inspectTimes(),/正在迁移/)
  await assert.rejects(api.withStorageChange(async()=>assert.fail()),/正在迁移/)
  await tick
  assert.equal(await change,'done')

@@ -119,6 +119,7 @@ test('七个独立配置均可启动同一构建的本地 stdio，探测过程�
   for(const name of Object.keys(sample.entries)){
     const entry=await launch(t,ctx,name);
     await entry.call('worker_panel',{},'DENIED');
+    await entry.call('local_project_board',{job_id:randomUUID()},'DENIED');
     await entry.call('worker_status',{job_id:randomUUID()},'DENIED');
     await entry.close();
   }
@@ -161,7 +162,11 @@ test('Codex 派单、agy 获准接手及重连续读、API 追问和单独取消
   assert.equal(one.created_by,job.created_by);
   assert.ok(one.events.length>0);
   assert.equal(one.last_event,job.event);
-  assert.equal((await b.call('worker_wait',{...target,after_event:one.last_event,seconds:1})).timed_out,true);
+  await b.call('worker_wait',{...target,job_ids:[id,randomUUID()],seconds:1},'ARGUMENTS');
+  await b.call('worker_wait_any',{job_ids:[id,randomUUID()],seconds:1},'DENIED');
+  const timeout=await b.call('worker_wait',{...target,after_event:one.last_event,seconds:1});
+  assert.equal(timeout.timed_out,true);
+  assert.equal('also_ready' in timeout,false);
   const waiting=b.call('worker_wait',{...target,after_event:one.last_event,seconds:10});
   await post('confirm',{id,revision:1});
   assert.equal((await waiting).timed_out,false);
@@ -190,7 +195,7 @@ test('Codex 派单、agy 获准接手及重连续读、API 追问和单独取消
   assert.equal(missing.error.issues[0].path,'expected_version');
   const current=await c.call('worker_status',target);
   // Restricted clients do not inherit the trusted host's project board.
-  for(const op of ['post','board']){
+  for(const op of ['post','post_many','board']){
     await c.call('worker_message',{...target,...write(current.event),message:'sample',op},'ARGUMENTS');
   }
   const update={...target,...write(current.event),message:'再算 19 和 3'};

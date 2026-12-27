@@ -1,3 +1,4 @@
+import {localProjectBoard} from './project-board.js';
 import {persistentInfo} from './persistent.js';
 import {recoveryInfo} from './recovery-auto.js';
 import {requestRecovery} from './recovery-auto.js';
@@ -196,6 +197,7 @@ export async function deskAction(q:any){
  if(name==='local_collection')return localCollection(args);
  if(name==='local_reopen')return localReopen(args);
  if(name==='local_workspace_sync')return syncWorkspace(args);
+ if(name==='local_project_board')return localProjectBoard(args);
  if(name==='local_workspace')return localWorkspace(args);
  if(name==='local_instruction_profile')return localInstructionProfile(args);
  if(name==='local_process_settings')return localProcessSettings(args);

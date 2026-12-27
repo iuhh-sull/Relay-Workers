@@ -166,3 +166,33 @@ test('等待重试暴露有效时间，实际重试、执行与收取阶段不�
  r.result={answer:'ready'}
  assert.notEqual(executionPhase(r).kind,'collecting')
 })
+
+test('重试只投影已知范围和原因，探测等待没有倒计时，恢复后不残留',()=>{
+ const r=f.make()
+ r.status='running'
+ const render=()=>ui.executionPhase({status:r.status,usage:r.meter,execution_phase:executionPhase(r)})
+ r.retry={attempt:1,nextAt:1700000000000,scope:'site',cause:'probe',reason:'PRIVATE',category:'PRIVATE'}
+ assert.equal(executionPhase(r).retry_scope,'site')
+ assert.equal(executionPhase(r).retry_cause,'probe')
+ assert.match(render(),/站点.*探测/)
+ assert.doesNotMatch(render(),/下次重试|PRIVATE/)
+ globalThis.document={documentElement:{}}
+ try{
+  ui.setLocale('en')
+  assert.match(render(),/Site.*probe/)
+  assert.doesNotMatch(render(),/Next retry|PRIVATE/)
+ }finally{ui.setLocale('zh');delete globalThis.document}
+ for(const [scope,cause,label] of [['request','backoff',/请求.*退避/],['model','cooldown',/模型.*冷却/],
+   ['site','window',/站点.*窗口/],['site','retry_after',/站点.*指定/]]){
+  Object.assign(r.retry,{scope,cause})
+  assert.match(render(),label)
+  assert.match(render(),/下次重试/)
+  assert.doesNotMatch(JSON.stringify(executionPhase(r)),/PRIVATE/)
+ }
+ r.retry.in_flight=true
+ assert.equal(executionPhase(r).retry_scope,undefined)
+ assert.equal(executionPhase(r).retry_cause,undefined)
+ Object.assign(r.retry,{in_flight:false,scope:'PRIVATE',cause:'constructor'})
+ assert.doesNotMatch(JSON.stringify(executionPhase(r)),/PRIVATE|constructor|retry_scope|retry_cause/)
+ assert.match(render(),/等待站点恢复或解除限流/)
+})

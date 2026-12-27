@@ -14,7 +14,8 @@ import {smallContent,contentHash} from '../permissions/file-content.js';
 import {protectedOutput} from './protected-output.js';
 import {projectOutput} from '../permissions/project-output.js';
 import {verifyPins} from '../permissions/copy-filter.js';
-import {store,transaction,once,operationResult,type Store} from '../storage/database.js';
+import {requireCurrentLocation} from '../config/paths.js';
+import {openStore,store,transaction,once,operationResult,type Store} from '../storage/database.js';
 import {collectionBases,collectionChanges,exported,omittedCount,type Bases,type CollectionItem,type Inheritance} from '../artifacts/collection.js';
 import {analyzeThreeWay,type HunkChoice} from '../artifacts/three-way.js';
 import {standardCapacity,MiB} from '../../shared/project-capacity.js';
@@ -409,8 +410,18 @@ export function finishCollection(r:RecordJob,files:Files){
  try{r.result.collection=scan(r,files,true,true).summary}
  catch(error){r.result.collection=fallback(r,'review',undefined,reason(error))}
 }
-function collect(q:z.infer<typeof collectSchema>,local:boolean,begin?:(s:Store)=>void){
- const r=current(store(),q.job_id);
+// Inspect a single existing snapshot. Never open a store, process an
+// operation receipt or touch project files on the calling thread.
+export function inspectSummary(input:unknown){
+ const q=collectSchema.parse(input);
+ const s=openStore();
+ if(!s||q.op!=='inspect'||q.operation_id)return;
+ requireCurrentLocation();
+ const r=current(s,q.job_id);
+ if(r.job.bundle||r.context?.workspaceVersion||r.result?.manifest_sha256)return;
+ return collect(q,false,undefined,r);
+}
+function collect(q:z.infer<typeof collectSchema>,local:boolean,begin?:(s:Store)=>void,r=current(store(),q.job_id)){
  if(q.expected_version!==undefined&&q.expected_version!==r.event)fail('任务版本已变化，请核对最新答复');
  const {offset=0,limit=100}=q;
  let summary:Summary,items:CollectionItem[]=[];

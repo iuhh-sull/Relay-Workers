@@ -43,6 +43,9 @@ test('MCP 只回传短摘和通知，正文与历史按轮分段，原记录完�
  Object.assign(r,{status:'answered',reply:3,summary:short,preview_text:'实时预览'.repeat(1000),
   activity:['活动明细'],partial_text:'未完成'.repeat(1000),previous:{reply:2,result:{answer:'上一轮'.repeat(1000)}},
   result:{answer,verified_exit_zero:true,evidence:[{stdout:'执行日志'.repeat(20000)}]}});
+ const execution={tool:'run',execution_id:'a'.repeat(32),arguments_sha256:'b'.repeat(64),command:'node --test'};
+ r.result.evidence.push({...execution,state:'started'},{...execution,state:'finished',
+  result_sha256:'c'.repeat(64),code:1,timeout:false,stdout:'# tests 1\n# pass 0\n# fail 1\n'});
  store.persist(r);
  const env={PATH:process.env.PATH,HOME:root,USERPROFILE:root,LOCALAPPDATA:root};
  async function connect(full){
@@ -94,6 +97,27 @@ test('MCP 只回传短摘和通知，正文与历史按轮分段，原记录完�
  assert.equal((await call('collect',{...ref,op:'inspect',offset:10})).answer,undefined);
  assert.equal((await call('control',{...ref,op:'handoff',limit:3})).text_page.length,3);
  const legacy=await connect(true);
+ const commands=['node --test missing.test.mjs','node --test'];
+ for(const out of [await call('inspect',{...ref,view:'verify',commands}),await legacy('review',{...ref,commands})]){
+  assert.deepEqual(out.command_issues,[{command_index:0,reason:'missing'},{command_index:1,reason:'failed'}]);
+  assert.equal(out.tests_passed,false);
+ }
+ const ok={command:'first',matched:true,finished:true,stale:false,timeout:false,code:0,summary:'passed'};
+ for(const [reason,fields] of Object.entries({
+  stale:{stale:true,summary:'failed'},unfinished:{finished:false},unmatched:{matched:false},
+  timeout:{timeout:true},failed:{summary:'failed',code:1},nonzero_exit:{code:1},empty:{summary:'empty'},
+  truncated:{summary:'truncated'},unknown:{summary:'unknown'},unverified:{timeout:null,summary:'failed'}
+ })){
+  const report={commands:['first','PRIVATE'],verified_commands:['first'],tests:[ok,
+   {...ok,command:'PRIVATE'},{...ok,command:'PRIVATE',...fields,stdout:'PRIVATE'}]};
+  const feedback=store.agentFeedback('worker_verify',report,{});
+  assert.deepEqual(feedback.command_issues,[{command_index:1,reason}]);
+  assert.equal(report.command_issues,undefined);
+  assert.equal(store.agentFeedback('worker_review',report,{op:'get'}).command_issues,undefined);
+  assert.equal(store.agentFeedback('worker_review',report,{op:'record'}).command_issues,undefined);
+ }
+ const passed={commands:['first'],verified_commands:['first'],tests:[ok]};
+ assert.equal(store.agentFeedback('worker_verify',passed,{}).command_issues,undefined);
  const end=await legacy('result',{...ref,offset:70243,reply:3});
  assert.equal(end.result.answer,'尾部');
  assert.equal(end.answer_page.has_more,false);

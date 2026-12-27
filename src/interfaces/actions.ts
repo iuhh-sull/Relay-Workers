@@ -22,7 +22,7 @@ import {toolSummary} from '../permissions/live-tools.js';
 import {rehearsal} from '../core/variant.js';
 import {syncAuthorizedProject,workspaceSyncSummary} from '../runtime/workspace-sync.js';
 import {localProcessSettings} from '../application/process-settings.js';
-import {projectBoard,postNote,readBoard} from '../application/project-board.js';
+import {projectBoard,postNote,postMany,readBoard} from '../application/project-board.js';
 import {retryFields} from '../config/runtime.js';
 
 const uuid=z.string().regex(UUID);
@@ -49,10 +49,10 @@ export const actions={
  worker_enqueue:entry('向指定任务追加 FIFO 消息，或传 job 新建待调度交互任务，初始版本为 0。depends_on 默认等待完整答复，可指定 requirement 等核验通过 verified 或本人接受 accepted。不会转发前置材料。',z.strictObject({
   ...write,job_id:uuid.optional(),message:message.optional(),job:jobInput.optional(),
   ...planFields})),
- worker_queue:entry('list 按 offset 和 limit 分页查看消息短摘，默认 10 条。可编辑、撤回、清空或按完整 ids 排序。op=jobs 查看调度队列。同域项目用 post 发布短摘要，board 增量读取。',z.union([z.strictObject({
+ worker_queue:entry('list 按 offset 和 limit 分页查看消息短摘，默认 10 条。可编辑、撤回、清空或按完整 ids 排序。op=jobs 查看调度队列。同域项目用 post 发布短摘要，post_many 用 to_job_ids 定向给 2–8 个任务，board 增量读取。',z.union([z.strictObject({
   job_id:uuid.optional(),...optionalWrite,op:z.enum(['list','receipt','edit','remove','reorder','clear','jobs']).default('list'),
   offset:z.int().nonnegative().optional(),limit:z.int().min(1).max(50).optional(),
-  message_id:uuid.optional(),message:message.optional(),ids:z.array(uuid).max(1000).optional()}),postNote,readBoard])),
+  message_id:uuid.optional(),message:message.optional(),ids:z.array(uuid).max(1000).optional()}),postNote,postMany,readBoard])),
  worker_pause:entry('请求暂停排队或交互任务，保留 FIFO。',mutation),
  worker_resume:entry('解除暂停，已中断的请求需另行核对。',mutation),
  worker_retry:entry('人工请求运行时继续仍保留的中断请求，禁止重放工具。',mutation),
@@ -123,7 +123,7 @@ export async function action(name:string,input:any,signal?:AbortSignal):Promise<
   const {priority,depends_on,group,deadline,requirement}=v;
   return scheduleJob(v.job,planInput.parse({priority,depends_on,group,deadline,requirement}),operation,expected);
  }
- if(name==='worker_queue'&&(v.op==='post'||v.op==='board'))return projectBoard(v);
+ if(name==='worker_queue'&&(v.op==='post'||v.op==='post_many'||v.op==='board'))return projectBoard(v);
  if(name==='worker_queue'&&v.op!=='list'&&(v.offset!==undefined||v.limit!==undefined))fail('仅消息列表支持按页查看');
  if(name==='worker_queue'&&v.op==='jobs')return {jobs:pendingJobs()};
  const id=uuid.parse(v.job_id);

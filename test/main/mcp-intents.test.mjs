@@ -6,7 +6,7 @@ import {randomUUID} from 'node:crypto';
 import Ajv from 'ajv';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
-import {sandbox,desk} from '../demo/helpers.mjs';
+import {sandbox,desk,until} from '../demo/helpers.mjs';
 
 const write=expected_version=>({expected_version,operation_id:randomUUID()});
 const provider='relaytest';
@@ -39,7 +39,7 @@ async function setup(t,full=false,deskArgs=[],projectBatch=false){
   assert.equal(!!reply.isError,fail,key+' '+reply.content[0].text.slice(0,300));
   return JSON.parse(reply.content[0].text);
  };
- return {tools,check,call,post};
+ return {tools,check,call,post,client};
 }
 
 test('默认十二个意图在同一 MCP 会话执行真实派单、续作、进度通知、诊断、核验、取消和防重',async t=>{
@@ -170,7 +170,7 @@ test('project 意图用任务与新目录创建提案，复用项目只需名称
 
 for(const full of [false,true])test((full?'full':'精简')+' stdio 协作板按游标收发短消息，不污染任务队列',async t=>{
  const hold='import {mock} from "node:test"; mock.timers.enable({apis:["setInterval"]})'
- const {tools,post,check,call}=await setup(t,full,['--import','data:text/javascript,'+encodeURIComponent(hold)],true)
+ const {tools,post,check,call,client}=await setup(t,full,['--import','data:text/javascript,'+encodeURIComponent(hold)],true)
  assert.equal(tools.length,full?40:12)
  const tool=full?'queue':'message',valid=check['worker_'+tool]
  const folder=fs.mkdtempSync(path.join(import.meta.dirname,'project-board-'))
@@ -203,6 +203,16 @@ for(const full of [false,true])test((full?'full':'精简')+' stdio 协作板按�
  await call(tool,{...send,summary:'changed'},true)
  const second=await call(tool,{op:'post',job_id:a.job_id,kind:'progress',summary:'接口完成',operation_id:randomUUID()})
  assert.ok(second.cursor>first.cursor)
+ const localPage=await post('action',{action:'local_project_board',job_id:b.job_id,limit:1})
+ assert.equal(localPage.available,true)
+ assert.equal(localPage.items[0].summary,send.summary)
+ assert.equal(localPage.next_cursor,first.cursor)
+ assert.equal(localPage.has_more,true)
+ assert.equal(localPage.content_trust,trust)
+ assert.equal(tools.some(t=>t.name==='local_project_board'),false)
+ const blocked=await client.callTool({name:'local_project_board',arguments:{job_id:b.job_id}})
+ assert.equal(blocked.isError,true)
+ assert.ok(!JSON.stringify(blocked).includes(send.summary))
  const page=await call(tool,read)
  assert.equal(page.content_trust,trust)
  assert.equal(page.has_more,true)
@@ -216,7 +226,26 @@ for(const full of [false,true])test((full?'full':'精简')+' stdio 协作板按�
  assert.deepEqual(next.items.map(row=>row.id),[second.id])
  assert.equal(next.items[0].content_trust,trust)
  assert.doesNotMatch(JSON.stringify([first,second,page,next]),/PRIVATE_|project-board-|seed\.txt/)
- assert.deepEqual((await call(tool,{op:'list',job_id:b.job_id})).queue,[])
+ const c=await create('PRIVATE_TASK_C')
+ const many={op:'post_many',job_id:a.job_id,to_job_ids:[b.job_id,c.job_id],
+  kind:'handoff',summary:'请复查接口',operation_id:randomUUID()}
+ assert.ok(valid(many),JSON.stringify(valid.errors))
+ for(const patch of [{to_job_id:b.job_id},{delivery:'auto'},{to_job_ids:[b.job_id]},
+  {to_job_ids:[b.job_id,b.job_id]},{to_job_ids:Array.from({length:9},()=>randomUUID())}]){
+  assert.equal(valid({...many,...patch}),false,JSON.stringify(patch))
+  await call(tool,{...many,...patch},true)
+ }
+ const sent=await call(tool,many)
+ assert.equal(sent.content_trust,trust)
+ assert.deepEqual(sent.receipts.map(r=>r.to_job_id),many.to_job_ids)
+ assert.deepEqual(await call(tool,many),sent)
+ for(const entry of sent.receipts){
+  const only=await call(tool,{...read,job_id:entry.to_job_id,after_cursor:second.cursor})
+  assert.deepEqual(only.items.map(x=>[x.id,x.to_job_id,x.summary]),[[entry.id,entry.to_job_id,many.summary]])
+  assert.equal(only.has_more,false)
+  assert.ok(!JSON.stringify(only).includes(entry.to_job_id===b.job_id?c.job_id:b.job_id))
+  assert.deepEqual((await call(tool,{op:'list',job_id:entry.to_job_id})).queue,[])
+ }
 })
 
 test('worker_control sync 只向自动授权的项目添加新文件，回执幂等且不返回路径',async t=>{
@@ -340,11 +369,30 @@ test('同号追问重取送达和当前状态，取消后仍能查询原回执�
  for(const key of ['status','next'])assert.equal(replay[key],first[key])
  await post('cancel',{id:job_id})
  const last=await call('continue',params)
- const current=await call('inspect',{job_id})
  assert.equal(last.status,'cancelled')
  assert.equal(last.next,'worker_inspect')
  assert.equal(last.message_id,first.message_id)
- assert.equal(last.event,current.event)
+ // The desk can defer the queued message between two reads after cancellation.
+ // Verify both transitions and the single queue entry before comparing cursors.
+ const events=await until(async()=>{
+  const page=await call('inspect',{job_id,view:'events',after_event:0})
+  return page.events.some(e=>e.kind==='message.deferred')&&page.events
+ })
+ const queued=events.filter(e=>e.kind==='message.queued')
+ assert.deepEqual(queued.map(e=>e.message_id),[first.message_id])
+ const changes=events.filter(e=>e.event>first.event)
+ assert.deepEqual(changes.map(e=>[e.kind,e.phase]),[
+  ['task.updated','cancelled'],['message.deferred','cancelled']
+ ])
+ assert.equal(changes[1].message_id,first.message_id)
+ assert.ok(changes.some(e=>e.event===last.event))
+ const settled=await call('continue',params)
+ const current=await call('inspect',{job_id})
+ assert.equal(settled.message_id,first.message_id)
+ assert.equal(settled.deduplicated,true)
+ assert.equal(settled.status,'cancelled')
+ assert.equal(settled.event,changes[1].event)
+ assert.equal(settled.event,current.event)
  await call('continue',{...params,operation_id:randomUUID()},true)
 })
 

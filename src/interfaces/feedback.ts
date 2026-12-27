@@ -1,5 +1,6 @@
 import {z} from 'zod';
 import {fail} from '../core/errors.js';
+import {UUID} from '../sessions/events.js';
 import {publicNotices} from '../sessions/notifications.js';
 
 type Data=Record<string,any>;
@@ -36,9 +37,24 @@ function pick(row:Data,fields:string[]){
 function receipt(row:Data,details=false):Data{
  const {preview_text,answer_preview,answer,summary,partial_text,previous_result,result,activity,
   config_snapshot,extension_receipts,agents,applied_compute,
-  tool_status,command,...rest}=row;
+  tool_status,command,also_ready,...rest}=row;
  return details?{...rest,tool_status,config_snapshot,extension_receipts,agents,applied_compute,command}:
   {...rest,tool_status:tool_status&&pick(tool_status,['requested','enabled','terminal','connected','last_denial'])};
+}
+const phases=new Set(['awaiting_confirmation','queued','running','interrupted','paused','sleeping',
+ 'answered','completed','failed','cancelled','closed']);
+function waitHints(rows:unknown,primary:string,input:Data){
+ if(!Array.isArray(rows)||!Array.isArray(input.job_ids))return [];
+ const allowed=new Set(input.job_ids);
+ allowed.delete(primary);
+ const hints=[];
+ for(const row of rows){
+  if(!row||typeof row.job_id!=='string'||!UUID.test(row.job_id)||!allowed.has(row.job_id)||
+     !phases.has(row.status)||!Number.isSafeInteger(row.event)||row.event<0)continue;
+  allowed.delete(row.job_id);
+  hints.push({job_id:row.job_id,status:row.status,event:row.event});
+ }
+ return hints;
 }
 function result(value:Data,input:Data){
  const {result,partial_text,previous_result,...status}=value;
@@ -91,9 +107,40 @@ export function queuePage(queue:Data[],{offset=0,limit=10}:Data={}){
  return {queue:rows,queue_length:queue.length,offset,has_more,next_offset:has_more?offset+rows.length:undefined};
 }
 
+// Follow the verifier's latest-evidence rule. The index refers to the
+// requested commands. Never echo the command or its output in a hint.
+function commandIssue(t?:Data){
+ if(!t)return 'missing';
+ if(t.stale)return 'stale';
+ if(!t.finished)return 'unfinished';
+ if(!t.matched)return 'unmatched';
+ if(t.timeout)return 'timeout';
+ if(t.timeout!==false)return 'unverified';
+ switch(t.summary){
+  case 'failed':case 'empty':case 'truncated':case 'unknown':return t.summary;
+ }
+ return Number.isInteger(t.code)&&t.code!==0?'nonzero_exit':'unverified';
+}
+function reviewFeedback(value:Data,input:Data){
+ if(input.op==='get'||input.op==='record'||!Array.isArray(value.commands)||
+    !Array.isArray(value.verified_commands)||!Array.isArray(value.tests))return value;
+ const verified=new Set(value.verified_commands);
+ const command_issues=value.commands.flatMap((command:string,command_index:number)=>{
+  if(verified.has(command))return [];
+  const last=value.tests.findLast((t:Data)=>t.command===command);
+  return [{command_index,reason:commandIssue(last)}];
+ });
+ return command_issues.length?{...value,command_issues}:value;
+}
+
 // Project only at the calling-agent boundary, after idempotency replay. The
 // terminal, workbench, event log and persisted operation results stay intact.
 export function agentFeedback(name:string,value:any,input:Data,fullProfile=false){
+ const hints=value?.also_ready;
+ if(hints!==undefined){
+  const {also_ready,...rest}=value;
+  value=rest;
+ }
  switch(name){
   case 'worker_list':{
    const detail=input.detail==='full'?'full':'summary';
@@ -130,6 +177,10 @@ export function agentFeedback(name:string,value:any,input:Data,fullProfile=false
    return receipt(value);
   case 'worker_status':case 'worker_wait':case 'worker_wait_any':{
    const out:Data=receipt(value,name==='worker_status');
+   if(name!=='worker_status'&&!value.timed_out&&hints){
+    const others=waitHints(hints,value.job_id,input);
+    if(others.length)out.also_ready=others;
+   }
    const text=value.ready?value.answer_preview:value.awaiting_input?value.partial_text:undefined;
    if(text&&!value.timed_out&&input.after_event===undefined){
     const {answer,answer_page}=answerPage(value.ready?'answer':'partial',value.reply,text);
@@ -139,6 +190,7 @@ export function agentFeedback(name:string,value:any,input:Data,fullProfile=false
    }
    return out;
   }
+  case 'worker_review':case 'worker_verify':return reviewFeedback(value,input);
   case 'worker_events':return events(value);
   case 'worker_result':return result(value,input);
   case 'worker_collect':return collection(value,input);

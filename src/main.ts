@@ -174,7 +174,7 @@ register('worker_status','查看任务状态和用量，不回传完整上下文
  const r=read(v.job_id),snapshot=agentStatus(r);return {...snapshot,...workflowStatus(r),...confirmationGuide(snapshot,pendingAutoStart(v.job_id))}
 });
 register('worker_wait','等待新答复或终止。指定 after_event 可等待任意新事件。单次等待结束不会中止任务。',{job_id:jobId,seconds:z.number().int().min(1).max(85).default(55),after_event:z.number().int().nonnegative().optional()},(v,signal)=>waitFor(v.job_id,v.seconds,v.after_event,signal));
-register('worker_wait_any','等待任一任务答复或失败。可传 after_events（每个 job_id 对应已读事件号）等任一新事件，仅回任务编号、状态、事件号和超时标记。超时不取消任务。',{
+register('worker_wait_any','等待任一任务答复或终止。传 after_events（各任务已读事件号）等新事件，仅回元数据。also_ready 提示其他就绪或有新事件的任务，逐项核对，按各自 last_event 续读。超时不取消任务。',{
  job_ids:z.array(jobId).min(1).max(10),seconds:z.number().int().min(1).max(85).default(55),
  after_events:z.record(jobId,z.int().nonnegative()).optional()
 },(v,signal)=>waitAny(v.job_ids,v.seconds,signal,v.after_events));

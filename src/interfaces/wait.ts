@@ -1,5 +1,5 @@
 import {setTimeout as delay} from 'node:timers/promises';
-import {fail} from '../core/errors.js';
+import {fail,WorkerError} from '../core/errors.js';
 import {eventsSince,read,status,terminal} from '../state.js';
 import {firstUnreadPosition,head} from '../sessions/events.js';
 import {publicNotices} from '../sessions/notifications.js';
@@ -27,13 +27,14 @@ export function agentStatus(r:ReturnType<typeof read>){
  return {...snapshot,answer_preview:snapshot.ready?(r.result?.answer??r.summary)?.slice(0,900):undefined,
   partial_text:snapshot.awaiting_input?r.partial_text?.slice(0,900):undefined};
 }
+const pendingReply=(phase:string,replyOnly=true)=>phase==='queued'||phase==='running'||replyOnly&&phase==='awaiting_confirmation';
 export async function waitFor(id:string,seconds:number,after?:number,signal?:AbortSignal,waitForReply=false){
  signal?.throwIfAborted();
  const initial=read(id);
  const fired=(r:typeof initial)=>terminal.includes(r.status)||(after!==undefined?(r.event??0)>after:
-  !['queued','running'].includes(r.status)&&(!waitForReply||r.status!=='awaiting_confirmation')||!!r.summary&&!r.event);
+  !pendingReply(r.status,waitForReply)||!!r.summary&&!r.event);
  if(fired(initial))return {...agentStatus(initial),timed_out:false};
- return new Promise((resolve,reject)=>{
+ return new Promise<ReturnType<typeof agentStatus>&{timed_out:boolean}>((resolve,reject)=>{
   // A wait consumes the latest task state only. Avoid opening every encrypted
   // event and rereading the same snapshot once for each item in a busy page.
   let cursor=initial.event??0;
@@ -86,7 +87,8 @@ export async function waitAny(ids:string[],seconds:number,signal?:AbortSignal,af
     // Use the first unread position rather than the latest update. A busy
     // job cannot starve another task whose result still needs attention.
     const ready=changed.map(row=>({row,at:firstUnreadPosition(db,row.job_id,afterEvents[row.job_id])}));
-    return ready.reduce((a,b)=>a.at<=b.at?a:b).row;
+    const [first,...others]=ready.sort((a,b)=>a.at-b.at);
+    return {...first.row,also_ready:others.map(({row:{job_id,status,event}})=>({job_id,status,event}))};
    }
    const left=deadline-performance.now();
    if(left<=0)return rows[0];
@@ -95,6 +97,21 @@ export async function waitAny(ids:string[],seconds:number,signal?:AbortSignal,af
  }
  const ctrl=new AbortController();
  const combined=signal?AbortSignal.any([ctrl.signal,signal]):ctrl.signal;
- try{return await Promise.race(jobs.map(id=>waitFor(id,seconds,undefined,combined,true)))}
- finally{ctrl.abort()}
+ const winner=await Promise.race(jobs.map(id=>waitFor(id,seconds,undefined,combined,true)))
+  .finally(()=>ctrl.abort());
+ if(winner.timed_out||jobs.length===1)return winner;
+ // The winner already has the full receipt. Secondary hints only describe
+ // persisted heads. Never reopen or decrypt a losing task for a hint.
+ const db=store(),also_ready=[];
+ for(const job_id of jobs){
+  if(job_id===winner.job_id)continue;
+  try{
+   const {phase:status,seq:event}=head(db,job_id);
+   if(!pendingReply(status))also_ready.push({job_id,status,event});
+  }catch(error){
+   // A purged or legacy task may no longer have a row.
+   if(!(error instanceof WorkerError))throw error;
+  }
+ }
+ return also_ready.length?{...winner,also_ready}:winner;
 }

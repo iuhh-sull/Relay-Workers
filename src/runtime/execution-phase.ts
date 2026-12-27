@@ -83,10 +83,14 @@ export function executionPhase(r:RecordJob):ExecutionPhase {
   return signal?.stage??'waiting';
  };
  result.kind=phase();
- if(result.kind==='retry'&&r.retry&&!r.retry.in_flight&&
-    !('cause' in r.retry&&r.retry.cause==='probe')){
+ if(result.kind==='retry'&&r.retry&&!r.retry.in_flight){
+  const scope='scope' in r.retry?r.retry.scope:undefined;
+  const cause='cause' in r.retry?r.retry.cause:undefined;
+  if(scope==='request'||scope==='site'||scope==='model')result.retry_scope=scope;
+  if(cause==='backoff'||cause==='retry_after'||cause==='cooldown'||cause==='probe'||cause==='window')
+   result.retry_cause=cause;
   const at=count(r.retry.nextAt);
-  if(at&&at<=8640000000000000)result.next_retry_at=at;
+  if(cause!=='probe'&&at&&at<=8640000000000000)result.next_retry_at=at;
  }
  if(r.status==='running'&&live){
   result.signal_at=live.signal_at;

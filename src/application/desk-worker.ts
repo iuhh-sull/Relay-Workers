@@ -25,7 +25,7 @@ import {exportedArtifact,exportedArchive,exportedPatch,followupCopy} from '../ar
 export function diskAction(q:Record<string,any>){
  if(q.action==='local_collection')return ['collect','inspect','resolve'].includes(q.op);
  if(q.action==='local_workspace')return ['preview','save','use'].includes(q.op);
- return ['local_workspace_sync','local_reopen','local_task_scope','local_recovery_files','local_rebuild_preview','local_acceptance',
+ return ['local_project_board','local_workspace_sync','local_reopen','local_task_scope','local_recovery_files','local_rebuild_preview','local_acceptance',
   'local_compare','local_next_stage','local_peer_review','local_transfer','worker_review','worker_verify'].includes(q.action);
 }
 export function download(route:string,q:any){

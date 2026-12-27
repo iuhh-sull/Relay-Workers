@@ -12,6 +12,7 @@ const note=(job_id,kind,summary,to_job_id)=>({op:'post',job_id,kind,summary,oper
 
 async function project(t){
  const f=await fixture(`
+  export {deskAction} from './src/application/workbench.ts';
   export {action} from './src/interfaces/actions.ts';
   export {localWorkspace} from './src/application/workspaces.ts';
   export {takeAutoStarts} from './src/permissions/auto-start.ts';
@@ -201,4 +202,122 @@ test('合成会话清除后收发记录均级联删除，旧游标仍能读取�
  const fresh=await send(note(keep,'done','New'));
  assert.ok(fresh.cursor>last.cursor);
  assert.deepEqual((await board(keep,last.cursor)).items.map(r=>r.id),[fresh.id]);
+});
+
+test('多人定向只向指定任务分别留一条，分页、重开与撤权均按接收方核对',async t=>{
+ const {a,task,send,board}=await project(t);
+ const from=task(),b=task(),c=task('sample',1,false),other=task();
+ const before=[from,b,c,other].map(id=>a.read(id));
+ const post={...note(from,'handoff','Contract updated'),op:'post_many',to_job_ids:[b,c]};
+ const result=await send(post);
+ assert.equal(result.content_trust,trust);
+ const [first,last]=result.receipts;
+ assert.deepEqual(result.receipts.map(v=>v.to_job_id),[b,c]);
+ assert.ok(first.id!==last.id&&first.cursor>0&&last.cursor>first.cursor);
+ const page=await board(from,0,1);
+ assert.equal(page.has_more,true);
+ assert.equal(page.items[0].id,first.id);
+ assert.equal((await board(from,page.next_cursor,1)).items[0].id,last.id);
+ assert.deepEqual((await board(other)).items,[]);
+ for(const {id,cursor,to_job_id} of result.receipts){
+  const {items}=await board(to_job_id);
+  assert.deepEqual(items,[{id,cursor,from_job_id:from,to_job_id,bundle:'sample',at:items[0].at,
+   kind:post.kind,summary:post.summary,content_trust:trust}]);
+ }
+ for(const old of before){
+  const current=a.read(old.id);
+  assert.equal(current.event,old.event);
+  assert.equal(current.status,old.status);
+  assert.deepEqual((await send({op:'list',job_id:old.id})).queue,[]);
+ }
+ a.closeStorage();
+ assert.deepEqual(await send(post),result);
+ for(const patch of [{summary:'Changed'},{to_job_ids:[b,other]},{to_job_ids:[c,b]}])
+  await assert.rejects(send({...post,...patch}));
+ assert.equal((await board(from)).items.length,2);
+ a.transaction(s=>a.fileRecord(s,c,'archive'));
+ await assert.rejects(send(post));
+ assert.deepEqual((await board(from)).items.map(r=>r.id),[first.id]);
+ assert.deepEqual((await board(b)).items.map(r=>r.id),[first.id]);
+});
+
+test('多人定向拒绝重复、越权与混用参数，中途写入失败整批回滚，原操作可重试',async t=>{
+ const {a,task,save,send,board}=await project(t);
+ const from=task(),b=task(),c=task();
+ save('other');
+ const outsider=task('other');
+ const post={...note(from,'progress','Ready'),op:'post_many',to_job_ids:[b,c]};
+ for(const to_job_ids of [[],[b],[b,b],[b,from],[b,outsider],[b,randomUUID()],Array.from({length:9},()=>randomUUID())]){
+  await assert.rejects(send({...post,to_job_ids}));
+ }
+ for(const patch of [{to_job_id:b},{delivery:'auto'},{summary:'two\nlines'},{summary:'api_key = "'+randomUUID().slice(0,16)+'"'},{op:'post'}])
+  await assert.rejects(send({...post,...patch}));
+ assert.deepEqual((await board(b)).items,[]);
+ const db=a.store().db;
+ db.exec(`CREATE TEMP TRIGGER fail_second BEFORE INSERT ON project_notes
+  WHEN (SELECT COUNT(*) FROM project_notes)=1 BEGIN SELECT RAISE(ABORT,'second insert'); END`);
+ try{await assert.rejects(send(post),/second insert/)}
+ finally{db.exec('DROP TRIGGER fail_second')}
+ assert.deepEqual((await board(from)).items,[]);
+ assert.deepEqual((await board(b)).items,[]);
+ assert.equal((await send(post)).receipts.length,2);
+});
+
+test('多人定向一次向八个任务留独立密文，撤回一个任务的读取权限不影响其他接收方',async t=>{
+ const {a,task,send,board}=await project(t);
+ const from=task(),targets=Array.from({length:8},()=>task());
+ const post={...note(from,'handoff','Check the new contract'),op:'post_many',to_job_ids:targets};
+ const limited=a.read(targets[7]);
+ limited.job.file_access='read';
+ a.persist(limited);
+ await assert.rejects(send(post));
+ assert.deepEqual((await board(from)).items,[]);
+ const same=a.read(targets[7]);
+ same.job.file_access='write';
+ a.persist(same);
+ const result=await send(post);
+ assert.deepEqual(result.receipts.map(row=>row.to_job_id),targets);
+ const rows=a.store().db.prepare('SELECT body FROM project_notes ORDER BY cursor').all();
+ assert.equal(new Set(rows.map(r=>r.body)).size,8);
+ assert.ok(rows.every(r=>!r.body.includes(post.summary)));
+ const revoked=a.read(targets[0]);
+ revoked.job.file_access='read';
+ a.persist(revoked);
+ await assert.rejects(send(post));
+ assert.deepEqual((await board(targets[0])).items,[]);
+ assert.deepEqual((await board(targets[7])).items.map(r=>r.id),[result.receipts[7].id]);
+ const first=await board(from,0,1);
+ assert.deepEqual(first.items,[]);
+ assert.equal(first.next_cursor,result.receipts[0].cursor);
+ assert.equal(first.has_more,true);
+ assert.deepEqual((await board(from,first.next_cursor)).items.map(r=>r.to_job_id),targets.slice(1));
+});
+
+test('本机工作台只读协作板按任务隔离，撤权后隐藏并推进空页游标',async t=>{
+ const {a,task,send,save}=await project(t);
+ const from=task(),b=task(),c=task(),other=task();
+ const read=(job_id,after_cursor=0,limit=5)=>a.deskAction({action:'local_project_board',job_id,after_cursor,limit});
+ const summary='<img src=x onerror="alert(1)"> & 今天';
+ const post={...note(from,'handoff',summary),op:'post_many',to_job_ids:[b,c]};
+ for(const extra of [post,{op:'board'},{bundle:'sample'},{limit:51},{after_cursor:-1}]){
+  await assert.rejects(a.deskAction({action:'local_project_board',job_id:from,...extra}));
+ }
+ assert.deepEqual(await read(randomUUID()),{available:false});
+ assert.deepEqual(await read(from),{available:true,items:[],has_more:false,next_cursor:0,content_trust:trust});
+ const {receipts}=await send(post);
+ assert.deepEqual((await read(from)).items.map(i=>i.to_job_id),[b,c]);
+ for(const id of [b,c]){
+  const page=await read(id);
+  assert.equal(page.content_trust,trust);
+  assert.ok(page.items[0].at>0);
+  assert.deepEqual(page.items,[{from_job_id:from,to_job_id:id,kind:'handoff',summary,at:page.items[0].at}]);
+ }
+ assert.deepEqual((await read(other)).items,[]);
+ a.transaction(s=>a.fileRecord(s,b,'archive'));
+ assert.deepEqual(await read(b),{available:false});
+ const empty=await read(from,0,1);
+ assert.deepEqual(empty,{available:true,items:[],has_more:true,next_cursor:receipts[0].cursor,content_trust:trust});
+ assert.deepEqual((await read(from,empty.next_cursor,1)).items.map(i=>i.to_job_id),[c]);
+ save('sample',1);
+ assert.deepEqual(await read(from),{available:false});
 });

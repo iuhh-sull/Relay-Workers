@@ -5,13 +5,13 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {panel,followProject} from '../panel.js';
 import {read,status,messages} from '../state.js';
 import {checkText,fail,reason} from '../policy.js';
-import {deskIO,hasDeskIO} from '../runtime/desk-io.js';
+import {deskIO,hasDeskIO,storageChanging} from '../runtime/desk-io.js';
 import {request,capabilities} from '../orchestration/control.js';
 import {previousAgentMessage} from '../application/agent-message.js';
 import {paused} from '../orchestration/scheduler.js';
 import {pendingAutoStart} from '../permissions/auto-start.js';
 import {prepareRun,runSchema} from '../application/run.js';
-import {collectionSummary,collectResult,collectSchema} from '../application/collection.js';
+import {collectionSummary,collectResult,collectSchema,inspectSummary} from '../application/collection.js';
 import {recoveryInfo,requestRecovery} from '../application/recovery-auto.js';
 import {messageSyncResult,refreshBeforeTurn,workspaceSyncSummary} from '../runtime/workspace-sync.js';
 import {optionalVersion} from './legacy.js';
@@ -150,9 +150,11 @@ export async function continueTask(q:z.infer<typeof continueSchema>,signal:Abort
 export async function collectTask(q:z.infer<typeof collectSchema>){
  // Keep elapsed times out of the persisted idempotency receipt.
  const start=Math.floor(performance.now());
- const {result,dispatched,entered,started,finished}=hasDeskIO()?
+ const threaded=hasDeskIO();
+ const summary=threaded&&!storageChanging()&&q.op==='inspect'&&!q.operation_id?inspectSummary(q):undefined;
+ const {result,dispatched,entered,started,finished}=threaded&&!summary?
   await deskIO<{result:ReturnType<typeof collectResult>,dispatched:number,entered:number,started:number,finished:number}>({op:'collect',q,timed:true}):
-  {result:collectResult(q),dispatched:start,entered:start,started:start,finished:Math.floor(performance.now())};
+  {result:summary??collectResult(q),dispatched:start,entered:start,started:start,finished:Math.floor(performance.now())};
  const r=read(q.job_id);
  const timing=()=>({queue:dispatched-start,worker:entered-dispatched,sync:started-entered,
   collect:finished-started,total:Math.floor(performance.now())-start});

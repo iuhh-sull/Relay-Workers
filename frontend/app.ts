@@ -1,3 +1,4 @@
+import {ProjectBoard} from './components/project-board.js'
 import {imagesDialog} from './components/images.js'
 import {computeFields,mountCompute,tr} from './components/compute-fields.js'
 import {renderDialog} from './components/render.js'
@@ -109,7 +110,16 @@ const surface=consoleLayout()
 const flowHost={dialog,current:()=>current,guard:assertCurrent,refresh,warn}
 const collection=collectionFlow(flowHost)
 const recovery=recoveryFlow(flowHost)
-const projectsFlow=workspaceFlow({form,dialog,working:()=>working,refresh,openJob,warn,current:()=>current,guard:assertCurrent,
+const projectBoard=new ProjectBoard()
+function refreshWithBoard(){
+  projectBoard.reset()
+  renderInsights()
+  refresh()
+}
+function renderInsights(){
+  if(current)render($('insights'),insights(current)+projectBoard.view(current.job_id))
+}
+const projectsFlow=workspaceFlow({form,dialog,working:()=>working,refresh:refreshWithBoard,openJob,warn,current:()=>current,guard:assertCurrent,
   page:()=>metadata,assistant:()=>assigned||'default',provider:()=>preference('provider'),remember:value=>preference('provider',value)})
 function preference(key:string,write?:string) {
   try {
@@ -386,7 +396,7 @@ function display(restore=false) {
   $('overview').hidden=true
   body.classList.add('has-job')
   render($('identity'),identity(d))
-  render($('insights'),insights(d))
+  renderInsights()
   render($('queue'),queueView(d,inTransit(d.job_id)))
   syncControls(d)
   $('console').hidden=tab!=='terminal'
@@ -478,6 +488,7 @@ async function refreshDetail(light=false) {
     if(tab==='chat'&&(!current||!nativeConsole(current))&&document.activeElement!==message)
       tab=surface.initial(d,terminal.supported)
     current=d
+    projectBoard.bind(d,detailController.signal,renderInsights)
     announceSync(d)
     if(changed)navigation()
     const submission=latestSubmission(d.job_id)
@@ -526,7 +537,15 @@ async function refreshList(append=false) {
     const page=await post<Page>('list',{offset,limit:pageSize,bucket:view==='main'?undefined:view,history_after:records.cursor})
     if(!Array.isArray(page.jobs)) throw Error('列表格式异常')
     const keep=new Set([...drafts.keys(),id])
-    if(!records.merge(view,page,append,keep,pageSize)){
+    const merged=records.merge(view,page,append,keep,pageSize)
+    // A concurrent archive advances the history cursor even when we must
+    // discard an appended page. Drop revoked notes before that early return.
+    if(current&&projectBoard.invalidated(page)){
+      projectBoard.reset()
+      projectBoard.bind(current,detailController.signal,renderInsights)
+      renderInsights()
+    }
+    if(!merged){
       reloadList=true
       return
     }
@@ -571,6 +590,8 @@ function reset() {
   composing=false
   ++detailSeq
   detailController.abort()
+  projectBoard.reset()
+  render($('insights'),'')
   detailController=new AbortController()
   window.clearTimeout(pendingDetail)
   pendingDetail=lastDetailStart=0
@@ -998,7 +1019,7 @@ async function handle(op:string,arg:string) {
     }
     case 'assistants':case 'board':case 'home':case 'pending':return overview(op)
     case 'tab':return selectTab(arg)
-    case 'refresh':return refresh()
+    case 'refresh':return refreshWithBoard()
     case 'more':return refreshList(true)
     case 'instructionProfile':return instructionProfile(dialog,arg||'default')
     case 'ceiling':return ceilingDialog(dialog,arg,()=>{if(current)refresh();else void overview(mode)})
@@ -1502,6 +1523,10 @@ document.addEventListener('click',ev=>{
   }
   if(op==='hide') {$('notice').hidden=true;return}
   if(op==='dismiss') {if(!working)dismiss();return}
+  if(op==='boardRefresh'||op==='boardMore'){
+    if(current)void projectBoard.read(current.job_id,op==='boardMore',detailController.signal,renderInsights)
+    return
+  }
   if(op==='syncWorkspace'||op==='syncReview'){
     const d=current
     if(!working&&d)void syncWorkspace(d,op==='syncReview').catch(err=>{if(id===d.job_id)warn(String(err))})
