@@ -96,7 +96,8 @@ async function load(t,backend,manual=false){
   assert.ok(calls.every(u=>u===provider.baseURL+'/models'));
   const saved=api.read(r.id);
   const facts=api.factsSince(r.id,0,'attempt');
-  return {calls,saved,facts,...api.usageDetails(saved,now)};
+  // Committed events use wall time. Under load they can land after the simulated retry clock.
+  return {calls,saved,facts,...api.usageDetails(saved,Math.max(now,Date.now()))};
  };
  return Object.assign(run,{api});
 }

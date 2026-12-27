@@ -267,7 +267,7 @@ export async function deskAction(q:any){
  }
  if(name==='local_doctor'){
   const parsed=validator.strictObject({sandbox:validator.boolean().optional()}).parse(args??{});
-  if(rehearsal)return {healthy:true,version:'2.6.0',demo:true,runtime:{node:process.versions.node,node_ok:true,platform:process.platform}};
+  if(rehearsal)return {healthy:true,version:'2.7.0',demo:true,runtime:{node:process.versions.node,node_ok:true,platform:process.platform}};
   return doctorReport({sandbox:parsed.sandbox});
  }
  if(name==='conversation'){

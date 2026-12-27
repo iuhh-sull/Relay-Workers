@@ -5,11 +5,11 @@ description: 根据任务自主调度已授权工作区的外部助手，选择�
 
 # 调度外部助手
 
-## 2.6.0 首选流程
+## 2.7.0 首选流程
 
 - **优先复用原任务**：已有任务沿用原 `job_id`；复用原 `operation_id` 后按当前状态和 `next` 决定下一步。等待本人核对时不重复派单，执行结果未知时不重放。已撤销的相同成果留在副本，重新应用交由本人在本机核对。
 - **主端直接推进**：在已授权范围内直接派单、等待、追问和回收，无需打开工作台或截屏。缺工作区名、站点或并发信息时先调 `worker_discover({view:"list"})`（默认返回精简列表，含活跃/可续聊及未关闭的最近失败单；查历史全量传 `include_closed:true` 或 `detail:"full"`）。
-- **无 MCP 时的 CLI 回退**：在 2.6.0 目录运行 `node relay.mjs help`（或 `relay.cmd help`），插件目录运行 `node server.mjs cli help`。核心命令：`run "任务" --bundle demo`（首次用 `--folder`）、`wait ID`、`ask ID "追加要求"`、`result ID --reply 3 --offset 240 --limit 600`、`collect ID`（落盘加 `--apply`）；运维排障可用 `disk`、`prune`（默认 Dry-Run）和 `doctor [--no-sandbox]`。
+- **无 MCP 时的 CLI 回退**：在 2.7.0 目录运行 `node relay.mjs help`（或 `relay.cmd help`），插件目录运行 `node server.mjs cli help`。核心命令：`run "任务" --bundle demo`（首次用 `--folder`）、`wait ID`、`ask ID "追加要求"`、`result ID --reply 3 --offset 240 --limit 600`、`collect ID`（落盘加 `--apply`）；运维排障可用 `disk`、`prune`（默认 Dry-Run）和 `doctor [--no-sandbox]`。
 
 | 高频操作 | 最小调用 |
 |---|---|

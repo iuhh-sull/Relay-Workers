@@ -47,11 +47,11 @@
 
 ### 1. 下载与安装
 
-下载 [Relay-Workers-2.6.0.zip](https://github.com/iuhh-sull/Relay-Workers/releases/download/v2.6.0/Relay-Workers-2.6.0.zip) 和 [SHA256SUMS](https://github.com/iuhh-sull/Relay-Workers/releases/download/v2.6.0/SHA256SUMS)。核对摘要后完整解压到空目录，保留 `.agents` 等隐藏目录。安装包和升级说明见 [v2.6.0 发布页](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.6.0)。
+下载 [Relay-Workers-2.7.0.zip](https://github.com/iuhh-sull/Relay-Workers/releases/download/v2.7.0/Relay-Workers-2.7.0.zip) 和 [SHA256SUMS](https://github.com/iuhh-sull/Relay-Workers/releases/download/v2.7.0/SHA256SUMS)。核对摘要后完整解压到空目录，保留 `.agents` 等隐藏目录。安装包和升级说明见 [v2.7.0 发布页](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.7.0)。
 
 - **只想先看界面**：双击 `启动本目录新版.cmd`
 - **首次完整安装**（已装好 Codex CLI 和 Ubuntu WSL2）：双击 `一键安装.cmd`，脚本会核对基础镜像、注册插件并打开工作台
-- **从 2.5.0 / 2.4.x / 2.3.1 升级**：先保存任务、退出旧工作台后台和相关 Codex 窗口，双击 `一键升级.cmd`；需要回退时用同目录的 `一键回退.cmd`（详见 [升级与回退](release/MIGRATION.md)）
+- **从 2.6.0 / 2.5.0 / 2.4.x / 2.3.1 升级**：先保存任务、退出旧工作台后台和相关 Codex 窗口，双击 `一键升级.cmd`；需要回退时用同目录的 `一键回退.cmd`（详见 [升级与回退](release/MIGRATION.md)）
 
 <details>
 <summary>可选：校验 SHA256SUMS / 手动初始化沙箱与 MCP</summary>

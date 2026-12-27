@@ -13,6 +13,7 @@ OLD_DIGEST = {
     '2.4.0': 'c9908fb0c099ae07486ba892b85f49901ba26adfc7d5a5c76884cddc03d41504',
     '2.4.1': '3f864f9f7b0a43e5f11ad64f4351fd56fe2b23ee66884fa6ab487547cd20f969',
     '2.5.0': 'da95e0e2344a420a8bb54c3bc23d3fd3687da7740c7716b62bcac7bad5142dbd',
+    '2.6.0': '9467a788e0e03201e3e7cf3d325a4d6c4878f10a0e1ae88eb044dfd89b14711c',
 }[OLD]
 OLD_PACKAGE = common.ROOT/'dist'/f'Relay-Workers-{OLD}.zip'
 CLI = common.ROOT/'development/tools/cli-rehearsal/usr/local/bin/codex'

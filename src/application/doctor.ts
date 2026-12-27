@@ -21,7 +21,7 @@ function releaseVersion(){
   const manifest=JSON.parse(fs.readFileSync(path.join(root,'.codex-plugin','plugin.json'),'utf8'));
   if(typeof manifest?.version==='string'&&manifest.version)return manifest.version;
  }catch{}
- return '2.6.0';
+ return '2.7.0';
 }
 
  export async function doctorReport(options:{sandbox?:boolean}={}){

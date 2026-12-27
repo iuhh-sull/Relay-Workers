@@ -3,8 +3,8 @@
 if($Action -notin @('Upgrade','Rollback') -or !$codex){throw '请从 manage.ps1 运行 Upgrade 或 Rollback。'}
 $source=Join-Path $catalog 'plugins/relay-workers'
 $cacheRoot=Split-Path -Parent $cache
-$newVersion='2.6.0'
-$backupPattern='^version-backup-(2[.]3[.]1|2[.]4[.][012]|2[.]5[.]0)-\d{8}-\d{6}-\d{3}-[a-f0-9]{8}$'
+$newVersion='2.7.0'
+$backupPattern='^version-backup-(2[.]3[.]1|2[.]4[.][012]|2[.]5[.]0|2[.]6[.]0)-\d{8}-\d{6}-\d{3}-[a-f0-9]{8}$'
 
 # Version switching never opens a job database or follows a relocated store.
 # Changes require an explicit data backup and compatibility check.
@@ -90,7 +90,7 @@ function Switch-RelayVersion {
     (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot $marketplace)).Hash){
    throw '本地市场注册清单与发行包不符，已保留原安装。'
  }
- $status=Read-RelayStatus @('2.3.1','2.4.0','2.4.1','2.4.2','2.5.0',$newVersion)
+ $status=Read-RelayStatus @('2.3.1','2.4.0','2.4.1','2.4.2','2.5.0','2.6.0',$newVersion)
  if(!$status -or !$status.installed){throw '请先使用 manage.ps1 -Action Install 安装插件。'}
  $version=$status.version
  $before=Get-RelayVersionDigest $source $version

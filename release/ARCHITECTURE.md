@@ -1,6 +1,6 @@
-# Relay Workers 2.6.0 架构与接口
+# Relay Workers 2.7.0 架构与接口
 
-## 2.6.0 数据一致性
+## 2.7.0 数据一致性
 
 面板协议 44。本机确认绑定请求、授权、文件内容和有效期。持久分类索引按摘要分桶，预览正文不写入索引。单个扫描线程最多保留 32 MiB、10000 份未命中敏感规则的小文件字节。监听中断或文件身份不可靠时重新读取。重启后重新验证原件，导入仍需密封独立快照。
 
@@ -12,7 +12,7 @@
 
 | 入口或目录 | 职责 | 交接点 |
 |---|---|---|
-| `server.mjs` | 无参数时提供 MCP stdio 服务，另有 cli、desk、panel、attend、legacy 入口 | 同一份 2.6.0 构建，独立进程 |
+| `server.mjs` | 无参数时提供 MCP stdio 服务，另有 cli、desk、panel、attend、legacy 入口 | 同一份 2.7.0 构建，独立进程 |
 | `relay.mjs`、`src/interfaces/cli.ts` | 解析命令行并调用同一套 MCP 处理函数，输出一份 JSON | 短命令退出时保留独立后台和任务。参见[主端命令行](README.md#主端命令行) |
 | `src/interfaces/feedback.ts` | 在主端返回前裁剪预览、事件和列表 | 本地答复、工具证据和操作回执保留原文。分页以 Unicode 码点计数，传 reply 可核对轮次 |
 | `src/main.ts`、`src/interfaces` | 注册工具、版本校验、事件等待、用量统计 | 新增写接口使用 operation_id 和 expected_version，旧写接口保留兼容 |
@@ -43,9 +43,9 @@
 | `worker_collect` | 传 job_id，按项目预设处理。只读检查加 op="inspect" |
 | `worker_discover` | `view` 取 list、health、assistants 或 capabilities |
 | `worker_spawn` | `op` 取 project、spawn、batch 或 enqueue |
-| `worker_wait` | 传 job_id 或 job_ids，可传 after_event，等待超时保留任务 |
+| `worker_wait` | 传 `job_id` 或 `job_ids`。单任务可传 `after_event`，多任务可传 `after_events`。若有其他任务就绪或有新进展，按 `also_ready` 中的编号逐项核对。超时保留任务 |
 | `worker_inspect` | `view` 取 status、events、result、usage、diagnostics、review 或 verify |
-| `worker_message` | `op` 取 send、receipt、list、jobs、edit、remove、reorder 或 clear |
+| `worker_message` | `op` 取 send、receipt、list、jobs、edit、remove、reorder 或 clear。协作板用 `post`、`post_many` 和 `board`，完整模式对应 `worker_queue` |
 | `worker_control` | `op` 取 status、sync、pause、resume、retry_mode、stop_retry、retry、cancel、close、compact、checkpoint、recover、handoff 或 render。渲染参数放在 `params` |
 | `worker_panel` | 获取本机工作台链接，按需传 job_id |
 | `worker_admin` | `area` 取 create、config、permissions、extensions、components 或 images，子操作放在 `params` |

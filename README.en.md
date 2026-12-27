@@ -49,11 +49,11 @@ Runtime dependencies and frontend assets are pre-bundled. No `npm install` neede
 
 ### 1. Download and install
 
-Download [Relay-Workers-2.6.0.zip](https://github.com/iuhh-sull/Relay-Workers/releases/download/v2.6.0/Relay-Workers-2.6.0.zip) and [SHA256SUMS](https://github.com/iuhh-sull/Relay-Workers/releases/download/v2.6.0/SHA256SUMS). Verify the checksum, then extract the entire archive into an empty folder. Keep hidden directories such as `.agents`. See the [v2.6.0 release](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.6.0) for upgrade instructions.
+Download [Relay-Workers-2.7.0.zip](https://github.com/iuhh-sull/Relay-Workers/releases/download/v2.7.0/Relay-Workers-2.7.0.zip) and [SHA256SUMS](https://github.com/iuhh-sull/Relay-Workers/releases/download/v2.7.0/SHA256SUMS). Verify the checksum, then extract the entire archive into an empty folder. Keep hidden directories such as `.agents`. See the [v2.7.0 release](https://github.com/iuhh-sull/Relay-Workers/releases/tag/v2.7.0) for upgrade instructions.
 
 - **Preview the UI first**: double-click `启动本目录新版.cmd`
 - **Fresh install** (with Codex CLI and Ubuntu WSL2 ready): double-click `一键安装.cmd` to verify the base image, register the plugin, and open the Workbench
-- **Upgrade from 2.5.0 / 2.4.x / 2.3.1**: save tasks, close the old Workbench daemon and Codex windows, then run `一键升级.cmd` (`一键回退.cmd` rolls back; see [MIGRATION.md](release/MIGRATION.md))
+- **Upgrade from 2.6.0 / 2.5.0 / 2.4.x / 2.3.1**: save tasks, close the old Workbench daemon and Codex windows, then run `一键升级.cmd` (`一键回退.cmd` rolls back; see [MIGRATION.md](release/MIGRATION.md))
 
 <details>
 <summary>Optional: verify SHA256SUMS or run manual sandbox/MCP setup</summary>
